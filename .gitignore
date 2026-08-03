@@ -1,0 +1,8 @@
+/target
+*.swp
+.idea/
+.vscode/
+
+# Never commit decryption keys
+KEYDB.cfg
+*.keydb

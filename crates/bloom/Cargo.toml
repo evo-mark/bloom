@@ -1,0 +1,24 @@
+[package]
+name = "bloom"
+description = "Blu-ray and UHD Blu-ray player for Linux with full menu support."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "bloom"
+path = "src/main.rs"
+
+[dependencies]
+bloom-disc.workspace = true
+bloom-engine.workspace = true
+gpui.workspace = true
+image.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+toml.workspace = true
+directories.workspace = true
+async-channel.workspace = true
+clap.workspace = true

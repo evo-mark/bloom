@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/bloom", "crates/bloom-disc", "crates/bloom-engine"]
+default-members = ["crates/bloom"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.dependencies]
+bloom-disc = { path = "crates/bloom-disc" }
+bloom-engine = { path = "crates/bloom-engine" }
+
+# libbluray handles AACS / BD+ by dlopen()ing libaacs / libbdplus at runtime,
+# so we deliberately do NOT link them directly (default features off).
+libbluray-sys = { version = "1.0.1", default-features = false }
+
+gpui = "0.2.2"
+image = { version = "0.25", default-features = false }
+
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+directories = "6"
+async-channel = "2"
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev.package."*"]
+# gpui and decoders are painfully slow unoptimised.
+opt-level = 2
+
+[patch.crates-io]
+# gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3 uses `libc::ENOATTR`, which newer
+# libc releases no longer export on Linux. Remove once gpui updates its deps.
+xattr = { path = "patches/xattr" }

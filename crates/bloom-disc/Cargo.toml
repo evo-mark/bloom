@@ -1,0 +1,11 @@
+[package]
+name = "bloom-disc"
+description = "Safe wrapper around libbluray: disc/folder access, HDMV/BD-J navigation, menu overlays."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libbluray-sys.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
