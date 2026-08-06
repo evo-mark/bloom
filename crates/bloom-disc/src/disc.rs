@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use libbluray_sys as ffi;
 
-use crate::overlay::{Command, Compositor, OverlaySink};
+use crate::overlay::{Command, Compositor, OverlaySink, decode_rle, ycbcr_to_argb};
 use crate::settings::{self, PlayerSettings};
 use crate::{CLOCK_HZ, Error, Event, Key, Result};
 
@@ -102,6 +102,145 @@ impl DiscInfo {
     }
 }
 
+/// A primary audio stream of a clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioTrack {
+    /// 1-based stream number (as libbluray selects it).
+    pub number: u32,
+    /// MPEG-TS PID carrying the stream.
+    pub pid: u16,
+    /// ISO 639-2 language code, e.g. `"eng"`.
+    pub language: String,
+    /// Blu-ray stream coding type (0x80 LPCM, 0x81 AC-3, 0x82 DTS, 0x83 TrueHD,
+    /// 0x84 E-AC-3, 0x85/0x86 DTS-HD, …).
+    pub coding_type: u8,
+    /// Channel layout code (1 mono, 3 stereo, 6 multichannel, 12 stereo +
+    /// multichannel).
+    pub format: u8,
+}
+
+impl AudioTrack {
+    /// Codec name for display.
+    pub fn codec(&self) -> &'static str {
+        match self.coding_type {
+            0x80 => "LPCM",
+            0x81 => "Dolby Digital",
+            0x82 => "DTS",
+            0x83 => "Dolby TrueHD",
+            0x84 | 0xa1 => "Dolby Digital Plus",
+            0x85 => "DTS-HD HRA",
+            0x86 => "DTS-HD MA",
+            0xa2 => "DTS Express",
+            _ => "Audio",
+        }
+    }
+
+    /// Channel layout for display.
+    pub fn channels(&self) -> Option<&'static str> {
+        match self.format {
+            1 => Some("Mono"),
+            3 => Some("Stereo"),
+            6 | 12 => Some("Surround"),
+            _ => None,
+        }
+    }
+}
+
+/// The primary video stream of a clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoTrack {
+    pub coding_type: u8,
+    /// Resolution code (`bd_video_format_e`).
+    pub format: u8,
+    /// Frame-rate code (`bd_video_rate_e`).
+    pub rate: u8,
+}
+
+impl VideoTrack {
+    pub fn codec(&self) -> &'static str {
+        match self.coding_type {
+            0x02 => "MPEG-2",
+            0x1b => "H.264 / AVC",
+            0x20 => "H.264 / MVC (3D)",
+            0x24 => "H.265 / HEVC",
+            0xea => "VC-1",
+            _ => "Video",
+        }
+    }
+
+    pub fn resolution(&self) -> Option<&'static str> {
+        Some(match self.format {
+            1 => "480i",
+            2 => "576i",
+            3 => "480p",
+            4 => "1080i",
+            5 => "720p",
+            6 => "1080p",
+            7 => "576p",
+            8 => "2160p",
+            _ => return None,
+        })
+    }
+
+    pub fn frame_rate(&self) -> Option<&'static str> {
+        Some(match self.rate {
+            1 => "23.976 fps",
+            2 => "24 fps",
+            3 => "25 fps",
+            4 => "29.97 fps",
+            6 => "50 fps",
+            7 => "59.94 fps",
+            _ => return None,
+        })
+    }
+}
+
+/// Timing of one clip (play item) within a playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipTiming {
+    /// Where the clip starts on the playlist timeline (90 kHz).
+    pub start_time: u64,
+    /// First PTS of the clip's stream (90 kHz).
+    pub in_time: u64,
+    /// End PTS of the clip's stream (90 kHz).
+    pub out_time: u64,
+}
+
+/// Duration, chapters and clip timing of a playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistInfo {
+    pub playlist: u32,
+    pub duration: Duration,
+    /// Chapter start times on the playlist timeline.
+    pub chapters: Vec<Duration>,
+    pub clips: Vec<ClipTiming>,
+}
+
+impl PlaylistInfo {
+    /// Map a stream PTS of play item `clip` to playlist time. Returns `None`
+    /// if the PTS is outside that clip (e.g. right around a clip change).
+    pub fn playlist_time(&self, clip: u32, pts: i64) -> Option<Duration> {
+        let c = self.clips.get(clip as usize)?;
+        let pts = u64::try_from(pts).ok()?;
+        if pts < c.in_time || pts > c.out_time {
+            return None;
+        }
+        Some(ticks(c.start_time + (pts - c.in_time)))
+    }
+}
+
+/// A subtitle stream of a clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleTrack {
+    /// 1-based stream number (as libbluray selects it).
+    pub number: u32,
+    pub pid: u16,
+    /// ISO 639-2 language code, e.g. `"eng"`.
+    pub language: String,
+    /// Text subtitles (TextST) rather than bitmap (PG).
+    pub text: bool,
+}
+
 /// A playlist ("title" in libbluray's non-menu API).
 #[derive(Debug, Clone)]
 pub struct TitleInfo {
@@ -144,6 +283,9 @@ pub struct Disc {
     compositor: Option<Box<Compositor>>,
     /// Event returned by libbluray together with data, delivered next read.
     pending: Option<Event>,
+    /// `true` in navigation (menu) mode, `false` when playing a playlist
+    /// directly; selects `bd_read_ext` vs `bd_read` + `bd_get_event`.
+    navigation: bool,
 }
 
 // SAFETY: the BLURAY handle may be moved between threads; it is only ever
@@ -173,6 +315,7 @@ impl Disc {
             path,
             compositor: None,
             pending: None,
+            navigation: true,
         };
 
         if !disc.info().bluray_detected {
@@ -191,6 +334,142 @@ impl Disc {
         unsafe { ffi::bd_get_disc_info(self.bd.as_ptr()).as_ref() }
             .map(DiscInfo::from_raw)
             .unwrap_or_default()
+    }
+
+    /// Primary audio streams of clip `clip` (play item index) of `playlist`,
+    /// in stream-number order: libbluray's `AudioStream(n)` event refers to
+    /// element `n - 1`.
+    pub fn audio_tracks(&mut self, playlist: u32, clip: u32) -> Vec<AudioTrack> {
+        self.clip_streams(playlist, clip, |c| (c.audio_streams, c.audio_stream_count))
+            .into_iter()
+            .zip(1..)
+            .map(|(s, number)| AudioTrack {
+                number,
+                pid: s.pid,
+                language: lang(&s.lang),
+                coding_type: s.coding_type,
+                format: s.format,
+            })
+            .collect()
+    }
+
+    /// Video streams of clip `clip` of `playlist` (the first is primary).
+    pub fn video_tracks(&mut self, playlist: u32, clip: u32) -> Vec<VideoTrack> {
+        self.clip_streams(playlist, clip, |c| (c.video_streams, c.video_stream_count))
+            .into_iter()
+            .map(|s| VideoTrack {
+                coding_type: s.coding_type,
+                format: s.format,
+                rate: s.rate,
+            })
+            .collect()
+    }
+
+    /// Switch to primary audio stream `number` (1-based).
+    pub fn select_audio(&mut self, number: u32) {
+        // BLURAY_AUDIO_STREAM
+        const AUDIO: u32 = 0;
+        // SAFETY: valid handle.
+        unsafe { ffi::bd_select_stream(self.bd.as_ptr(), AUDIO, number, 1) };
+    }
+
+    /// Subtitle (PG / TextST) streams of clip `clip` of `playlist`, in
+    /// stream-number order: `Event::PgTextStStream(Some(n))` and
+    /// [`Disc::select_subtitle`] refer to [`SubtitleTrack::number`] `n`.
+    pub fn subtitle_tracks(&mut self, playlist: u32, clip: u32) -> Vec<SubtitleTrack> {
+        self.clip_streams(playlist, clip, |c| (c.pg_streams, c.pg_stream_count))
+            .into_iter()
+            .zip(1..)
+            .map(|(s, number)| SubtitleTrack {
+                number,
+                pid: s.pid,
+                language: lang(&s.lang),
+                // 0x92: text subtitles; 0x90: bitmap (PG).
+                text: s.coding_type == 0x92,
+            })
+            .collect()
+    }
+
+    /// Show subtitle stream `number` (1-based), or hide subtitles (`None`).
+    pub fn select_subtitle(&mut self, number: Option<u32>) {
+        // BLURAY_PG_TEXTST_STREAM
+        const PG_TEXTST: u32 = 1;
+        let (id, enable) = number.map_or((1, 0), |n| (n, 1));
+        // SAFETY: valid handle.
+        unsafe { ffi::bd_select_stream(self.bd.as_ptr(), PG_TEXTST, id, enable) };
+    }
+
+    /// Copies one kind of stream list out of a clip's info.
+    fn clip_streams(
+        &mut self,
+        playlist: u32,
+        clip: u32,
+        pick: impl Fn(&ffi::BLURAY_CLIP_INFO) -> (*mut ffi::BLURAY_STREAM_INFO, u8),
+    ) -> Vec<ffi::BLURAY_STREAM_INFO> {
+        // SAFETY: valid handle; result freed below.
+        let raw = unsafe { ffi::bd_get_playlist_info(self.bd.as_ptr(), playlist, 0) };
+        let Some(info) = (unsafe { raw.as_ref() }) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if clip < info.clip_count && !info.clips.is_null() {
+            // SAFETY: `clips` has `clip_count` entries; each stream list has
+            // the count libbluray reports alongside it.
+            let clip = unsafe { &*info.clips.add(clip as usize) };
+            let (ptr, count) = pick(clip);
+            if !ptr.is_null() {
+                out = unsafe { std::slice::from_raw_parts(ptr, usize::from(count)) }.to_vec();
+            }
+        }
+        unsafe { ffi::bd_free_title_info(raw) };
+        out
+    }
+
+    /// Duration, chapters and clip timing of `playlist` (`xxxxx.mpls`).
+    pub fn playlist_info(&mut self, playlist: u32) -> Option<PlaylistInfo> {
+        // SAFETY: valid handle; result freed below.
+        let raw = unsafe { ffi::bd_get_playlist_info(self.bd.as_ptr(), playlist, 0) };
+        let info = unsafe { raw.as_ref() }?;
+        // SAFETY: libbluray guarantees `chapter_count` / `clip_count` entries.
+        let chapters = if info.chapters.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(info.chapters, info.chapter_count as usize) }
+                .iter()
+                .map(|c| ticks(c.start))
+                .collect()
+        };
+        let clips = if info.clips.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(info.clips, info.clip_count as usize) }
+                .iter()
+                .map(|c| ClipTiming {
+                    start_time: c.start_time,
+                    in_time: c.in_time,
+                    out_time: c.out_time,
+                })
+                .collect()
+        };
+        let result = PlaylistInfo {
+            playlist,
+            duration: ticks(info.duration),
+            chapters,
+            clips,
+        };
+        unsafe { ffi::bd_free_title_info(raw) };
+        Some(result)
+    }
+
+    /// Seek to a chapter (0-based; `Event::Chapter` numbers are 1-based).
+    pub fn seek_chapter(&mut self, chapter: u32) -> Result<()> {
+        // SAFETY: valid handle.
+        let r = unsafe { ffi::bd_seek_chapter(self.bd.as_ptr(), chapter) };
+        if r < 0 {
+            Err(Error::Call("bd_seek_chapter"))
+        } else {
+            Ok(())
+        }
     }
 
     /// Enumerate playlists, e.g. for a "play without menus" title list.
@@ -273,7 +552,11 @@ impl Disc {
         // SAFETY: `compositor` is heap-allocated and stored in `self`, so the
         // pointer stays valid until `bd_close` in `Drop`, after which libbluray
         // no longer calls back. Passing a null buffer selects callback mode.
+        //
+        // Both callbacks are needed: HDMV menus and PG subtitles arrive only
+        // as indexed (YUV) overlays, BD-J graphics only as ARGB.
         unsafe {
+            ffi::bd_register_overlay_proc(self.bd.as_ptr(), handle, Some(yuv_overlay_cb));
             ffi::bd_register_argb_overlay_proc(
                 self.bd.as_ptr(),
                 handle,
@@ -286,7 +569,29 @@ impl Disc {
 
     /// Start navigation-mode playback from the First Play title (full menus).
     pub fn play(&mut self) -> Result<()> {
-        check(unsafe { ffi::bd_play(self.bd.as_ptr()) }, "bd_play")
+        check(unsafe { ffi::bd_play(self.bd.as_ptr()) }, "bd_play")?;
+        self.navigation = true;
+        Ok(())
+    }
+
+    /// Play a playlist directly, without menus (e.g. to resume a bookmark).
+    /// Menu functions are unavailable until [`Disc::play`] is called again.
+    pub fn play_playlist(&mut self, playlist: u32) -> Result<()> {
+        // SAFETY: valid handle; a null event initialises the event queue,
+        // which non-navigation playback needs for `bd_get_event`.
+        unsafe { ffi::bd_get_event(self.bd.as_ptr(), std::ptr::null_mut()) };
+        check(
+            unsafe { ffi::bd_select_playlist(self.bd.as_ptr(), playlist) },
+            "bd_select_playlist",
+        )?;
+        self.navigation = false;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// `true` while playing with menus ([`Disc::play`]).
+    pub fn is_navigation(&self) -> bool {
+        self.navigation
     }
 
     /// Jump to a title from the disc index (0 = Top Menu) in navigation mode.
@@ -333,8 +638,21 @@ impl Disc {
         )
     }
 
+    /// Seek within the current playlist.
+    pub fn seek_time(&mut self, time: Duration) -> Result<()> {
+        let tick =
+            u64::try_from(time.as_micros() * u128::from(CLOCK_HZ) / 1_000_000).unwrap_or(u64::MAX);
+        // SAFETY: valid handle.
+        let r = unsafe { ffi::bd_seek_time(self.bd.as_ptr(), tick) };
+        if r < 0 {
+            Err(Error::Call("bd_seek_time"))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Current playback position.
-    pub fn position(&mut self) -> Duration {
+    pub fn position(&self) -> Duration {
         ticks(unsafe { ffi::bd_tell_time(self.bd.as_ptr()) })
     }
 
@@ -345,6 +663,9 @@ impl Disc {
     pub fn read(&mut self, buf: &mut [u8]) -> Result<ReadOutcome> {
         if let Some(event) = self.pending.take() {
             return Ok(ReadOutcome::Event(event));
+        }
+        if !self.navigation {
+            return self.read_direct(buf);
         }
         let len = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         let mut ev = ffi::BD_EVENT { event: 0, param: 0 };
@@ -363,6 +684,24 @@ impl Disc {
                 ReadOutcome::Data(n as usize)
             }
         })
+    }
+
+    /// Non-navigation read: events come from a separate queue.
+    fn read_direct(&mut self, buf: &mut [u8]) -> Result<ReadOutcome> {
+        let mut ev = ffi::BD_EVENT { event: 0, param: 0 };
+        // SAFETY: valid handle and out-param.
+        if unsafe { ffi::bd_get_event(self.bd.as_ptr(), &mut ev) } != 0 {
+            if let Some(event) = Event::from_raw(ev.event, ev.param) {
+                return Ok(ReadOutcome::Event(event));
+            }
+        }
+        let len = i32::try_from(buf.len()).unwrap_or(i32::MAX);
+        // SAFETY: `buf` is valid for `len` bytes.
+        match unsafe { ffi::bd_read(self.bd.as_ptr(), buf.as_mut_ptr(), len) } {
+            n if n < 0 => Err(Error::Fatal),
+            0 => Ok(ReadOutcome::Empty), // end of playlist
+            n => Ok(ReadOutcome::Data(n as usize)),
+        }
     }
 
     fn set_int(&mut self, id: u32, value: u32) -> Result<()> {
@@ -397,6 +736,67 @@ impl std::fmt::Debug for Disc {
     }
 }
 
+unsafe extern "C" fn yuv_overlay_cb(handle: *mut c_void, ev: *const ffi::bd_overlay_s) {
+    // Never unwind across the FFI boundary.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: as in `argb_overlay_cb`.
+        let (Some(compositor), Some(ev)) =
+            (unsafe { handle.cast::<Compositor>().as_ref() }, unsafe {
+                ev.as_ref()
+            })
+        else {
+            return;
+        };
+        let (x, y, w, h) = (ev.x, ev.y, ev.w, ev.h);
+        let cmd = match ev.cmd {
+            0 => Command::Init { x, y, w, h },
+            1 => Command::Close { pts: ev.pts },
+            2 => Command::Clear,
+            3 => {
+                let palette = (!ev.palette.is_null()).then(|| {
+                    // SAFETY: libbluray palettes always have 256 entries.
+                    let entries = unsafe { std::slice::from_raw_parts(ev.palette, 256) };
+                    let mut out = [0u32; 256];
+                    for (o, e) in out.iter_mut().zip(entries) {
+                        *o = ycbcr_to_argb(e.Y, e.Cb, e.Cr, e.T);
+                    }
+                    out
+                });
+                let indices = (!ev.img.is_null()).then(|| {
+                    let (wu, hu) = (usize::from(w), usize::from(h));
+                    // Upper bound on runs: one per pixel plus an EOL per row.
+                    let max_runs = wu * hu + hu;
+                    let img = ev.img;
+                    // SAFETY: libbluray's RLE buffer covers the whole `w`x`h`
+                    // image (plus EOL markers); `decode_rle` stops once the
+                    // image is full (never reading past it), and `max_runs`
+                    // bounds the walk regardless.
+                    let runs = (0..max_runs).map(move |i| {
+                        let e = unsafe { &*img.add(i) };
+                        (e.len, e.color)
+                    });
+                    decode_rle(runs, wu, hu)
+                });
+                let cmd = Command::DrawIndexed {
+                    x,
+                    y,
+                    w,
+                    h,
+                    indices: indices.as_deref(),
+                    palette: palette.as_ref(),
+                };
+                compositor.apply(ev.plane, cmd);
+                return;
+            }
+            4 => Command::Wipe { x, y, w, h },
+            5 => Command::Hide { pts: ev.pts },
+            6 => Command::Flush { pts: ev.pts },
+            _ => return,
+        };
+        compositor.apply(ev.plane, cmd);
+    }));
+}
+
 unsafe extern "C" fn argb_overlay_cb(handle: *mut c_void, ev: *const ffi::bd_argb_overlay_s) {
     // Never unwind across the FFI boundary.
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -416,7 +816,7 @@ unsafe extern "C" fn argb_overlay_cb(handle: *mut c_void, ev: *const ffi::bd_arg
                 w: ev.w,
                 h: ev.h,
             },
-            1 => Command::Close,
+            1 => Command::Close { pts: ev.pts },
             3 => {
                 let stride = usize::from(ev.stride);
                 let argb = (!ev.argb.is_null() && ev.h > 0).then(|| {
@@ -452,6 +852,13 @@ fn ticks(t: u64) -> Duration {
     Duration::from_micros(t.saturating_mul(1_000_000) / CLOCK_HZ)
 }
 
+fn lang(raw: &[u8; 4]) -> String {
+    raw.iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| char::from(b))
+        .collect()
+}
+
 fn to_cstring(p: &Path) -> Result<CString> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| Error::InvalidPath(p.to_path_buf()))
 }
@@ -462,5 +869,41 @@ unsafe fn opt_string(p: *const c_char) -> Option<String> {
     } else {
         // SAFETY: caller guarantees `p` is a valid C string.
         Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_pts_to_playlist_time() {
+        let info = PlaylistInfo {
+            playlist: 100,
+            duration: Duration::from_secs(20),
+            chapters: vec![],
+            clips: vec![
+                ClipTiming {
+                    start_time: 0,
+                    in_time: 900_000,
+                    out_time: 1_800_000,
+                },
+                ClipTiming {
+                    start_time: 900_000,
+                    in_time: 90_000,
+                    out_time: 990_000,
+                },
+            ],
+        };
+        assert_eq!(
+            info.playlist_time(0, 900_000 + 90_000),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            info.playlist_time(1, 90_000 + 180_000),
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(info.playlist_time(0, 10), None, "before clip start");
+        assert_eq!(info.playlist_time(5, 0), None, "no such clip");
     }
 }

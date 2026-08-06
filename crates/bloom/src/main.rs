@@ -1,4 +1,10 @@
+mod bdplus;
 mod config;
+mod history;
+mod keys;
+mod opensubtitles;
+mod session;
+mod subtitles;
 mod ui;
 
 use std::path::PathBuf;
@@ -30,6 +36,8 @@ pub struct Cli {
 }
 
 fn main() -> Result<()> {
+    // Before anything else: changes the environment (needs a single thread).
+    bdplus::register_search_path();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();

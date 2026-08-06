@@ -1,0 +1,15 @@
+[package]
+name = "bloom-media"
+description = "FFmpeg-based demux/decode/present pipeline for the BDAV stream produced by libbluray."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bloom-engine.workspace = true
+ffmpeg-next.workspace = true
+cpal.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

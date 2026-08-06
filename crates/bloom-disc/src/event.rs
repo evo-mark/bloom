@@ -109,12 +109,11 @@ impl Event {
         })
     }
 
-    /// Events after which the decoder pipeline must be flushed.
+    /// Events after which queued stream data is stale and the decoder
+    /// pipeline must be flushed. (`Discontinuity` is *not* one: data keeps
+    /// flowing, only timestamps jump, which the presentation clock handles.)
     pub fn requires_flush(&self) -> bool {
-        matches!(
-            self,
-            Event::PlaylistStop | Event::Seek(_) | Event::Discontinuity(_)
-        )
+        matches!(self, Event::PlaylistStop | Event::Seek(_))
     }
 }
 

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 bloom-disc.workspace = true
 bloom-engine.workspace = true
+bloom-media.workspace = true
 gpui.workspace = true
 image.workspace = true
 anyhow.workspace = true
@@ -22,3 +23,7 @@ toml.workspace = true
 directories.workspace = true
 async-channel.workspace = true
 clap.workspace = true
+subparse.workspace = true
+isolang.workspace = true
+ureq.workspace = true
+serde_json.workspace = true

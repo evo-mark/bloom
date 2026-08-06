@@ -2,13 +2,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bloom_disc::overlay::OverlayUpdate;
-use bloom_disc::{ALIGNED_UNIT_SIZE, Disc, DiscInfo, Event, Key, PlayerSettings, ReadOutcome};
+use bloom_disc::{
+    ALIGNED_UNIT_SIZE, AudioTrack, Disc, DiscInfo, Event, Key, PlayerSettings, PlaylistInfo,
+    ReadOutcome, SubtitleTrack, VideoTrack,
+};
 
 use crate::StreamSink;
+use crate::overlay_schedule::OverlayScheduler;
 
+/// How often `EngineEvent::Position` is emitted during playback.
+const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+/// "Previous chapter" restarts the current one if this far into it.
+const RESTART_CHAPTER_AFTER: Duration = Duration::from_secs(3);
+/// libbluray's title number for First Play.
+const FIRST_PLAY_TITLE: u32 = 0xFFFF;
 /// How long to wait for user input when libbluray has nothing to output.
 const IDLE_POLL: Duration = Duration::from_millis(15);
 /// Read 32 aligned units (~192 KiB) per call.
@@ -24,6 +34,26 @@ pub enum StartMode {
     TopMenu,
     /// Play a specific title from the disc index.
     Title(u32),
+    /// Re-enter `title`, then seek to `time` once `playlist` starts.
+    Resume(PlaybackPosition),
+}
+
+/// Where playback is, as needed to resume it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackPosition {
+    /// Title from the disc index (as in `Event::Title`).
+    pub title: u32,
+    /// `xxxxx.mpls` number.
+    pub playlist: u32,
+    /// Position within the playlist.
+    pub time: Duration,
+}
+
+impl PlaybackPosition {
+    /// Positions inside menus / First Play aren't worth resuming.
+    pub fn is_resumable(&self) -> bool {
+        self.title != 0 && self.title != FIRST_PLAY_TITLE
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +85,37 @@ pub enum Command {
     TopMenu,
     PlayTitle(u32),
     SkipStill,
+    /// Pause (`true`) or resume playback.
+    SetPaused(bool),
+    /// Output volume as a linear gain, 0.0 ..= 1.0.
+    SetVolume(f32),
+    /// Show disc subtitle stream `n` (1-based), or none.
+    SelectSubtitle(Option<u32>),
+    /// Switch to disc audio stream `n` (1-based).
+    SelectAudio(u32),
+    /// Mix an audio file over the disc's audio (`None` removes it).
+    SetSecondaryAudio(Option<std::path::PathBuf>),
+    /// Secondary audio gain (linear) and offset (film time at which the
+    /// file starts, in milliseconds).
+    SetSecondaryMix {
+        gain: f32,
+        offset_ms: i64,
+    },
+    /// Seek within the current playlist.
+    Seek(Duration),
+    NextChapter,
+    PreviousChapter,
     Stop,
+}
+
+impl Command {
+    /// Input from the viewer that takes over navigation.
+    fn is_user_navigation(&self) -> bool {
+        !matches!(
+            self,
+            Command::MouseMove { .. } | Command::Stop | Command::SkipStill | Command::SetVolume(_)
+        )
+    }
 }
 
 /// Notifications from the engine thread to the UI.
@@ -65,8 +125,25 @@ pub enum EngineEvent {
     Navigation(Event),
     Overlay(OverlayUpdate),
     Error(String),
+    /// Periodic (~1 s) playback position while a title plays.
+    Position(PlaybackPosition),
+    /// Duration and chapters of the playlist that just started.
+    Playlist(PlaylistInfo),
+    /// Video / audio / subtitle streams of what is playing now.
+    Streams(Streams),
+    /// Result of `SetSecondaryAudio`: the loaded file's name, or an error.
+    SecondaryAudio(Result<Option<String>, String>),
+    Paused(bool),
     /// The engine thread has exited.
     Stopped,
+}
+
+/// Streams of the clip that's playing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Streams {
+    pub video: Vec<VideoTrack>,
+    pub audio: Vec<AudioTrack>,
+    pub subtitles: Vec<SubtitleTrack>,
 }
 
 /// Handle to a running engine thread. Dropping it stops playback.
@@ -143,22 +220,69 @@ fn run(
 
     disc.apply_settings(&config.settings, config.storage_root.as_deref())
         .map_err(|e| e.to_string())?;
-    {
+    // Graphics are decoded ahead of presentation: show them on time.
+    let overlays = {
         let emit = emit.clone();
-        disc.set_overlay_sink(Box::new(move |u| emit(EngineEvent::Overlay(u))));
-    }
+        OverlayScheduler::start(sink.clock(), move |u| emit(EngineEvent::Overlay(u)))
+    };
+    disc.set_overlay_sink(Box::new(overlays.sender()));
 
-    match config.start {
-        StartMode::FirstPlay => disc.play(),
-        StartMode::TopMenu => disc.play().and_then(|()| disc.play_title(0)),
-        StartMode::Title(t) => disc.play().and_then(|()| disc.play_title(t)),
+    let mut streams = StreamState::default();
+    let mut pending_start = None;
+    let resumed = match config.start {
+        StartMode::Resume(p) => {
+            resume_direct(&mut disc, &mut *sink, &mut streams, p, &config.settings)
+        }
+        _ => false,
+    };
+    if !resumed {
+        // Always run First Play: it initialises the registers the disc's
+        // other programs rely on (jumping in cold can leave e.g. the Top Menu
+        // looping forever). A requested title is entered once First Play
+        // hands over.
+        disc.play().map_err(|e| e.to_string())?;
+        pending_start = match config.start {
+            StartMode::TopMenu | StartMode::Title(_) => Some(config.start),
+            StartMode::FirstPlay | StartMode::Resume(_) => None,
+        };
     }
-    .map_err(|e| e.to_string())?;
 
     let mut buf = vec![0u8; READ_SIZE];
     let mut idle = false;
+    // Deadline of a timed still (libbluray re-sends `StillTime` on every read
+    // while the still lasts; the player must call `bd_read_skip_still` itself).
+    let mut still: Option<Still> = None;
+    let mut last_position = Instant::now();
+    let mut paused = false;
+    let mut playlist_info: Option<PlaylistInfo> = None;
+    let mut current_streams = Streams::default();
+    // The viewer picked an audio stream (overrides language preference when
+    // playing without menus).
+    let mut user_audio = false;
+    // Last secondary-audio mix settings, re-applied when a file is loaded.
+    let mut secondary_mix = (1.0f32, 0i64);
+    // Direct (resumed) playback may not announce its playlist as an event.
+    if let Some(p) = streams.playlist {
+        playlist_info = disc.playlist_info(p);
+        if let Some(info) = &playlist_info {
+            emit(EngineEvent::Playlist(info.clone()));
+        }
+        current_streams = read_streams(&mut disc, &streams);
+        emit(EngineEvent::Streams(current_streams.clone()));
+        sink.set_timeline(timeline_offset(playlist_info.as_ref(), streams.play_item));
+    }
 
     loop {
+        if let Some(Still::Until(deadline)) = still {
+            if Instant::now() >= deadline {
+                tracing::debug!("timed still expired");
+                still = None;
+                if let Err(e) = disc.skip_still() {
+                    tracing::warn!(error = %e, "bd_read_skip_still failed");
+                }
+            }
+        }
+
         // While idle (menus, stills) block briefly on input instead of spinning.
         let next = if idle {
             match commands.recv_timeout(IDLE_POLL) {
@@ -169,26 +293,223 @@ fn run(
         } else {
             commands.try_recv().ok()
         };
-        if let Some(cmd) = next {
+        // Handle this command and any further queued input before reading again.
+        for cmd in next
+            .into_iter()
+            .chain(std::iter::from_fn(|| commands.try_recv().ok()))
+        {
+            if matches!(
+                cmd,
+                Command::SkipStill | Command::PlayTitle(_) | Command::TopMenu
+            ) {
+                still = None; // navigation leaves the still
+            }
+            if pending_start.is_some() && cmd.is_user_navigation() {
+                tracing::info!("start title cancelled by user input");
+                pending_start = None;
+            }
+            match cmd {
+                Command::SetVolume(gain) => {
+                    sink.set_volume(gain);
+                    continue;
+                }
+                Command::SelectSubtitle(n) => {
+                    disc.select_subtitle(n);
+                    continue;
+                }
+                Command::SelectAudio(n) => {
+                    disc.select_audio(n);
+                    streams.audio = Some(n);
+                    user_audio = true;
+                    let pid = streams.audio_pid(&mut disc);
+                    if pid.is_some() && pid != streams.selected_pid {
+                        tracing::info!(?pid, n, "audio stream chosen");
+                        streams.selected_pid = pid;
+                        sink.select_audio(pid);
+                    }
+                    continue;
+                }
+                Command::SetSecondaryAudio(path) => {
+                    let result = sink.set_secondary_audio(path.as_deref());
+                    if let Ok(Some(_)) = &result {
+                        sink.set_secondary_mix(secondary_mix.0, secondary_mix.1);
+                    }
+                    emit(EngineEvent::SecondaryAudio(result));
+                    continue;
+                }
+                Command::SetSecondaryMix { gain, offset_ms } => {
+                    secondary_mix = (gain, offset_ms);
+                    sink.set_secondary_mix(gain, offset_ms);
+                    continue;
+                }
+                Command::SetPaused(p) => {
+                    if p != paused {
+                        paused = p;
+                        sink.set_paused(p);
+                        emit(EngineEvent::Paused(p));
+                    }
+                    continue;
+                }
+                Command::Seek(_) | Command::NextChapter | Command::PreviousChapter => {
+                    if paused {
+                        paused = false;
+                        sink.set_paused(false);
+                        emit(EngineEvent::Paused(false));
+                    }
+                    let now = current_time(&disc, &*sink, &streams, playlist_info.as_ref());
+                    let r = match cmd {
+                        Command::Seek(t) => disc.seek_time(t),
+                        Command::NextChapter => match (streams.chapter, &playlist_info) {
+                            // `Chapter` events are 1-based, seeks 0-based.
+                            (Some(c), Some(info)) if (c as usize) < info.chapters.len() => {
+                                disc.seek_chapter(c)
+                            }
+                            _ => Ok(()),
+                        },
+                        _ => {
+                            let c = streams.chapter.unwrap_or(1).max(1) - 1;
+                            let into = playlist_info
+                                .as_ref()
+                                .and_then(|i| i.chapters.get(c as usize))
+                                .map(|&start| now.saturating_sub(start));
+                            let target = if into.is_some_and(|d| d > RESTART_CHAPTER_AFTER) {
+                                c
+                            } else {
+                                c.saturating_sub(1)
+                            };
+                            disc.seek_chapter(target)
+                        }
+                    };
+                    if let Err(e) = r {
+                        tracing::debug!(error = %e, "seek rejected (e.g. masked by the disc)");
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if !disc.is_navigation() && matches!(cmd, Command::TopMenu) {
+                // Direct (resumed) playback has no menus: restart the disc
+                // with them; First Play leads to the menu.
+                tracing::info!("switching to menu playback");
+                sink.flush();
+                overlays.flush();
+                streams = StreamState::default();
+                if let Err(e) = disc.play() {
+                    tracing::warn!(error = %e, "could not restart with menus");
+                }
+                continue;
+            }
             if !handle_command(&mut disc, &*sink, cmd) {
                 return Ok(());
             }
-            // Drain any further queued input before reading again.
-            while let Ok(cmd) = commands.try_recv() {
-                if !handle_command(&mut disc, &*sink, cmd) {
-                    return Ok(());
-                }
-            }
+        }
+
+        if paused {
+            idle = true; // wait for commands without reading
+            continue;
         }
 
         match disc.read(&mut buf).map_err(|e| e.to_string())? {
             ReadOutcome::Data(n) => {
                 idle = false;
+                still = None;
                 sink.push(&buf[..n]);
+                if last_position.elapsed() >= POSITION_INTERVAL {
+                    last_position = Instant::now();
+                    if let (Some(title), Some(playlist)) = (streams.title, streams.playlist) {
+                        let time = current_time(&disc, &*sink, &streams, playlist_info.as_ref());
+                        emit(EngineEvent::Position(PlaybackPosition {
+                            title,
+                            playlist,
+                            time,
+                        }));
+                    }
+                }
             }
             ReadOutcome::Empty => idle = true,
             ReadOutcome::Event(event) => {
+                if let Event::StillTime(secs) = event {
+                    // Repeated on every read during a still: start it once,
+                    // then just wait for input or the deadline.
+                    idle = true;
+                    if still.is_none() {
+                        tracing::debug!(secs, "still");
+                        still = Some(if secs == 0 {
+                            Still::Infinite
+                        } else {
+                            Still::Until(Instant::now() + Duration::from_secs(secs.into()))
+                        });
+                        emit(EngineEvent::Navigation(event));
+                    }
+                    continue;
+                }
                 tracing::debug!(?event, "navigation event");
+                if let Event::Title(t) = event {
+                    // Direct playback reports First Play here; keep the
+                    // title the resumed position belongs to.
+                    if disc.is_navigation() {
+                        streams.title = Some(t);
+                    }
+                }
+                // Enter the requested start title once First Play has handed
+                // over, retrying while the disc forbids it (e.g. mandatory
+                // warnings with title search masked).
+                let retry_point = matches!(
+                    event,
+                    Event::Title(_) | Event::Playlist(_) | Event::UoMaskChanged(_)
+                );
+                if retry_point && streams.title.is_some_and(|t| t != FIRST_PLAY_TITLE) {
+                    if let Some(start) = pending_start {
+                        let r = match start {
+                            StartMode::TopMenu => disc.menu_call(None),
+                            StartMode::Title(t) => disc.play_title(t),
+                            StartMode::FirstPlay | StartMode::Resume(_) => Ok(()),
+                        };
+                        match r {
+                            Ok(()) => {
+                                tracing::info!(?start, "entered start title");
+                                pending_start = None;
+                            }
+                            Err(e) => {
+                                tracing::debug!(error = %e, ?start, "start title not allowed yet")
+                            }
+                        }
+                    }
+                }
+                if let Event::Playlist(p) = event {
+                    playlist_info = disc.playlist_info(p);
+                    sink.set_timeline(timeline_offset(playlist_info.as_ref(), 0));
+                    if let Some(info) = &playlist_info {
+                        emit(EngineEvent::Playlist(info.clone()));
+                    }
+                }
+                if let Event::Chapter(c) = event {
+                    streams.chapter = Some(c);
+                }
+                let stream_change = matches!(event, Event::Playlist(_) | Event::PlayItem(_));
+                if streams.update(&event) && stream_change && streams.playlist.is_some() {
+                    let now = read_streams(&mut disc, &streams);
+                    if now != current_streams {
+                        current_streams = now;
+                        emit(EngineEvent::Streams(current_streams.clone()));
+                    }
+                    if let Event::PlayItem(i) = event {
+                        sink.set_timeline(timeline_offset(playlist_info.as_ref(), i));
+                    }
+                }
+                if stream_change || matches!(event, Event::AudioStream(_)) {
+                    let pid = if disc.is_navigation() || user_audio {
+                        streams.audio_pid(&mut disc)
+                    } else {
+                        // No menu-selected stream number without navigation.
+                        preferred_audio(&mut disc, &streams, &config.settings.audio_language)
+                    };
+                    if pid != streams.selected_pid {
+                        tracing::info!(?pid, "audio stream selected");
+                        streams.selected_pid = pid;
+                        sink.select_audio(pid);
+                    }
+                }
                 match event {
                     Event::Error => return Err("fatal libbluray playback error".into()),
                     Event::Encrypted => {
@@ -196,13 +517,132 @@ fn run(
                     }
                     Event::Idle => idle = true,
                     Event::Still(on) => sink.set_still(on),
-                    e if e.requires_flush() => sink.flush(),
+                    e if e.requires_flush() => {
+                        sink.flush();
+                        overlays.flush();
+                    }
                     _ => {}
                 }
                 emit(EngineEvent::Navigation(event));
             }
         }
     }
+}
+
+/// All streams of the current clip.
+fn read_streams(disc: &mut Disc, streams: &StreamState) -> Streams {
+    let Some(p) = streams.playlist else {
+        return Streams::default();
+    };
+    let item = streams.play_item;
+    Streams {
+        video: disc.video_tracks(p, item),
+        audio: disc.audio_tracks(p, item),
+        subtitles: disc.subtitle_tracks(p, item),
+    }
+}
+
+/// Ticks to add to a PTS of play item `item` to get film (playlist) time.
+fn timeline_offset(info: Option<&PlaylistInfo>, item: u32) -> Option<i64> {
+    let clip = info?.clips.get(item as usize)?;
+    Some(clip.start_time as i64 - clip.in_time as i64)
+}
+
+/// Tracks what libbluray is playing, to resolve stream numbers to PIDs.
+#[derive(Debug, Default)]
+struct StreamState {
+    /// Current title from the disc index.
+    title: Option<u32>,
+    playlist: Option<u32>,
+    play_item: u32,
+    /// Current chapter, 1-based (as in `Event::Chapter`).
+    chapter: Option<u32>,
+    /// 1-based primary audio stream number (`None` = no audio).
+    audio: Option<u32>,
+    /// PID last passed to the sink.
+    selected_pid: Option<u16>,
+}
+
+impl StreamState {
+    /// Returns `true` if the audio PID may have changed.
+    fn update(&mut self, event: &Event) -> bool {
+        match *event {
+            Event::Playlist(p) => {
+                self.playlist = Some(p);
+                self.play_item = 0;
+            }
+            Event::PlayItem(i) => self.play_item = i,
+            Event::AudioStream(a) => self.audio = a,
+            _ => return false,
+        }
+        true
+    }
+
+    fn audio_pid(&self, disc: &mut Disc) -> Option<u16> {
+        let (playlist, n) = (self.playlist?, self.audio?);
+        let tracks = disc.audio_tracks(playlist, self.play_item);
+        let track = tracks.get(usize::try_from(n).ok()?.checked_sub(1)?)?;
+        tracing::debug!(pid = track.pid, language = %track.language, "audio track");
+        Some(track.pid)
+    }
+}
+
+/// Playlist time of what is being presented: the sink's PTS mapped through
+/// the clip timing, falling back to libbluray's (read-ahead) position.
+fn current_time(
+    disc: &Disc,
+    sink: &dyn StreamSink,
+    streams: &StreamState,
+    info: Option<&PlaylistInfo>,
+) -> Duration {
+    sink.pts()
+        .zip(info)
+        .and_then(|(pts, info)| info.playlist_time(streams.play_item, pts))
+        .unwrap_or_else(|| disc.position())
+}
+
+/// Start direct (menu-less) playback of a saved position. Returns `false`
+/// (caller falls back to First Play) if the playlist can't be played.
+fn resume_direct(
+    disc: &mut Disc,
+    sink: &mut dyn StreamSink,
+    streams: &mut StreamState,
+    p: PlaybackPosition,
+    settings: &PlayerSettings,
+) -> bool {
+    // Title search is often masked by the disc (menus, warnings), so a saved
+    // position is resumed by playing its playlist directly, like a bookmark.
+    if let Err(e) = disc.play_playlist(p.playlist) {
+        tracing::warn!(error = %e, ?p, "cannot resume; starting from First Play");
+        return false;
+    }
+    if let Err(e) = disc.seek_time(p.time) {
+        tracing::warn!(error = %e, ?p, "resume seek failed; playing from start of playlist");
+    }
+    streams.title = Some(p.title);
+    streams.playlist = Some(p.playlist);
+    let pid = preferred_audio(disc, streams, &settings.audio_language);
+    streams.selected_pid = pid;
+    sink.select_audio(pid);
+    tracing::info!(?p, ?pid, "resumed without menus");
+    true
+}
+
+/// Audio track matching the preferred language, else the first one.
+fn preferred_audio(disc: &mut Disc, streams: &StreamState, language: &str) -> Option<u16> {
+    let tracks = disc.audio_tracks(streams.playlist?, streams.play_item);
+    tracks
+        .iter()
+        .find(|t| t.language.eq_ignore_ascii_case(language))
+        .or_else(|| tracks.first())
+        .map(|t| t.pid)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Still {
+    /// Held until the user acts (typical for menus).
+    Infinite,
+    Until(Instant),
 }
 
 /// Returns `false` when the engine should stop.
@@ -218,6 +658,16 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
         Command::TopMenu => disc.menu_call(pts),
         Command::PlayTitle(t) => disc.play_title(t),
         Command::SkipStill => disc.skip_still(),
+        // Handled in the main loop (they need its state).
+        Command::SetPaused(_)
+        | Command::SetVolume(_)
+        | Command::SelectSubtitle(_)
+        | Command::SelectAudio(_)
+        | Command::SetSecondaryAudio(_)
+        | Command::SetSecondaryMix { .. }
+        | Command::Seek(_)
+        | Command::NextChapter
+        | Command::PreviousChapter => Ok(()),
     };
     if let Err(e) = result {
         tracing::debug!(error = %e, "command rejected by disc (e.g. masked by UO mask)");

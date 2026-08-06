@@ -2,6 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+/// Reads the presentation clock: the 90 kHz PTS currently on screen/heard.
+pub type PtsClock = std::sync::Arc<dyn Fn() -> Option<i64> + Send + Sync>;
+
 /// Consumer of the decrypted BDAV MPEG-TS stream (192-byte packets).
 ///
 /// Implementations are expected to demux, decode and present audio/video,
@@ -13,6 +16,38 @@ pub trait StreamSink: Send + 'static {
 
     /// Drop all queued data (seek, playlist change, discontinuity).
     fn flush(&mut self);
+
+    /// Decode the primary audio stream on this MPEG-TS PID (`None` = no audio).
+    fn select_audio(&mut self, _pid: Option<u16>) {}
+
+    /// A clock other threads can read, for presenting overlays on time.
+    /// `None`: overlays are shown as soon as libbluray draws them.
+    fn clock(&self) -> Option<PtsClock> {
+        None
+    }
+
+    /// Ticks to add to a stream PTS to get film (playlist) time, for the
+    /// clip now playing; `None` when unknown.
+    fn set_timeline(&mut self, _offset: Option<i64>) {}
+
+    /// Mix an audio file over the main audio, aligned to film time; `None`
+    /// removes it. Returns the file's display name.
+    fn set_secondary_audio(
+        &mut self,
+        _path: Option<&std::path::Path>,
+    ) -> Result<Option<String>, String> {
+        Err("secondary audio is not supported by this output".into())
+    }
+
+    /// Secondary audio gain (linear) and offset (film time at which the
+    /// file starts, in milliseconds).
+    fn set_secondary_mix(&mut self, _gain: f32, _offset_ms: i64) {}
+
+    /// Output volume, 0.0 (silent) ..= 1.0 (full), as a linear gain.
+    fn set_volume(&mut self, _gain: f32) {}
+
+    /// Pause or resume presentation (audio and video hold their position).
+    fn set_paused(&mut self, _paused: bool) {}
 
     /// Freeze on the current frame (still) or resume.
     fn set_still(&mut self, _still: bool) {}

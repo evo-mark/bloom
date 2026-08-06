@@ -15,13 +15,18 @@ mod disc;
 mod error;
 mod event;
 mod key;
+mod locate;
 pub mod overlay;
 mod settings;
 
-pub use disc::{Disc, DiscInfo, EncryptionStatus, ReadOutcome, TitleFilter, TitleInfo};
+pub use disc::{
+    AudioTrack, ClipTiming, Disc, DiscInfo, EncryptionStatus, PlaylistInfo, ReadOutcome,
+    SubtitleTrack, TitleFilter, TitleInfo, VideoTrack,
+};
 pub use error::{Error, Result};
 pub use event::Event;
 pub use key::Key;
+pub use locate::{find_discs, is_disc_root};
 pub use settings::{PlayerSettings, Region};
 
 /// libbluray reads (and expects reads to be) in multiples of one "aligned
@@ -30,3 +35,11 @@ pub const ALIGNED_UNIT_SIZE: usize = 6144;
 
 /// 90 kHz clock used by libbluray for durations and timestamps.
 pub const CLOCK_HZ: u64 = 90_000;
+
+/// Version of the libbluray library loaded at runtime, as `major.minor.micro`.
+pub fn libbluray_version() -> String {
+    let (mut major, mut minor, mut micro) = (0, 0, 0);
+    // SAFETY: plain out-params.
+    unsafe { libbluray_sys::bd_get_version(&mut major, &mut minor, &mut micro) };
+    format!("{major}.{minor}.{micro}")
+}

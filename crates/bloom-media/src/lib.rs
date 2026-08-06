@@ -1,0 +1,41 @@
+//! Media pipeline: turns the BDAV MPEG-TS stream from libbluray into
+//! audio output and presentable video frames, kept in sync.
+//!
+//! ```text
+//!  engine     ──chunks──▶ demux ──video packets──▶ video decode ──frames──▶ presenter ──▶ on_frame
+//!  (push blocks           (FFmpeg)                                           ▲ waits for audio clock
+//!   when full)                  └──audio packets──▶ audio decode ──PCM──▶ device (cpal)
+//! ```
+//!
+//! The audio device's playback position is the master clock; without audio
+//! the wall clock is used. Backpressure at every stage paces disc reading.
+//!
+//! A flush (seek / playlist change) bumps a generation counter: queued stale
+//! data and frames are discarded, the FFmpeg input sees EOF, and decoding
+//! restarts with a fresh demuxer for the new segment.
+
+mod audio;
+mod audio_decode;
+mod clock;
+mod decode;
+mod frame;
+mod input;
+mod secondary;
+mod sink;
+mod video;
+
+pub use frame::VideoFrame;
+pub use sink::FfmpegSink;
+
+/// Versions of the FFmpeg libraries loaded at runtime: `(library, version)`.
+pub fn ffmpeg_versions() -> Vec<(&'static str, String)> {
+    use ffmpeg_next as ffmpeg;
+    let v = |n: u32| format!("{}.{}.{}", n >> 16, (n >> 8) & 0xff, n & 0xff);
+    vec![
+        ("libavcodec", v(ffmpeg::codec::version())),
+        ("libavformat", v(ffmpeg::format::version())),
+        ("libavutil", v(ffmpeg::util::version())),
+        ("libswscale", v(ffmpeg::software::scaling::version())),
+        ("libswresample", v(ffmpeg::software::resampling::version())),
+    ]
+}

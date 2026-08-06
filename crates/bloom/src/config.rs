@@ -18,7 +18,145 @@ pub struct Config {
     pub keydb: Option<PathBuf>,
     /// Default disc device / folder to open on launch.
     pub default_source: Option<PathBuf>,
+    pub general: GeneralConfig,
+    pub video: VideoConfig,
+    pub audio: AudioConfig,
     pub player: PlayerConfig,
+    pub opensubtitles: OpenSubtitlesConfig,
+}
+
+/// OpenSubtitles search (Subtitles → Search OpenSubtitles…).
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenSubtitlesConfig {
+    /// API key from opensubtitles.com. Kept out of the source tree; the
+    /// `BLOOM_OPENSUBTITLES_API_KEY` environment variable overrides it.
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for OpenSubtitlesConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the key (e.g. in logs).
+        let key = self.api_key.as_ref().map(|_| "<set>");
+        f.debug_struct("OpenSubtitlesConfig")
+            .field("api_key", &key)
+            .finish()
+    }
+}
+
+impl OpenSubtitlesConfig {
+    /// The key to use: environment variable first, then the config file.
+    pub fn api_key(&self) -> Option<String> {
+        std::env::var(crate::opensubtitles::API_KEY_ENV)
+            .ok()
+            .or_else(|| self.api_key.clone())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+    }
+}
+
+/// Settings → Video.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoConfig {
+    /// Blend neighbouring frames on the refresh where the picture changes,
+    /// so film frame rates move evenly on displays that aren't a multiple.
+    pub frame_blending: bool,
+}
+
+impl Default for VideoConfig {
+    fn default() -> Self {
+        Self {
+            frame_blending: true,
+        }
+    }
+}
+
+/// Settings → Audio (volume is set from the playback controller).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// Slider position, 0.0 ..= 1.0 (perceptual, see [`AudioConfig::gain`]).
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+        }
+    }
+}
+
+impl AudioConfig {
+    /// Linear gain for the slider position. Loudness is perceived roughly
+    /// logarithmically, so a cubic curve makes equal slider steps sound like
+    /// equal changes (a linear slider does little in its top half).
+    pub fn gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.volume.clamp(0.0, 1.0).powi(3)
+        }
+    }
+}
+
+/// Settings → General.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// On launch, continue playing the disc and position from last time.
+    pub restart_playback: RestartPlayback,
+}
+
+/// Whether to continue the last disc when Bloom starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestartPlayback {
+    Always,
+    Ask,
+    #[default]
+    Never,
+}
+
+impl RestartPlayback {
+    pub const ALL: [Self; 3] = [Self::Always, Self::Ask, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Always",
+            Self::Ask => "Ask",
+            Self::Never => "Never",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RestartPlayback {
+    /// Accepts `"always" | "ask" | "never"`, and the earlier boolean form
+    /// (`true` = always, `false` = never).
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Bool(bool),
+            Str(String),
+        }
+        match Repr::deserialize(d)? {
+            Repr::Bool(true) => Ok(Self::Always),
+            Repr::Bool(false) => Ok(Self::Never),
+            Repr::Str(s) => match s.to_ascii_lowercase().as_str() {
+                "always" => Ok(Self::Always),
+                "ask" => Ok(Self::Ask),
+                "never" => Ok(Self::Never),
+                _ => Err(serde::de::Error::unknown_variant(
+                    &s,
+                    &["always", "ask", "never"],
+                )),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,15 +231,108 @@ impl Config {
         }
     }
 
+    /// Write to `path` (creating its directory), replacing it atomically.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(self).context("serialising config")?;
+        write_atomic(path, &text).with_context(|| format!("writing {}", path.display()))
+    }
+
     /// Directory for BD-J persistent storage and cache.
     pub fn storage_root() -> Option<PathBuf> {
         project_dirs().map(|d| d.data_dir().join("bdj"))
     }
 }
 
+/// Write via a temporary file + rename so a crash never leaves a torn file.
+/// The existing file's permissions are kept (e.g. a config holding an API
+/// key made owner-only stays that way).
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, meta.permissions())?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_round_trips() {
+        let dir = std::env::temp_dir().join(format!("bloom-config-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        c.general.restart_playback = RestartPlayback::Ask;
+        c.player.region = "B".into();
+        c.save(&path).unwrap();
+        let back = Config::load(Some(&path)).unwrap();
+        assert_eq!(back.general.restart_playback, RestartPlayback::Ask);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("restart_playback = \"ask\"")
+        );
+        assert_eq!(back.player.region, "B");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_playback_accepts_old_booleans() {
+        let parse = |t: &str| toml::from_str::<Config>(t).map(|c| c.general.restart_playback);
+        assert_eq!(
+            parse("[general]\nrestart_playback = true").unwrap(),
+            RestartPlayback::Always
+        );
+        assert_eq!(
+            parse("[general]\nrestart_playback = false").unwrap(),
+            RestartPlayback::Never
+        );
+        assert_eq!(
+            parse("[general]\nrestart_playback = \"Ask\"").unwrap(),
+            RestartPlayback::Ask
+        );
+        assert_eq!(parse("").unwrap(), RestartPlayback::Never);
+        assert!(parse("[general]\nrestart_playback = \"sometimes\"").is_err());
+    }
+
+    #[test]
+    fn keeps_permissions_and_hides_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bloom-perm-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        c.opensubtitles.api_key = Some("secret".into());
+        c.save(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        c.save(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            Config::load(Some(&path))
+                .unwrap()
+                .opensubtitles
+                .api_key
+                .as_deref(),
+            Some("secret")
+        );
+        assert!(!format!("{c:?}").contains("secret"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn volume_curve() {
+        let a = |volume, muted| AudioConfig { volume, muted }.gain();
+        assert_eq!(a(1.0, false), 1.0);
+        assert_eq!(a(0.0, false), 0.0);
+        assert!((a(0.5, false) - 0.125).abs() < 1e-6, "half slider ≈ -18 dB");
+        assert_eq!(a(1.0, true), 0.0);
+        assert_eq!(a(4.0, false), 1.0, "clamped");
+    }
 
     #[test]
     fn parses_partial_config() {

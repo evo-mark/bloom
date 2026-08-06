@@ -1,24 +1,51 @@
 //! Main player window: disc picker, video surface, menu overlays, status bar.
 
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bloom_disc::overlay::{OverlayUpdate, Plane, PlaneImage};
-use bloom_disc::{DiscInfo, Event, Key};
-use bloom_engine::{Command, Engine, EngineConfig, EngineEvent, NullSink, StartMode};
+use bloom_disc::{DiscInfo, Event, Key, find_discs};
+use bloom_engine::{
+    Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
+    StartMode, StreamSink, Streams,
+};
+use bloom_media::{FfmpegSink, VideoFrame};
 use gpui::{
     Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels,
-    RenderImage, SharedString, Task, Window, div, img, prelude::*, px, rgb,
+    RenderImage, SharedString, Subscription, Task, Window, div, img, prelude::*, px, rgb,
 };
 use image::{Frame, RgbaImage};
 
+use super::app_menu::{self, NowPlaying, RecentItem};
+use super::controls::{self, ControlsModel, ControlsState};
+use super::frames::{FrameQueue, Refresh, Shown};
+use super::hover::{self, HoverFilter};
+use super::media_menu::{
+    AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
+    SubtitlePick, language_name,
+};
+use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
+use super::overlay::{self, HOVER, MUTED, TEXT, text_button};
+use super::playback_menu::{self, PlaybackMenuModel};
+use super::resume_prompt;
+use super::settings::{self, KeySection, KeysState, SettingsPage};
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, RestartPlayback};
+use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
+use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
+use crate::session::Session;
+use crate::subtitles::ExternalSubtitles;
+use crate::{bdplus, keys};
 
 /// Blu-ray graphics planes are always addressed in 1920x1080 coordinates.
 const FRAME_W: f32 = 1920.0;
 const FRAME_H: f32 = 1080.0;
 const HEADER_H: f32 = 36.0;
+/// How often the session file is rewritten during playback.
+const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 struct OverlayLayer {
     image: Arc<RenderImage>,
@@ -57,62 +84,264 @@ struct NavState {
     chapter: Option<u32>,
     menu_active: bool,
     popup_available: bool,
+    /// Disc audio stream libbluray is playing (1-based).
+    audio_stream: Option<u32>,
+    /// Disc subtitle stream libbluray has selected, and whether it's shown.
+    pg_stream: Option<u32>,
+    pg_enabled: bool,
+}
+
+/// A folder holding several discs (e.g. a box set), awaiting a choice.
+struct DiscChoice {
+    root: PathBuf,
+    discs: Vec<PathBuf>,
+    start: StartMode,
+}
+
+/// A secondary audio file mixed over the disc audio.
+struct SecondaryAudio {
+    name: String,
+    /// The file, to remember it for resume.
+    path: PathBuf,
+    /// Linear gain (1.0 = as recorded).
+    gain: f32,
+    /// Film time at which the file starts, in milliseconds.
+    offset_ms: i64,
 }
 
 pub struct PlayerView {
     config: Config,
+    /// Where settings are saved (`None`: no config directory).
+    config_path: Option<PathBuf>,
+    /// Where the "Restart playback" session is saved.
+    session_path: Option<PathBuf>,
+    /// Recently played sources (Bloom menu) and where they're saved.
+    recent: Recent,
+    recent_path: Option<PathBuf>,
+    /// Open settings page, if the settings panel is shown.
+    settings: Option<SettingsPage>,
+    /// The "Bloom" header dropdown is open.
+    app_menu_open: bool,
+    /// The "Playback" header dropdown is open.
+    playback_menu_open: bool,
+    /// Window is fullscreen (cached each render): the header then floats
+    /// over the video instead of taking space from it.
+    fullscreen: bool,
+    /// Pointer is near the top edge (reveals the header in fullscreen).
+    pointer_at_top: bool,
+    /// The About dialog is open.
+    about_open: bool,
+    /// Which settings select has its option list open.
+    open_select: Option<&'static str>,
+    /// Settings → Keys.
+    keys: KeysState,
+    /// When a select was last closed (see `toggle_select`).
+    select_closed: Option<(&'static str, Instant)>,
+    /// "Restart playback: Ask" — the session offered for resuming.
+    resume_prompt: Option<Session>,
+    /// Latest playback position reported by the engine.
+    position: Option<PlaybackPosition>,
+    /// Duration / chapters of the playing playlist.
+    playlist: Option<PlaylistInfo>,
+    paused: bool,
+    /// On-screen playback controller visibility.
+    pub(super) controls: ControlsState,
+    /// Wakes up to hide the controller after it goes idle.
+    _controls_timer: Option<Task<()>>,
+    /// Pointer position over the seek bar (0..=1).
+    seek_hover: Option<f32>,
+    /// Dragging the volume slider.
+    volume_drag: bool,
+    /// Disc subtitle streams of what's playing.
+    streams: Streams,
+    /// A loaded external subtitle file, and whether it's the one shown.
+    external_subs: Option<ExternalSubtitles>,
+    external_active: bool,
+    /// The open media popover: which button it hangs from and its tab.
+    media_menu: Option<(MediaAnchor, MediaTab)>,
+    /// Last media tab switch: the tab left and a switch counter (drives
+    /// the slide animation).
+    media_transition: Option<(MediaTab, usize)>,
+    /// Secondary audio file mixed over the disc audio.
+    secondary: Option<SecondaryAudio>,
+    /// The "Search OpenSubtitles" dialog, while open.
+    os_search: Option<SearchState>,
+    /// Give keyboard focus back to the player on the next render (after a
+    /// dialog with a text field closes).
+    refocus_player: bool,
+    /// Saved subtitle choice to apply once the disc reports its tracks
+    /// (when resuming).
+    pending_subtitles: Option<SavedSubtitles>,
+    /// A saved audio track waiting for the disc to report its tracks.
+    pending_audio: Option<SavedAudio>,
+    /// A secondary audio file being opened (and its mix when restored).
+    loading_secondary: Option<SavedSecondary>,
+    /// Last reported playback time and when it was reported, to time
+    /// external subtitles between position updates.
+    clock: Option<(Duration, Instant)>,
+    /// The volume slider's on-screen bounds (set during paint).
+    volume_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+    session_saved: Instant,
+    _quit: Subscription,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
+    _frames: Option<Task<()>>,
+    /// Decoded frames around now, shown against `pts_clock`.
+    frames: FrameQueue<Arc<RenderImage>>,
+    /// The sink's presentation clock (audio-driven).
+    pts_clock: Option<PtsClock>,
+    refresh: Refresh,
+    /// The last render asked for the next refresh.
+    animating: bool,
     source: Option<PathBuf>,
+    choice: Option<DiscChoice>,
     disc: Option<DiscInfo>,
     nav: NavState,
     error: Option<SharedString>,
     overlays: [Option<OverlayLayer>; 2],
     frame: FrameRect,
     last_mouse: Option<(u16, u16)>,
+    /// Decides which pointer positions become menu hover selections.
+    hover: HoverFilter,
+    /// Sends the hover once the pointer has rested (see `hover`).
+    _hover_timer: Option<Task<()>>,
 }
 
 impl PlayerView {
-    pub fn new(config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config: Config,
+        config_path: Option<PathBuf>,
+        session_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
+        // Record where we were, so "Restart playback" can continue from here.
+        let _quit = cx.on_app_quit(|view, _| {
+            view.save_session();
+            async {}
+        });
+        let recent_path = Recent::default_path();
+        let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
         Self {
             config,
+            config_path,
+            session_path,
+            recent,
+            recent_path,
+            settings: None,
+            app_menu_open: false,
+            playback_menu_open: false,
+            fullscreen: false,
+            pointer_at_top: false,
+            about_open: false,
+            open_select: None,
+            keys: KeysState::default(),
+            select_closed: None,
+            resume_prompt: None,
+            position: None,
+            playlist: None,
+            paused: false,
+            controls: ControlsState::default(),
+            _controls_timer: None,
+            seek_hover: None,
+            volume_drag: false,
+            streams: Streams::default(),
+            external_subs: None,
+            external_active: false,
+            media_menu: None,
+            media_transition: None,
+            secondary: None,
+            os_search: None,
+            refocus_player: false,
+            pending_subtitles: None,
+            pending_audio: None,
+            loading_secondary: None,
+            clock: None,
+            volume_bounds: Rc::default(),
+            session_saved: Instant::now(),
+            _quit,
             focus,
             engine: None,
             _events: None,
+            _frames: None,
+            frames: FrameQueue::default(),
+            pts_clock: None,
+            refresh: Refresh::default(),
+            animating: false,
             source: None,
+            choice: None,
             disc: None,
             nav: NavState::default(),
             error: None,
             overlays: [None, None],
             frame: FrameRect::default(),
             last_mouse: None,
+            hover: HoverFilter::default(),
+            _hover_timer: None,
         }
     }
 
-    /// Open a disc / folder / ISO and start playback from First Play (or a
-    /// given title).
-    pub fn open(&mut self, source: PathBuf, title: Option<u32>, cx: &mut Context<Self>) {
-        self.stop(cx);
+    /// Open a disc, ISO, disc folder, or a folder containing several discs.
+    /// A single disc starts playing; several discs show a chooser.
+    pub fn open(&mut self, path: PathBuf, start: StartMode, cx: &mut Context<Self>) {
+        self.reset(cx);
 
-        let start = match title {
-            None => StartMode::FirstPlay,
-            Some(0) => StartMode::TopMenu,
-            Some(t) => StartMode::Title(t),
-        };
+        let mut discs = find_discs(&path);
+        match discs.len() {
+            0 => {
+                self.error = Some(
+                    format!(
+                        "No Blu-ray found in {} (looked for BDMV/index.bdmv up to two folders deep).",
+                        path.display()
+                    )
+                    .into(),
+                );
+                cx.notify();
+            }
+            1 => self.start(discs.remove(0), start, cx),
+            _ => {
+                self.choice = Some(DiscChoice {
+                    root: path,
+                    discs,
+                    start,
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Start playback of a disc root.
+    fn start(&mut self, source: PathBuf, start: StartMode, cx: &mut Context<Self>) {
+        self.reset(cx);
         let engine_config = EngineConfig {
             source: source.clone(),
-            keydb: self.config.keydb.clone(),
+            keydb: keys::active(self.config.keydb.as_deref()),
             storage_root: Config::storage_root(),
             settings: self.config.player.to_settings(),
             start,
         };
 
         let (tx, rx) = async_channel::unbounded();
-        // TODO: replace NullSink with the real demux/decode/present pipeline.
-        let sink = Box::new(NullSink::default());
+        // Frames arrive ~100 ms early; they're dropped (not queued) if the UI
+        // falls far behind.
+        let (frame_tx, frame_rx) = async_channel::bounded::<VideoFrame>(6);
+        let sink: Box<dyn StreamSink> = match FfmpegSink::new(move |f| {
+            let _ = frame_tx.try_send(f);
+        }) {
+            Ok(mut sink) => {
+                sink.set_volume(self.config.audio.gain());
+                self.pts_clock = sink.clock();
+                Box::new(sink)
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
+                self.error = Some(format!("FFmpeg unavailable, video disabled: {e}").into());
+                Box::new(NullSink::default())
+            }
+        };
         match Engine::start(engine_config, sink, move |ev| {
             let _ = tx.try_send(ev);
         }) {
@@ -134,18 +363,1193 @@ impl PlayerView {
                 }
             }
         }));
+        self._frames = Some(cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frame_rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.set_video(frame, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.recent.touch(&source);
+        if matches!(start, StartMode::Resume(_)) {
+            self.restore_subtitles(&source, cx);
+            self.restore_audio(&source);
+        }
         self.source = Some(source);
+        self.save_session();
         cx.notify();
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    /// Show the controller (or keep it up) and arm the idle timer.
+    /// A disc menu is on screen: the Top Menu title, or an interactive
+    /// (e.g. pop-up) menu over the film.
+    fn in_menu(&self) -> bool {
+        self.nav.menu_active || self.nav.title == Some(0)
+    }
+
+    pub(super) fn controls_activity(&mut self, cx: &mut Context<Self>) {
+        // No controller over disc menus (it would cover their buttons).
+        if self.source.is_none() || self.in_menu() {
+            return;
+        }
+        self.controls.activity();
+        cx.notify();
+        if self._controls_timer.is_some() {
+            return;
+        }
+        self._controls_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(wait) = this.update(cx, |v, _| v.controls.hide_in()) else {
+                    return;
+                };
+                match wait {
+                    Some(d) if !d.is_zero() => cx.background_executor().timer(d).await,
+                    Some(_) => {
+                        let _ = this.update(cx, |v, cx| {
+                            v.controls.start_hiding();
+                            v._controls_timer = None;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    None => {
+                        let _ = this.update(cx, |v, _| v._controls_timer = None);
+                        return;
+                    }
+                }
+            }
+        }));
+    }
+
+    pub(super) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::SetPaused(!self.paused));
+        self.controls_activity(cx);
+    }
+
+    pub(super) fn next_chapter(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::NextChapter);
+        self.controls_activity(cx);
+    }
+
+    pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::PreviousChapter);
+        self.controls_activity(cx);
+    }
+
+    pub(super) fn stop_from_controls(&mut self, cx: &mut Context<Self>) {
+        self.stop_by_user(cx);
+    }
+
+    fn apply_volume(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::SetVolume(self.config.audio.gain()));
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let audio = &mut self.config.audio;
+        if audio.muted || audio.volume <= 0.0 {
+            audio.muted = false;
+            if audio.volume <= 0.0 {
+                audio.volume = 0.5; // unmuting a zeroed slider: somewhere audible
+            }
+        } else {
+            audio.muted = true;
+        }
+        self.apply_volume(cx);
+        self.save_settings();
+    }
+
+    pub(super) fn begin_volume_drag(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.volume_drag = true;
+        self.drag_volume(pos, cx);
+    }
+
+    fn drag_volume(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(b) = self.volume_bounds.get() else {
+            return;
+        };
+        let width = f32::from(b.size.width).max(1.0);
+        let v = (f32::from(pos.x - b.origin.x) / width).clamp(0.0, 1.0);
+        self.config.audio.volume = v;
+        self.config.audio.muted = false;
+        self.apply_volume(cx);
+    }
+
+    /// Finish a drag; the volume is saved once, on release.
+    fn end_volume_drag(&mut self) {
+        if std::mem::take(&mut self.volume_drag) {
+            self.save_settings();
+        }
+    }
+
+    /// Everything the media popover shows for `tab`.
+    fn media_menu_model(&self, tab: MediaTab) -> MediaMenuModel {
+        let video = self
+            .streams
+            .video
+            .first()
+            .map(|v| {
+                let mut rows = vec![("Codec".into(), v.codec().into())];
+                if let Some(r) = v.resolution() {
+                    rows.push(("Resolution".into(), r.into()));
+                }
+                if let Some(f) = v.frame_rate() {
+                    rows.push(("Frame rate".into(), f.into()));
+                }
+                rows
+            })
+            .unwrap_or_default();
+        let audio = self
+            .streams
+            .audio
+            .iter()
+            .map(|a| {
+                let mut detail = a.codec().to_string();
+                if let Some(ch) = a.channels() {
+                    detail.push_str(&format!(" · {ch}"));
+                }
+                AudioChoice {
+                    number: a.number,
+                    label: language_name(&a.language).into(),
+                    detail: detail.into(),
+                    checked: self.nav.audio_stream == Some(a.number),
+                }
+            })
+            .collect();
+        let secondary = self.secondary.as_ref().map(|s| SecondaryView {
+            name: s.name.clone().into(),
+            gain: s.gain,
+            offset_ms: s.offset_ms,
+        });
+        MediaMenuModel {
+            tab,
+            transition: self.media_transition.filter(|(from, _)| *from != tab),
+            video,
+            audio,
+            secondary,
+            subtitles: self.subtitle_choices(),
+        }
+    }
+
+    pub(super) fn pick_audio(&mut self, number: u32, cx: &mut Context<Self>) {
+        self.send_engine(Command::SelectAudio(number));
+        self.nav.audio_stream = Some(number); // the disc confirms with an event
+        if let (Some(source), Some(track)) = (
+            self.source.clone(),
+            self.streams.audio.iter().find(|t| t.number == number),
+        ) {
+            let saved = SavedAudio {
+                number,
+                language: track.language.clone(),
+            };
+            self.recent.set_audio(&source, saved);
+            self.save_session();
+        }
+        cx.notify();
+    }
+
+    /// When resuming `source`: reopen its secondary audio file now, and hold
+    /// its disc audio track until the disc reports its tracks.
+    fn restore_audio(&mut self, source: &Path) {
+        let Some(entry) = self.recent.entry(source) else {
+            return;
+        };
+        self.pending_audio = entry.audio.clone();
+        if let Some(sec) = entry.secondary.clone() {
+            if sec.path.is_file() {
+                tracing::info!(path = %sec.path.display(), "restoring secondary audio");
+                // The engine applies the mix to the file once it's open.
+                self.send_engine(Command::SetSecondaryMix {
+                    gain: sec.gain,
+                    offset_ms: sec.offset_ms,
+                });
+                self.send_engine(Command::SetSecondaryAudio(Some(sec.path.clone())));
+                self.loading_secondary = Some(sec);
+            } else {
+                tracing::warn!(path = %sec.path.display(), "saved secondary audio missing");
+            }
+        }
+    }
+
+    /// Apply a saved disc audio track now that the tracks are known: the
+    /// same stream number if its language still matches, else the first
+    /// track in that language.
+    fn apply_pending_audio(&mut self) {
+        let Some(saved) = self.pending_audio.take() else {
+            return;
+        };
+        let tracks = &self.streams.audio;
+        let number = tracks
+            .iter()
+            .find(|t| t.number == saved.number && t.language == saved.language)
+            .or_else(|| tracks.iter().find(|t| t.language == saved.language))
+            .map(|t| t.number);
+        tracing::info!(?saved, ?number, "applying saved audio track");
+        if let Some(n) = number {
+            self.send_engine(Command::SelectAudio(n));
+            self.nav.audio_stream = Some(n);
+        }
+    }
+
+    /// Record the secondary audio (or its absence) for the playing source.
+    fn remember_secondary(&mut self) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        let saved = self.secondary.as_ref().map(|s| SavedSecondary {
+            path: s.path.clone(),
+            gain: s.gain,
+            offset_ms: s.offset_ms,
+        });
+        self.recent.set_secondary(&source, saved);
+        self.save_session();
+    }
+
+    pub(super) fn add_secondary_audio(&mut self, cx: &mut Context<Self>) {
+        self.close_media_menu(cx);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add audio".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |view, _| {
+                let (gain, offset_ms) = view
+                    .secondary
+                    .as_ref()
+                    .map_or((1.0, 0), |s| (s.gain, s.offset_ms));
+                // Set the mix first: the engine applies it to the new file.
+                view.send_engine(Command::SetSecondaryMix { gain, offset_ms });
+                view.send_engine(Command::SetSecondaryAudio(Some(path.clone())));
+                view.loading_secondary = Some(SavedSecondary {
+                    path,
+                    gain,
+                    offset_ms,
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_secondary_audio(&mut self, cx: &mut Context<Self>) {
+        self.send_engine(Command::SetSecondaryAudio(None));
+        self.secondary = None;
+        self.loading_secondary = None;
+        self.remember_secondary();
+        cx.notify();
+    }
+
+    pub(super) fn nudge_secondary_offset(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.secondary {
+            s.offset_ms += delta_ms;
+        }
+        self.apply_secondary_mix(cx);
+    }
+
+    /// `delta` in percent.
+    pub(super) fn nudge_secondary_volume(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.secondary {
+            s.gain = ((s.gain * 100.0).round() + delta as f32).clamp(0.0, 200.0) / 100.0;
+        }
+        self.apply_secondary_mix(cx);
+    }
+
+    fn apply_secondary_mix(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.secondary {
+            self.send_engine(Command::SetSecondaryMix {
+                gain: s.gain,
+                offset_ms: s.offset_ms,
+            });
+        }
+        self.remember_secondary();
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    /// Playback time now, interpolated between engine position updates.
+    fn playback_time(&self) -> Option<Duration> {
+        let (t, at) = self.clock?;
+        Some(if self.paused { t } else { t + at.elapsed() })
+    }
+
+    /// Open the media popover from `anchor` on `tab`, or close it if it's
+    /// already open there.
+    pub(super) fn toggle_media_menu(
+        &mut self,
+        anchor: MediaAnchor,
+        tab: MediaTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.media_menu = match self.media_menu {
+            Some((a, _)) if a == anchor => None,
+            _ => Some((anchor, tab)),
+        };
+        // Opening shows the tab straight away; only switches slide. Keep the
+        // counter so a later switch never reuses a finished animation's id.
+        self.media_transition = self.media_transition.map(|(_, g)| (tab, g));
+        self.controls.pinned = self.media_menu.is_some();
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_media_tab(&mut self, tab: MediaTab, cx: &mut Context<Self>) {
+        if let Some((_, t)) = &mut self.media_menu
+            && *t != tab
+        {
+            let generation = self.media_transition.map_or(0, |(_, g)| g + 1);
+            self.media_transition = Some((*t, generation));
+            *t = tab;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_media_menu(&mut self, cx: &mut Context<Self>) {
+        self.media_menu = None;
+        self.controls.pinned = false;
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    /// Entries for the subtitle popover.
+    fn subtitle_choices(&self) -> Vec<SubtitleChoice> {
+        let disc_on = self.nav.pg_enabled && !self.external_active;
+        let mut choices = vec![SubtitleChoice {
+            label: "Off".into(),
+            detail: None,
+            checked: !disc_on && !self.external_active,
+            pick: SubtitlePick::Off,
+        }];
+        choices.extend(self.streams.subtitles.iter().map(|t| SubtitleChoice {
+            label: language_name(&t.language).into(),
+            detail: Some(format!("#{}{}", t.number, if t.text { " · Text" } else { "" }).into()),
+            checked: disc_on && self.nav.pg_stream == Some(t.number),
+            pick: SubtitlePick::Disc(t.number),
+        }));
+        if let Some(ext) = &self.external_subs {
+            choices.push(SubtitleChoice {
+                label: ext.name.clone().into(),
+                detail: Some("File".into()),
+                checked: self.external_active,
+                pick: SubtitlePick::External,
+            });
+        }
+        choices
+    }
+
+    pub(super) fn pick_subtitle(&mut self, pick: SubtitlePick, cx: &mut Context<Self>) {
+        // Close first: commands are ignored while a popover is open.
+        self.close_media_menu(cx);
+        // One source at a time: an external file hides the disc's subtitles.
+        let (disc, external) = match pick {
+            SubtitlePick::Off => (None, false),
+            SubtitlePick::Disc(n) => (Some(n), false),
+            SubtitlePick::External => (None, self.external_subs.is_some()),
+        };
+        self.external_active = external;
+        self.send(Command::SelectSubtitle(disc));
+        let saved = match pick {
+            SubtitlePick::Off => Some(SavedSubtitles::Off),
+            SubtitlePick::Disc(n) => {
+                self.streams
+                    .subtitles
+                    .iter()
+                    .find(|t| t.number == n)
+                    .map(|t| SavedSubtitles::Disc {
+                        number: n,
+                        language: t.language.clone(),
+                    })
+            }
+            SubtitlePick::External => self.external_file_choice(),
+        };
+        if let Some(saved) = saved {
+            self.remember_subtitles(saved);
+        }
+        cx.notify();
+    }
+
+    fn external_file_choice(&self) -> Option<SavedSubtitles> {
+        let path = self.external_subs.as_ref()?.path.clone()?;
+        Some(SavedSubtitles::File { path })
+    }
+
+    /// Record the subtitle choice for the playing source (saved with the
+    /// recent list, restored on resume).
+    fn remember_subtitles(&mut self, saved: SavedSubtitles) {
+        if let Some(source) = self.source.clone() {
+            tracing::debug!(?saved, "subtitle choice remembered");
+            self.recent.set_subtitles(&source, saved);
+            self.save_session();
+        }
+    }
+
+    /// When resuming `source`: reload a saved subtitle file now, or hold a
+    /// disc track choice until the disc reports its tracks.
+    fn restore_subtitles(&mut self, source: &Path, cx: &mut Context<Self>) {
+        let Some(saved) = self.recent.subtitles(source).cloned() else {
+            return;
+        };
+        tracing::info!(?saved, "restoring subtitles");
+        match saved {
+            SavedSubtitles::File { path } => {
+                let load = cx
+                    .background_executor()
+                    .spawn(async move { ExternalSubtitles::load(&path) });
+                cx.spawn(async move |this, cx| {
+                    let loaded = load.await;
+                    let _ = this.update(cx, |view, cx| {
+                        match loaded {
+                            Ok(subs) => {
+                                view.external_subs = Some(subs);
+                                view.external_active = true;
+                                view.send(Command::SelectSubtitle(None));
+                            }
+                            Err(e) => tracing::warn!(error = %e, "saved subtitle file unavailable"),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            other => self.pending_subtitles = Some(other),
+        }
+    }
+
+    /// Apply a saved disc subtitle choice now that the tracks are known:
+    /// the same stream number if its language still matches, else the first
+    /// track in that language.
+    fn apply_pending_subtitles(&mut self) {
+        let Some(saved) = self.pending_subtitles.take() else {
+            return;
+        };
+        let number = match &saved {
+            SavedSubtitles::Disc { number, language } => self
+                .streams
+                .subtitles
+                .iter()
+                .find(|t| t.number == *number && &t.language == language)
+                .or_else(|| {
+                    self.streams
+                        .subtitles
+                        .iter()
+                        .find(|t| &t.language == language)
+                })
+                .map(|t| t.number),
+            _ => None,
+        };
+        tracing::info!(?saved, ?number, "applying saved subtitles");
+        self.send_engine(Command::SelectSubtitle(number));
+    }
+
+    pub(super) fn add_external_subtitles(&mut self, cx: &mut Context<Self>) {
+        self.close_media_menu(cx);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add subtitles".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let loaded = ExternalSubtitles::load(&path);
+            let _ = this.update(cx, |view, cx| {
+                match loaded {
+                    Ok(subs) => {
+                        tracing::info!(file = %subs.name, "external subtitles loaded");
+                        view.external_subs = Some(subs);
+                        view.external_active = true;
+                        view.send(Command::SelectSubtitle(None));
+                        if let Some(saved) = view.external_file_choice() {
+                            view.remember_subtitles(saved);
+                        }
+                    }
+                    Err(e) => view.error = Some(format!("Could not load subtitles: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the OpenSubtitles search, pre-filled with the disc's title.
+    pub(super) fn open_opensubtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_media_menu(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let language = os_api::search_language(&self.config.player.subtitle_language)
+            .map(|code| (code, language_name(code)));
+        let has_key = self.config.opensubtitles.api_key().is_some();
+        let query = if self.source.is_some() {
+            self.now_playing().title.to_string()
+        } else {
+            String::new()
+        };
+        self.os_search = Some(SearchState {
+            query,
+            focus,
+            language_only: language.is_some(),
+            language,
+            status: if has_key {
+                SearchStatus::Idle
+            } else {
+                SearchStatus::NoKey
+            },
+            results: Vec::new(),
+            searched: false,
+            task: None,
+        });
+        if has_key
+            && self
+                .os_search
+                .as_ref()
+                .is_some_and(|s| !s.query.trim().is_empty())
+        {
+            self.opensubtitles_search(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_opensubtitles(&mut self, cx: &mut Context<Self>) {
+        self.os_search = None; // drops any running request's UI update
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn opensubtitles_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(state) = &mut self.os_search else {
+            return;
+        };
+        match state.key(ev, clipboard) {
+            Some(true) => self.opensubtitles_search(cx),
+            Some(false) => {}
+            None => return, // not ours (e.g. Esc closes the dialog)
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn opensubtitles_toggle_language(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.os_search {
+            state.language_only = !state.language_only;
+        }
+        self.opensubtitles_search(cx);
+    }
+
+    pub(super) fn opensubtitles_search(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.config.opensubtitles.api_key() else {
+            return;
+        };
+        let Some(state) = &mut self.os_search else {
+            return;
+        };
+        let query = state.query.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let languages: Vec<&'static str> = state
+            .language
+            .as_ref()
+            .filter(|_| state.language_only)
+            .map(|(code, _)| vec![*code])
+            .unwrap_or_default();
+        state.status = SearchStatus::Searching;
+        let request = cx
+            .background_executor()
+            .spawn(async move { OpenSubtitles::new(key).search(&query, &languages) });
+        state.task = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |view, cx| {
+                let Some(state) = &mut view.os_search else {
+                    return;
+                };
+                state.searched = true;
+                match result {
+                    Ok(results) => {
+                        state.results = results;
+                        state.status = SearchStatus::Idle;
+                    }
+                    Err(e) => state.status = SearchStatus::Error(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Download result `index` and show it as external subtitles.
+    pub(super) fn opensubtitles_pick(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.config.opensubtitles.api_key() else {
+            return;
+        };
+        let Some(state) = &mut self.os_search else {
+            return;
+        };
+        let Some(result) = state.results.get(index).cloned() else {
+            return;
+        };
+        state.status = SearchStatus::Downloading(result.file_name.clone());
+        let request = cx.background_executor().spawn(async move {
+            let file = OpenSubtitles::new(key).download(result.file_id)?;
+            tracing::info!(file = %file.file_name, remaining = ?file.remaining, "subtitle downloaded");
+            // Cached so a resumed session can reload it without downloading.
+            ExternalSubtitles::save_to_cache(&file.file_name, &file.bytes)
+        });
+        state.task = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(subs) => {
+                        view.external_subs = Some(subs);
+                        view.external_active = true;
+                        view.close_opensubtitles(cx);
+                        view.send(Command::SelectSubtitle(None));
+                        if let Some(saved) = view.external_file_choice() {
+                            view.remember_subtitles(saved);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(state) = &mut view.os_search {
+                            state.status = SearchStatus::Error(e);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// External subtitle text due now, sized to the video frame.
+    fn external_cue(&self) -> Option<impl IntoElement + use<>> {
+        if !self.external_active {
+            return None;
+        }
+        let text = self
+            .external_subs
+            .as_ref()?
+            .text_at(self.playback_time()?)?;
+        // Keep clear of the controller while it's showing.
+        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
+        let size = (self.frame.h * 0.045).max(14.0);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(self.frame.h * 0.06 + lift))
+                .flex()
+                .justify_center()
+                .px_8()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(gpui::rgba(0x000000a6))
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(size))
+                        .line_height(px(size * 1.25))
+                        .text_center()
+                        .children(
+                            text.lines()
+                                .map(|l| div().child(l.to_string()))
+                                .collect::<Vec<_>>(),
+                        ),
+                ),
+        )
+    }
+
+    /// The seek bar spans the video frame minus the controller's padding.
+    fn bar_width(&self) -> f32 {
+        (self.frame.w - 2.0 * controls::PAD_X).max(1.0)
+    }
+
+    /// Window position → fraction along the seek bar.
+    fn bar_fraction(&self, pos: gpui::Point<Pixels>) -> f32 {
+        let left = self.frame.x + controls::PAD_X;
+        ((f32::from(pos.x) - left) / self.bar_width()).clamp(0.0, 1.0)
+    }
+
+    pub(super) fn hover_seek_bar(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.seek_hover = Some(self.bar_fraction(pos));
+        cx.notify();
+    }
+
+    pub(super) fn clear_seek_hover(&mut self, cx: &mut Context<Self>) {
+        if self.seek_hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Click on the seek bar at window position `pos`.
+    pub(super) fn seek_from_bar(
+        &mut self,
+        pos: gpui::Point<Pixels>,
+        duration: Duration,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fraction = self.bar_fraction(pos);
+        let target = duration.mul_f32(fraction);
+        self.send(Command::Seek(target));
+        // Move the bar right away; the engine's next position confirms it.
+        if let Some(p) = &mut self.position {
+            p.time = target;
+        }
+        self.controls_activity(cx);
+    }
+
+    /// Persist what is playing (and where) for "Restart playback" and the
+    /// recent list.
+    fn save_session(&mut self) {
+        if let (Some(path), Some(source)) = (&self.session_path, &self.source) {
+            Session::new(source.clone(), self.position).save(path);
+        }
+        if let Some(path) = &self.recent_path {
+            self.recent.save(path);
+        }
+        self.session_saved = Instant::now();
+    }
+
+    /// Reopen a recent source where it was left.
+    pub(super) fn open_recent(&mut self, item: &RecentItem, cx: &mut Context<Self>) {
+        self.app_menu_open = false;
+        let start = item.resume.map_or(StartMode::FirstPlay, StartMode::Resume);
+        self.open(item.source.clone(), start, cx);
+    }
+
+    /// Up to five recent sources other than the one playing.
+    fn recent_items(&self) -> Vec<RecentItem> {
+        self.recent
+            .entries()
+            .iter()
+            .filter(|e| Some(&e.source) != self.source.as_ref())
+            .take(5)
+            .map(|e| {
+                let resume = e.position.map(|p| p.to_position());
+                RecentItem {
+                    source: e.source.clone(),
+                    name: e.display_name().into(),
+                    detail: match resume {
+                        Some(p) => {
+                            format!("Stopped at {} · Title {}", format_time(p.time), p.title)
+                        }
+                        None => "Not started".to_string(),
+                    }
+                    .into(),
+                    icon: SourceKind::of(&e.source).icon(),
+                    resume,
+                }
+            })
+            .collect()
+    }
+
+    /// Stop requested by the viewer: nothing to restart next time.
+    pub(super) fn stop_by_user(&mut self, cx: &mut Context<Self>) {
+        self.reset(cx);
+        if let Some(path) = &self.session_path {
+            Session::clear(path);
+        }
+    }
+
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.app_menu_open = false;
+        self.playback_menu_open = false;
+        self.settings.get_or_insert_default();
+        self.keys.aacs.message = None;
+        self.keys.bdplus.message = None;
+        self.refresh_keys(cx);
+        cx.notify();
+    }
+
+    /// Re-read what's imported (off the UI thread: key files can be
+    /// several MB).
+    fn refresh_keys(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async {
+            let aacs = keys::stored_path()
+                .filter(|p| p.is_file())
+                .and_then(|p| keys::inspect(&p).ok());
+            let bdplus = bdplus::stored_path()
+                .filter(|p| p.is_dir())
+                .and_then(|p| bdplus::inspect(&p).ok());
+            (aacs, bdplus)
+        });
+        cx.spawn(async move |this, cx| {
+            let (aacs, bdplus) = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.keys.aacs.imported = aacs;
+                view.keys.bdplus.imported = bdplus;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn import_keys(&mut self, cx: &mut Context<Self>) {
+        self.import_into(
+            false,
+            |view| &mut view.keys.aacs,
+            |path| keys::import(&path),
+            "Key file imported.",
+            cx,
+        );
+    }
+
+    pub(super) fn import_bdplus(&mut self, cx: &mut Context<Self>) {
+        self.import_into(
+            true,
+            |view| &mut view.keys.bdplus,
+            |path| bdplus::import(&path),
+            "BD+ files imported.",
+            cx,
+        );
+    }
+
+    /// Pick a file (or folder), import it in the background and report the
+    /// result in its Settings → Keys section.
+    fn import_into<T: Send + 'static>(
+        &mut self,
+        folder: bool,
+        section: fn(&mut Self) -> &mut KeySection<T>,
+        import: fn(PathBuf) -> Result<T, String>,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(task) = this.update(cx, |view, cx| {
+                let s = section(view);
+                s.busy = true;
+                s.message = None;
+                cx.notify();
+                cx.background_executor().spawn(async move { import(path) })
+            }) else {
+                return;
+            };
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                let s = section(view);
+                s.busy = false;
+                match result {
+                    Ok(info) => {
+                        s.message = Some((
+                            true,
+                            format!("{done} They'll be used the next time a disc is opened.")
+                                .into(),
+                        ));
+                        s.imported = Some(info);
+                    }
+                    Err(e) => s.message = Some((false, e.into())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_keys(&mut self, cx: &mut Context<Self>) {
+        Self::report_removal(
+            &mut self.keys.aacs,
+            keys::remove(),
+            "Imported key file removed.",
+        );
+        cx.notify();
+    }
+
+    pub(super) fn remove_bdplus(&mut self, cx: &mut Context<Self>) {
+        Self::report_removal(
+            &mut self.keys.bdplus,
+            bdplus::remove(),
+            "Imported BD+ files removed.",
+        );
+        cx.notify();
+    }
+
+    fn report_removal<T>(s: &mut KeySection<T>, result: Result<(), String>, done: &'static str) {
+        match result {
+            Ok(()) => {
+                s.imported = None;
+                s.message = Some((true, done.into()));
+            }
+            Err(e) => s.message = Some((false, e.into())),
+        }
+    }
+
+    pub(super) fn toggle_app_menu(&mut self, cx: &mut Context<Self>) {
+        self.app_menu_open = !self.app_menu_open;
+        self.playback_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_playback_menu(&mut self, cx: &mut Context<Self>) {
+        self.playback_menu_open = !self.playback_menu_open;
+        self.app_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn close_playback_menu(&mut self, cx: &mut Context<Self>) {
+        self.playback_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn top_menu(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::TopMenu);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
+    pub(super) fn close_app_menu(&mut self, cx: &mut Context<Self>) {
+        self.app_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn open_about(&mut self, cx: &mut Context<Self>) {
+        self.app_menu_open = false;
+        self.about_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = false;
+        cx.notify();
+    }
+
+    /// A popover or dialog has the input.
+    fn overlay_open(&self) -> bool {
+        self.os_search.is_some()
+            || self.media_menu.is_some()
+            || self.settings.is_some()
+            || self.app_menu_open
+            || self.playback_menu_open
+            || self.about_open
+            || self.resume_prompt.is_some()
+    }
+
+    /// Close the topmost popover/dialog; `false` if none was open.
+    fn close_topmost(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.os_search.is_some() {
+            self.close_opensubtitles(cx);
+        } else if self.media_menu.is_some() {
+            self.close_media_menu(cx);
+        } else if self.open_select.is_some() {
+            self.close_select(cx);
+        } else if self.resume_prompt.is_some() {
+            self.dismiss_resume(cx);
+        } else if self.about_open {
+            self.close_about(cx);
+        } else if self.app_menu_open {
+            self.close_app_menu(cx);
+        } else if self.playback_menu_open {
+            self.close_playback_menu(cx);
+        } else if self.settings.is_some() {
+            self.close_settings(cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Summary for the "Bloom" dropdown.
+    fn now_playing(&self) -> NowPlaying {
+        let Some(source) = &self.source else {
+            return NowPlaying {
+                title: "Nothing playing".into(),
+                source: None,
+                detail: None,
+            };
+        };
+        let title = self
+            .disc
+            .as_ref()
+            .and_then(|d| d.disc_name.clone().or_else(|| d.udf_volume_id.clone()))
+            .or_else(|| source.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| source.display().to_string());
+
+        let in_menu = self.in_menu();
+        let detail = match self.position {
+            _ if in_menu => Some("In menus".to_string()),
+            Some(p) if p.is_resumable() => {
+                let mut parts = vec![format!("Title {}", p.title)];
+                if let Some(c) = self.nav.chapter {
+                    parts.push(format!("Chapter {c}"));
+                }
+                parts.push(format_time(p.time));
+                Some(parts.join(" · "))
+            }
+            _ => None,
+        };
+        NowPlaying {
+            title: title.into(),
+            source: Some(source.display().to_string().into()),
+            detail: detail.map(Into::into),
+        }
+    }
+
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.open_select = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.settings = Some(page);
+        cx.notify();
+    }
+
+    pub(super) fn set_frame_blending(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.config.video.frame_blending != on {
+            self.config.video.frame_blending = on;
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_restart_playback(&mut self, value: RestartPlayback, cx: &mut Context<Self>) {
+        if self.config.general.restart_playback != value {
+            self.config.general.restart_playback = value;
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.open_select == Some(id) {
+            self.open_select = None;
+        } else if self
+            .select_closed
+            .is_some_and(|(closed, at)| closed == id && at.elapsed() < Duration::from_millis(250))
+        {
+            // This click on the select's button already closed it via the
+            // outside-click handler (which runs on mouse down): keep it closed.
+        } else {
+            self.open_select = Some(id);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_select(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.open_select.take() {
+            self.select_closed = Some((id, Instant::now()));
+            cx.notify();
+        }
+    }
+
+    /// "Restart playback: Ask": offer to continue `session`.
+    pub fn ask_resume(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.resume_prompt = Some(session);
+        cx.notify();
+    }
+
+    pub(super) fn answer_resume(&mut self, resume: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.resume_prompt.take() else {
+            return;
+        };
+        let start = match session.resume_at() {
+            Some(p) if resume => StartMode::Resume(p),
+            _ => StartMode::FirstPlay,
+        };
+        self.open(session.source, start, cx);
+    }
+
+    pub(super) fn dismiss_resume(&mut self, cx: &mut Context<Self>) {
+        self.resume_prompt = None;
+        cx.notify();
+    }
+
+    /// Write the settings sections to the config file. The file is reloaded
+    /// first so hand edits and command-line overrides (e.g. `--keydb`) are
+    /// neither lost nor persisted.
+    fn save_settings(&mut self) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let mut on_disk = Config::load(Some(path)).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "config unreadable; rewriting settings only");
+            Config::default()
+        });
+        on_disk.general = self.config.general.clone();
+        on_disk.audio = self.config.audio.clone();
+        if let Err(e) = on_disk.save(path) {
+            tracing::error!(error = %e, "could not save settings");
+            self.error = Some(format!("Could not save settings: {e:#}").into());
+        }
+    }
+
+    fn set_video(&mut self, frame: VideoFrame, cx: &mut Context<Self>) {
+        tracing::trace!(pts = frame.pts, "video frame");
+        // BGRA bytes go straight into the image buffer (gpui expects BGRA).
+        let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) else {
+            return;
+        };
+        let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
+        for old in self.frames.push(frame.pts, image) {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
+    /// Stop playback and clear all playback state.
+    fn reset(&mut self, cx: &mut Context<Self>) {
         self.engine = None; // joins the engine thread
+        self.position = None;
+        self.streams = Streams::default();
+        self.secondary = None;
+        self.external_subs = None;
+        self.external_active = false;
+        self.media_menu = None;
+        self.controls.pinned = false;
+        self.clock = None;
+        self.pending_subtitles = None;
+        self.pending_audio = None;
+        self.loading_secondary = None;
+        self.playlist = None;
+        self.paused = false;
+        self.controls.hide_now();
         self._events = None;
+        self._frames = None;
+        for old in self.frames.clear() {
+            cx.drop_image(old, None);
+        }
+        self.pts_clock = None;
         self.disc = None;
         self.source = None;
+        self.choice = None;
         self.nav = NavState::default();
         self.error = None;
         self.last_mouse = None;
+        self.hover.reset();
+        self._hover_timer = None;
         for slot in &mut self.overlays {
             if let Some(old) = slot.take() {
                 cx.drop_image(old.image, None);
@@ -164,14 +1568,26 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
                 if let Some(path) = paths.into_iter().next() {
-                    this.update(cx, |view, cx| view.open(path, None, cx)).ok();
+                    this.update(cx, |view, cx| view.open(path, StartMode::FirstPlay, cx))
+                        .ok();
                 }
             }
         })
         .detach();
     }
 
+    /// Send without the "a popover has the input" guard: for controls that
+    /// live inside a popover.
+    fn send_engine(&self, cmd: Command) {
+        if let Some(engine) = &self.engine {
+            engine.send(cmd);
+        }
+    }
+
     fn send(&self, cmd: Command) {
+        if self.overlay_open() {
+            return; // a popover/dialog has the input
+        }
         if let Some(engine) = &self.engine {
             engine.send(cmd);
         }
@@ -183,21 +1599,82 @@ impl PlayerView {
 
     fn on_engine_event(&mut self, ev: EngineEvent, cx: &mut Context<Self>) {
         match ev {
-            EngineEvent::Opened(info) => self.disc = Some(info),
-            EngineEvent::Navigation(nav) => match nav {
-                Event::Title(t) => self.nav.title = Some(t),
-                Event::Chapter(c) => self.nav.chapter = Some(c),
-                Event::MenuActive(on) => self.nav.menu_active = on,
-                Event::PopupAvailable(on) => self.nav.popup_available = on,
-                _ => return, // nothing visible changed
-            },
+            EngineEvent::Opened(info) => {
+                if let Some(source) = &self.source {
+                    let name = info
+                        .disc_name
+                        .clone()
+                        .or_else(|| info.udf_volume_id.clone());
+                    self.recent.set_name(source, name);
+                }
+                self.disc = Some(info);
+            }
+            EngineEvent::Navigation(nav) => {
+                match nav {
+                    Event::Title(t) => self.nav.title = Some(t),
+                    Event::Chapter(c) => self.nav.chapter = Some(c),
+                    Event::MenuActive(on) => self.nav.menu_active = on,
+                    Event::PopupAvailable(on) => self.nav.popup_available = on,
+                    Event::PgTextStStream(n) => self.nav.pg_stream = n,
+                    Event::AudioStream(n) => self.nav.audio_stream = n,
+                    Event::PgTextStEnabled(on) => self.nav.pg_enabled = on,
+                    _ => return, // nothing visible changed
+                }
+                // The controller would cover the menu's buttons: fade it out.
+                if self.in_menu() {
+                    self.controls.start_hiding();
+                }
+            }
             EngineEvent::Overlay(OverlayUpdate::Frame(image)) => self.set_overlay(image, cx),
-            EngineEvent::Overlay(OverlayUpdate::Closed(plane)) => {
+            EngineEvent::Overlay(OverlayUpdate::Closed { plane, .. }) => {
+                tracing::debug!(?plane, "overlay removed");
                 if let Some(old) = self.overlays[plane_index(plane)].take() {
                     cx.drop_image(old.image, None);
                 }
             }
             EngineEvent::Error(message) => self.error = Some(message.into()),
+            EngineEvent::Playlist(info) => self.playlist = Some(info),
+            EngineEvent::SecondaryAudio(result) => match result {
+                Ok(Some(name)) => {
+                    if let Some(l) = self.loading_secondary.take() {
+                        self.secondary = Some(SecondaryAudio {
+                            name,
+                            path: l.path,
+                            gain: l.gain,
+                            offset_ms: l.offset_ms,
+                        });
+                        self.remember_secondary();
+                    }
+                }
+                Ok(None) => self.secondary = None,
+                Err(e) => {
+                    self.loading_secondary = None;
+                    self.error = Some(format!("Could not play audio file: {e}").into());
+                }
+            },
+            EngineEvent::Streams(streams) => {
+                self.streams = streams;
+                self.apply_pending_subtitles();
+                self.apply_pending_audio();
+            }
+            EngineEvent::Paused(p) => {
+                // Freeze / restart the interpolated clock at the current time.
+                self.clock = self.playback_time().map(|t| (t, Instant::now()));
+                self.paused = p;
+            }
+            EngineEvent::Position(p) => {
+                self.position = Some(p);
+                self.clock = Some((p.time, Instant::now()));
+                if let Some(source) = &self.source {
+                    self.recent.set_position(source, p);
+                }
+                if self.session_saved.elapsed() >= SESSION_SAVE_INTERVAL {
+                    self.save_session();
+                }
+                if self.controls.opacity_at(Instant::now()) <= 0.0 {
+                    return; // nothing visible changed
+                }
+            }
             EngineEvent::Stopped => {
                 self.engine = None;
                 self._events = None;
@@ -207,6 +1684,10 @@ impl PlayerView {
     }
 
     fn set_overlay(&mut self, plane: PlaneImage, cx: &mut Context<Self>) {
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let visible = plane.pixels.iter().filter(|p| *p >> 24 != 0).count();
+            tracing::debug!(plane = ?plane.plane, visible, pts = plane.pts, "overlay shown");
+        }
         // libbluray pixels are 0xAARRGGBB words: little-endian bytes are
         // B, G, R, A, which is the BGRA layout gpui expects for RenderImage.
         let bytes: Vec<u8> = plane.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
@@ -226,11 +1707,42 @@ impl PlayerView {
         }
     }
 
-    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.volume_drag {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.drag_volume(ev.position, cx);
+            } else {
+                self.end_volume_drag(); // released outside the window
+            }
+            return;
+        }
+        // In fullscreen the header appears when the pointer nears the top,
+        // even over disc menus, so its menus (and leaving fullscreen) stay
+        // reachable by mouse.
+        let at_top = self.fullscreen && f32::from(ev.position.y) < HEADER_H * 1.5;
+        if at_top != self.pointer_at_top {
+            self.pointer_at_top = at_top;
+            cx.notify();
+        }
+        if self.overlay_open() {
+            return;
+        }
+        if self.source.is_some() && self.controls.pointer_moved(ev.position) {
+            self.controls_activity(cx);
+        }
         if let Some(pos) = self.frame.to_frame(ev.position) {
             if self.last_mouse != Some(pos) {
                 self.last_mouse = Some(pos);
-                self.send(Command::MouseMove { x: pos.0, y: pos.1 });
+                // Forward hover only once the pointer rests (replacing the
+                // timer cancels the previous one).
+                self._hover_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(hover::DWELL).await;
+                    let _ = this.update(cx, |view, _| {
+                        if view.hover.should_hover(pos) {
+                            view.send(Command::MouseMove { x: pos.0, y: pos.1 });
+                        }
+                    });
+                }));
             }
         }
     }
@@ -238,19 +1750,14 @@ impl PlayerView {
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
         window.focus(&self.focus);
         if let Some((x, y)) = self.frame.to_frame(ev.position) {
+            // A pending hover would now re-select what was just clicked.
+            self._hover_timer = None;
+            self.hover.clicked((x, y));
             self.send(Command::MouseClick { x, y });
         }
     }
 
-    fn header(&self) -> impl IntoElement {
-        let name: SharedString = self
-            .disc
-            .as_ref()
-            .and_then(|d| d.disc_name.clone().or_else(|| d.udf_volume_id.clone()))
-            .or_else(|| self.source.as_ref().map(|p| p.display().to_string()))
-            .unwrap_or_else(|| "Bloom".into())
-            .into();
-
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let position: SharedString = match (&self.nav.title, &self.nav.chapter) {
             _ if self.nav.menu_active => "Menu".into(),
             (Some(0), _) => "Top Menu".into(),
@@ -288,16 +1795,58 @@ impl PlayerView {
         }
 
         div()
+            .id("header")
             .h(px(HEADER_H))
-            .px_3()
+            .w_full()
+            // Keeps the (fullscreen) header and controller up while pointed at.
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                view.controls.hovered = *hovered;
+                if !*hovered {
+                    view.controls_activity(cx);
+                }
+            }))
+            .px_2()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
+            .gap_1()
             .bg(rgb(0x16161a))
             .text_sm()
-            .child(div().flex_1().truncate().child(name))
-            .child(div().text_color(rgb(0xa0a0b0)).child(position))
+            .child(
+                text_button("app-menu-button", "Bloom ▾")
+                    .text_color(rgb(TEXT))
+                    .when(self.app_menu_open, |d| d.bg(rgb(HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_app_menu(cx))),
+            )
+            .child(
+                text_button("open-settings", "Settings")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+            )
+            .child(
+                // Column so the anchored menu opens just below the button.
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        text_button("playback-menu-button", "Playback ▾")
+                            .when(self.playback_menu_open, |d| {
+                                d.bg(rgb(HOVER)).text_color(rgb(TEXT))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_playback_menu(cx))),
+                    )
+                    .when(self.playback_menu_open, |d| {
+                        d.child(playback_menu::menu(
+                            PlaybackMenuModel {
+                                playing: self.source.is_some(),
+                                paused: self.paused,
+                                fullscreen: window.is_fullscreen(),
+                            },
+                            cx,
+                        ))
+                    }),
+            )
+            .child(div().flex_1())
+            .child(div().px_2().text_color(rgb(MUTED)).child(position))
             .children(badges.into_iter().map(|b| {
                 div()
                     .px_2()
@@ -336,29 +1885,144 @@ impl PlayerView {
             )
     }
 
-    fn video(&mut self, window: &Window) -> impl IntoElement {
+    fn disc_chooser(&self, choice: &DiscChoice, cx: &mut Context<Self>) -> impl IntoElement {
+        let heading = format!(
+            "{} contains {} discs",
+            display_name(&choice.root),
+            choice.discs.len()
+        );
+        let start = choice.start;
+        let buttons = choice.discs.iter().enumerate().map(|(i, disc)| {
+            let label = disc
+                .strip_prefix(&choice.root)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| disc.display().to_string());
+            let disc = disc.clone();
+            div()
+                .id(("disc", i))
+                .w(px(480.))
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(0x2a2a33))
+                .hover(|s| s.bg(rgb(0x3b5bdb)))
+                .cursor_pointer()
+                .truncate()
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.start(disc.clone(), start, cx)))
+        });
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(div().text_xl().mb_2().child(heading))
+            .children(buttons)
+            .child(
+                div()
+                    .id("cancel-choice")
+                    .mt_2()
+                    .text_sm()
+                    .text_color(rgb(0xa0a0b0))
+                    .hover(|s| s.text_color(rgb(0xf0f0f5)))
+                    .cursor_pointer()
+                    .child("Cancel  (Esc)")
+                    .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+            )
+    }
+
+    /// Height the header takes from the video (none in fullscreen).
+    fn header_space(&self) -> f32 {
+        if self.fullscreen { 0.0 } else { HEADER_H }
+    }
+
+    /// Opacity of the floating fullscreen header.
+    fn fullscreen_header_opacity(&self) -> f32 {
+        let pinned = self.source.is_none()
+            || self.pointer_at_top
+            || self.app_menu_open
+            || self.playback_menu_open;
+        if pinned {
+            1.0
+        } else {
+            self.controls.opacity_at(Instant::now())
+        }
+    }
+
+    /// The frame(s) for the screen refresh being drawn; keeps redrawing every
+    /// refresh while frames are queued and playing.
+    fn shown_frames(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Shown<Arc<RenderImage>>> {
+        self.refresh.frame(Instant::now(), self.animating);
+        let vsync = self.refresh.ticks();
+        // This frame reaches the screen at the next refresh.
+        let t0 = self.pts_clock.as_ref().and_then(|c| c()).map(|t| t + vsync);
+        let (shown, done) = self
+            .frames
+            .pick(t0, vsync, self.config.video.frame_blending);
+        for old in done {
+            cx.drop_image(old, Some(window));
+        }
+        self.animating = !self.paused && self.frames.len() > 1;
+        if self.animating {
+            window.request_animation_frame();
+        }
+        shown
+    }
+
+    fn video(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Letterbox a 16:9 frame into the space under the header.
         let vp = window.viewport_size();
-        let (aw, ah) = (
-            f32::from(vp.width),
-            (f32::from(vp.height) - HEADER_H).max(0.0),
-        );
+        let top = self.header_space();
+        let (aw, ah) = (f32::from(vp.width), (f32::from(vp.height) - top).max(0.0));
         let scale = (aw / FRAME_W).min(ah / FRAME_H);
         let (fw, fh) = (FRAME_W * scale, FRAME_H * scale);
         let (fx, fy) = ((aw - fw) / 2.0, (ah - fh) / 2.0);
         self.frame = FrameRect {
             x: fx,
-            y: HEADER_H + fy,
+            y: top + fy,
             w: fw,
             h: fh,
         };
 
-        let has_graphics = self.overlays.iter().any(Option::is_some);
-        let layers = self.overlays.iter().flatten().map(|l| {
+        let has_picture = !self.frames.is_empty() || self.overlays.iter().any(Option::is_some);
+        let video = self.shown_frames(window, cx).map(|s| {
+            div()
+                .absolute()
+                .size_full()
+                .child(img(s.base).absolute().size_full())
+                .children(s.next.map(|(next, alpha)| {
+                    div()
+                        .absolute()
+                        .size_full()
+                        .opacity(alpha)
+                        .child(img(next).size_full())
+                }))
+        });
+        // Subtitles (PG plane) rise above the controller while it shows, in
+        // step with its fade, instead of being hidden underneath it.
+        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
+        let layers = self
+            .overlays
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.as_ref().map(|l| (i, l)));
+        let layers = layers.map(|(i, l)| {
+            let lift = if i == plane_index(Plane::Pg) {
+                lift
+            } else {
+                0.0
+            };
             img(l.image.clone())
                 .absolute()
                 .left(px(f32::from(l.x) * scale))
-                .top(px(f32::from(l.y) * scale))
+                .top(px(f32::from(l.y) * scale - lift))
                 .w(px(f32::from(l.w) * scale))
                 .h(px(f32::from(l.h) * scale))
         });
@@ -371,39 +2035,105 @@ impl PlayerView {
                 .w(px(fw))
                 .h(px(fh))
                 .bg(rgb(0x000000))
-                .when(!has_graphics, |d| {
+                .when(!has_picture, |d| {
                     d.flex()
                         .items_center()
                         .justify_center()
                         .text_color(rgb(0x606070))
-                        .child("Video output not implemented yet — menu graphics will appear here.")
+                        .child("Loading…")
                 })
-                .children(layers),
+                .children(video)
+                .children(layers)
+                .children(self.external_cue())
+                .children(self.controller(window, cx)),
         )
+    }
+
+    /// The playback controller, while visible (drives its own fade).
+    fn controller(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let now = Instant::now();
+        self.controls.settle(now);
+        if self.controls.animating(now) {
+            window.request_animation_frame();
+        }
+        let opacity = self.controls.opacity_at(now);
+        if opacity <= 0.0 {
+            // Hidden without a hover-out event: forget the bar hover.
+            self.seek_hover = None;
+            return None;
+        }
+        let playlist = self.playlist.as_ref();
+        let time = self
+            .position
+            .filter(|p| playlist.is_some_and(|i| i.playlist == p.playlist))
+            .map(|p| p.time);
+        let model = ControlsModel {
+            title: self.now_playing().title,
+            paused: self.paused,
+            time,
+            playlist,
+            hover: self.seek_hover,
+            bar_width: self.bar_width(),
+            volume: self.config.audio.volume,
+            muted: self.config.audio.muted,
+            fullscreen: self.fullscreen,
+            volume_bounds: self.volume_bounds.clone(),
+            subtitles_on: self.external_active || self.nav.pg_enabled,
+            secondary_on: self.secondary.is_some(),
+            media_menu: self
+                .media_menu
+                .map(|(anchor, tab)| (anchor, self.media_menu_model(tab))),
+        };
+        Some(controls::controller(model, opacity, cx))
     }
 }
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = self.source.is_some();
+        if std::mem::take(&mut self.refocus_player) {
+            window.focus(&self.focus);
+        }
+        self.fullscreen = window.is_fullscreen();
+        if !self.fullscreen {
+            self.pointer_at_top = false;
+        }
+        let header_opacity = self.fullscreen_header_opacity();
 
         div()
             .id("player")
             .key_context("Player")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(0x0b0b0e))
             .text_color(rgb(0xf0f0f5))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
-            .on_action(cx.listener(|this, _: &StopPlayback, _, cx| this.stop(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
+            .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
+            .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
+            .on_action(cx.listener(|this, _: &StopPlayback, _, cx| {
+                // Esc closes popovers/dialogs before it stops playback.
+                if !this.close_topmost(cx) {
+                    this.stop_by_user(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &MenuUp, _, _| this.key(Key::Up)))
             .on_action(cx.listener(|this, _: &MenuDown, _, _| this.key(Key::Down)))
             .on_action(cx.listener(|this, _: &MenuLeft, _, _| this.key(Key::Left)))
             .on_action(cx.listener(|this, _: &MenuRight, _, _| this.key(Key::Right)))
             .on_action(cx.listener(|this, _: &MenuEnter, _, _| this.key(Key::Enter)))
-            .on_action(cx.listener(|this, _: &TopMenu, _, _| this.send(Command::TopMenu)))
+            .on_action(cx.listener(|this, _: &TopMenu, _, cx| this.top_menu(cx)))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
+                this.toggle_fullscreen(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &PopupMenu, _, _| this.key(Key::Popup)))
             .on_action(cx.listener(|this, _: &ColorRed, _, _| this.key(Key::Red)))
             .on_action(cx.listener(|this, _: &ColorGreen, _, _| this.key(Key::Green)))
@@ -411,18 +2141,105 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ColorBlue, _, _| this.key(Key::Blue)))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .child(self.header())
-            .when_some(self.error.clone(), |d, err| {
-                d.child(div().px_3().py_2().bg(rgb(0x5c1d1d)).text_sm().child(err))
-            })
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.end_volume_drag()),
+            )
+            .when(!self.fullscreen, |d| d.child(self.header(window, cx)))
             .map(|d| {
                 if playing {
-                    d.child(self.video(window))
+                    d.child(self.video(window, cx).into_any_element())
+                } else if let Some(choice) = &self.choice {
+                    d.child(self.disc_chooser(choice, cx).into_any_element())
                 } else {
-                    d.child(self.empty_state(cx))
+                    d.child(self.empty_state(cx).into_any_element())
                 }
             })
+            .when_some(self.settings, |d, page| {
+                d.child(settings::panel(
+                    page,
+                    &self.config,
+                    &self.keys,
+                    self.open_select,
+                    cx,
+                ))
+            })
+            // Fullscreen: the header floats over the video.
+            .when(self.fullscreen && header_opacity > 0.0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .opacity(header_opacity)
+                        .child(self.header(window, cx)),
+                )
+            })
+            // Errors float too, so they never shift the video (which would
+            // also throw off menu mouse coordinates).
+            .when_some(self.error.clone(), |d, err| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(HEADER_H))
+                        .left_0()
+                        .right_0()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(0x5c1d1d))
+                        .text_sm()
+                        .child(err),
+                )
+            })
+            .when(self.media_menu.is_some(), |d| {
+                d.child(overlay::backdrop(
+                    "subtitle-menu-backdrop",
+                    false,
+                    |view, cx| view.close_media_menu(cx),
+                    cx,
+                ))
+            })
+            // Invisible layer so a click outside the Playback menu closes it
+            // without reaching the disc menu (the menu itself draws above).
+            .when(self.playback_menu_open, |d| {
+                d.child(overlay::backdrop(
+                    "playback-menu-backdrop",
+                    false,
+                    |view, cx| view.close_playback_menu(cx),
+                    cx,
+                ))
+            })
+            .when(self.app_menu_open, |d| {
+                d.child(app_menu::dropdown(
+                    self.now_playing(),
+                    self.recent_items(),
+                    HEADER_H,
+                    cx,
+                ))
+            })
+            .when(self.about_open, |d| {
+                d.child(app_menu::about(self.disc.as_ref(), cx))
+            })
+            .when_some(self.os_search.as_ref(), |d, state| {
+                d.child(opensubtitles_dialog::dialog(state, cx))
+            })
+            .when_some(self.resume_prompt.as_ref(), |d, session| {
+                d.child(resume_prompt::dialog(session, cx))
+            })
     }
+}
+
+/// `h:mm:ss`.
+pub(super) fn format_time(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 fn plane_index(plane: Plane) -> usize {

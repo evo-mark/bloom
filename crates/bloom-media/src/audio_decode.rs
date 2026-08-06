@@ -1,0 +1,128 @@
+//! Audio decoder thread: packets → frames → resampled to the device format
+//! → audio output queue.
+
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use ffmpeg::codec::decoder;
+use ffmpeg::format::Sample;
+use ffmpeg::format::sample::Type as SampleType;
+use ffmpeg::software::resampling;
+use ffmpeg::{ChannelLayout, Rational};
+use ffmpeg_next as ffmpeg;
+
+use crate::audio::{AudioQueue, OutputFormat};
+use crate::decode::{Msg, to_90k};
+use crate::input::Generation;
+
+/// Decode at most this far ahead of what the device is playing.
+const MAX_BUFFERED: Duration = Duration::from_millis(400);
+
+pub(crate) fn run(
+    packets: Receiver<Msg<decoder::Audio>>,
+    latest: Arc<Generation>,
+    queue: Option<Arc<AudioQueue>>,
+) {
+    let mut current: Option<(u64, decoder::Audio, Rational)> = None;
+    let mut resampler = Resampler::default();
+    let mut decoded = ffmpeg::frame::Audio::empty();
+
+    while let Ok(msg) = packets.recv() {
+        let Some(queue) = &queue else { continue }; // no device: discard
+        match msg {
+            Msg::Start {
+                generation,
+                decoder,
+                time_base,
+            } => {
+                // New stream (segment start or track change): drop audio of
+                // the previous one.
+                queue.clear(generation);
+                current = Some((generation, decoder, time_base));
+            }
+            Msg::Stop => {
+                current = None;
+            }
+            Msg::Packet { generation, packet } => {
+                let Some((active, decoder, time_base)) = current.as_mut() else {
+                    continue;
+                };
+                if *active != generation || generation != latest.get() {
+                    continue;
+                }
+                if let Err(e) = decoder.send_packet(&packet) {
+                    tracing::trace!(error = %e, "audio send_packet");
+                    continue;
+                }
+                while decoder.receive_frame(&mut decoded).is_ok() {
+                    let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
+                        continue;
+                    };
+                    let samples = match resampler.run(&decoded, queue.format()) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "audio resample failed");
+                            continue;
+                        }
+                    };
+                    // Backpressure against the device, abandoning on flush.
+                    while queue.buffered() > MAX_BUFFERED && generation == latest.get() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    queue.push(generation, to_90k(pts, *time_base), samples);
+                }
+            }
+        }
+    }
+}
+
+/// Converts decoded frames to interleaved `f32` in the device's channel
+/// count and rate. Rebuilt when the source format changes.
+#[derive(Default)]
+pub(crate) struct Resampler {
+    ctx: Option<(
+        resampling::Context,
+        (Sample, ChannelLayout, u32, OutputFormat),
+    )>,
+}
+
+impl Resampler {
+    pub(crate) fn run(
+        &mut self,
+        src: &ffmpeg::frame::Audio,
+        out: OutputFormat,
+    ) -> Result<Vec<f32>, ffmpeg::Error> {
+        let mut layout = src.channel_layout();
+        if layout.is_empty() {
+            layout = ChannelLayout::default(i32::from(src.channels()));
+        }
+        let key = (src.format(), layout, src.rate(), out);
+        let dst_layout = ChannelLayout::default(i32::from(out.channels));
+        let dst_format = Sample::F32(SampleType::Packed);
+        if self.ctx.as_ref().map(|(_, k)| *k) != Some(key) {
+            let ctx =
+                resampling::Context::get(key.0, layout, key.2, dst_format, dst_layout, out.rate)?;
+            tracing::debug!(
+                src_rate = key.2,
+                channels = src.channels(),
+                ?out,
+                "audio resampler"
+            );
+            self.ctx = Some((ctx, key));
+        }
+        let (ctx, _) = self.ctx.as_mut().expect("resampler initialised above");
+
+        // Room for rate conversion plus whatever swr has buffered.
+        let capacity = src.samples() * out.rate as usize / src.rate().max(1) as usize + 256;
+        let mut dst = ffmpeg::frame::Audio::new(dst_format, capacity, dst_layout);
+        ctx.run(src, &mut dst)?;
+
+        let n = dst.samples() * usize::from(out.channels);
+        let bytes = &dst.data(0)[..n * 4];
+        Ok(bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+            .collect())
+    }
+}

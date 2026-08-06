@@ -1,0 +1,332 @@
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use bloom_engine::StreamSink;
+use ffmpeg_next as ffmpeg;
+
+use crate::VideoFrame;
+use crate::audio::{AudioOutput, AudioQueue};
+use crate::clock::Clock;
+use crate::decode::{self, AudioSelection, Outputs};
+use crate::input::{self, Chunk, Generation};
+use crate::secondary::Secondary;
+use crate::{audio_decode, video};
+
+/// Stream chunks buffered ahead of the demuxer (~32 × 192 KiB ≈ 6 MiB).
+const CHUNK_QUEUE: usize = 32;
+/// Compressed packets queued per decoder. Generous, because packets are
+/// small and a deep queue keeps audio flowing while video decode is busy.
+const VIDEO_PACKETS: usize = 96;
+const AUDIO_PACKETS: usize = 512;
+/// Decoded frames buffered ahead of presentation.
+const FRAME_QUEUE: usize = 6;
+/// Longest single sleep while waiting for a frame, so flushes are noticed.
+const MAX_WAIT: Duration = Duration::from_millis(20);
+/// Audio and video further apart than this are on different timelines
+/// (e.g. right after a clip change): don't sync to audio.
+const SYNC_RANGE: i64 = 5 * 90_000;
+/// Frames later than this behind audio are dropped to catch up…
+const DROP_LATE: i64 = 9_000; // 100 ms
+/// …unless nothing has been shown for this long (never freeze entirely).
+const MAX_FREEZE: Duration = Duration::from_millis(500);
+/// When paced by audio, frames are handed over this far ahead of their
+/// time, so the display can pick (and blend) frames for each screen refresh
+/// against the clock itself.
+const LEAD: i64 = 9_000; // 100 ms
+
+/// [`StreamSink`] that demuxes and decodes with FFmpeg, plays audio, and
+/// presents video frames in sync with it via a callback.
+pub struct FfmpegSink {
+    tx: Option<SyncSender<Chunk>>,
+    latest: Arc<Generation>,
+    selection: Arc<AudioSelection>,
+    /// Last presented video PTS (fallback clock for libbluray).
+    video_pts: Arc<AtomicI64>,
+    audio: Option<Arc<AudioQueue>>,
+    /// Secondary audio file being mixed in (decoder thread lives here).
+    secondary: Option<Secondary>,
+    paused: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+    /// Dropped last, after the threads feeding it have stopped.
+    _output: Option<AudioOutput>,
+}
+
+impl FfmpegSink {
+    /// `on_frame` is called from the presenter thread when a frame is due
+    /// (up to [`LEAD`] early when paced by audio: show it against [`StreamSink::clock`]).
+    ///
+    /// If no audio device can be opened, playback continues silently.
+    pub fn new(on_frame: impl Fn(VideoFrame) + Send + 'static) -> Result<Self, ffmpeg::Error> {
+        ffmpeg::init()?;
+        // Subtitle/IG streams are handled by libbluray; their probe warnings are noise.
+        ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+
+        let output = AudioOutput::open()
+            .inspect_err(|e| tracing::warn!(error = %e, "no audio output; playing silently"))
+            .ok();
+        let audio = output.as_ref().map(AudioOutput::queue);
+
+        let (tx, inbox) = input::channel(CHUNK_QUEUE);
+        let inbox = Arc::new(Mutex::new(inbox));
+        let latest = Arc::new(Generation::default());
+        let selection = Arc::new(AudioSelection::default());
+        let video_pts = Arc::new(AtomicI64::new(-1));
+        let paused = Arc::new(AtomicBool::new(false));
+        let (video_tx, video_rx) = std::sync::mpsc::sync_channel(VIDEO_PACKETS);
+        let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(AUDIO_PACKETS);
+        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(FRAME_QUEUE);
+
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(f)
+                .map_err(|_| ffmpeg::Error::Bug)
+        };
+        let threads = vec![
+            spawn("bloom-demux", {
+                let (latest, selection) = (latest.clone(), selection.clone());
+                let out = Outputs {
+                    video: video_tx,
+                    audio: audio_tx,
+                };
+                Box::new(move || decode::run(inbox, latest, selection, out))
+            })?,
+            spawn("bloom-video", {
+                let latest = latest.clone();
+                Box::new(move || video::run(video_rx, latest, frame_tx))
+            })?,
+            spawn("bloom-audiodec", {
+                let (latest, audio) = (latest.clone(), audio.clone());
+                Box::new(move || audio_decode::run(audio_rx, latest, audio))
+            })?,
+            spawn("bloom-present", {
+                let (latest, video_pts, audio, paused) = (
+                    latest.clone(),
+                    video_pts.clone(),
+                    audio.clone(),
+                    paused.clone(),
+                );
+                Box::new(move || {
+                    present(
+                        frame_rx,
+                        &latest,
+                        &video_pts,
+                        &paused,
+                        audio.as_deref(),
+                        on_frame,
+                    )
+                })
+            })?,
+        ];
+
+        Ok(Self {
+            tx: Some(tx),
+            latest,
+            selection,
+            video_pts,
+            audio,
+            secondary: None,
+            paused,
+            threads,
+            _output: output,
+        })
+    }
+}
+
+impl StreamSink for FfmpegSink {
+    fn push(&mut self, data: &[u8]) {
+        if let Some(tx) = &self.tx {
+            // Blocks while the pipeline is full: this is what paces disc reads.
+            let _ = tx.send(Chunk::Data(data.to_vec()));
+        }
+    }
+
+    fn flush(&mut self) {
+        self.set_paused(false);
+        let generation = self.latest.bump();
+        self.video_pts.store(-1, Ordering::Release);
+        if let Some(audio) = &self.audio {
+            audio.clear(generation);
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Chunk::Flush);
+        }
+    }
+
+    fn set_timeline(&mut self, offset: Option<i64>) {
+        if let Some(audio) = &self.audio {
+            audio.set_timeline(offset);
+        }
+    }
+
+    fn set_secondary_audio(
+        &mut self,
+        path: Option<&std::path::Path>,
+    ) -> Result<Option<String>, String> {
+        let audio = self.audio.as_ref().ok_or("no audio output")?;
+        audio.set_secondary(None);
+        self.secondary = None; // stops the previous decoder
+        let Some(path) = path else { return Ok(None) };
+        let secondary = Secondary::open(path, audio.format())?;
+        audio.set_secondary(Some(secondary.shared()));
+        let name = secondary.name.clone();
+        self.secondary = Some(secondary);
+        Ok(Some(name))
+    }
+
+    fn set_secondary_mix(&mut self, gain: f32, offset_ms: i64) {
+        if let Some(s) = &self.secondary {
+            let shared = s.shared();
+            shared.set_gain(gain);
+            shared.set_offset_ms(offset_ms);
+        }
+    }
+
+    fn set_volume(&mut self, gain: f32) {
+        if let Some(audio) = &self.audio {
+            audio.set_gain(gain);
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+        if let Some(audio) = &self.audio {
+            audio.set_paused(paused);
+        }
+    }
+
+    fn select_audio(&mut self, pid: Option<u16>) {
+        self.selection.set(pid);
+    }
+
+    fn pts(&self) -> Option<i64> {
+        presentation_pts(self.audio.as_deref(), &self.video_pts)
+    }
+
+    fn clock(&self) -> Option<bloom_engine::PtsClock> {
+        let (audio, video_pts) = (self.audio.clone(), self.video_pts.clone());
+        Some(Arc::new(move || {
+            presentation_pts(audio.as_deref(), &video_pts)
+        }))
+    }
+}
+
+/// What's being presented: the audio clock, else the last shown video frame.
+fn presentation_pts(audio: Option<&AudioQueue>, video_pts: &AtomicI64) -> Option<i64> {
+    if let Some(pts) = audio.and_then(|a| a.clock(Instant::now())) {
+        return Some(pts);
+    }
+    let p = video_pts.load(Ordering::Acquire);
+    (p >= 0).then_some(p)
+}
+
+impl Drop for FfmpegSink {
+    fn drop(&mut self) {
+        // Closing the chunk channel ends the demuxer, which closes the packet
+        // channels (ending both decoders), which closes the frame channel
+        // (ending the presenter).
+        self.latest.bump();
+        self.tx = None;
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+fn present(
+    frames: Receiver<(u64, VideoFrame)>,
+    latest: &Generation,
+    video_pts: &AtomicI64,
+    paused: &AtomicBool,
+    audio: Option<&AudioQueue>,
+    on_frame: impl Fn(VideoFrame),
+) {
+    let mut clock = Clock::default();
+    let mut current = None;
+    let mut last_shown = Instant::now();
+    let mut stats = SyncStats::default();
+
+    'frames: while let Ok((generation, frame)) = frames.recv() {
+        if generation != latest.get() {
+            continue; // flushed while queued
+        }
+        if current != Some(generation) {
+            clock.reset();
+            current = Some(generation);
+        }
+        loop {
+            // Hold the next frame while paused (the wall clock is rebased
+            // afterwards by `Clock`'s lateness handling).
+            while paused.load(Ordering::Acquire) {
+                std::thread::sleep(MAX_WAIT);
+                if generation != latest.get() {
+                    continue 'frames;
+                }
+            }
+            let now = Instant::now();
+            let audio_pts = audio
+                .and_then(|a| a.clock(now))
+                .filter(|a| (frame.pts - a).abs() < SYNC_RANGE);
+            let wait = match audio_pts {
+                Some(a) => {
+                    let ahead = frame.pts - a;
+                    if ahead < -DROP_LATE && now - last_shown < MAX_FREEZE {
+                        stats.dropped += 1;
+                        continue 'frames; // late: drop to catch up with audio
+                    }
+                    let ahead = ahead - LEAD;
+                    Duration::from_micros(ahead.max(0) as u64 * 1_000_000 / 90_000)
+                }
+                None => clock.delay(frame.pts, now),
+            };
+            if wait.is_zero() {
+                break;
+            }
+            std::thread::sleep(wait.min(MAX_WAIT));
+            if generation != latest.get() {
+                continue 'frames;
+            }
+        }
+        video_pts.store(frame.pts, Ordering::Release);
+        last_shown = Instant::now();
+        // Audio-paced frames go out `LEAD` early; report when they're due.
+        stats.shown(frame.pts - LEAD, audio.and_then(|a| a.clock(last_shown)));
+        on_frame(frame);
+    }
+}
+
+/// Periodic A/V sync diagnostics (`RUST_LOG=bloom_media=debug`).
+struct SyncStats {
+    since: Instant,
+    shown: u32,
+    dropped: u32,
+}
+
+impl Default for SyncStats {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            shown: 0,
+            dropped: 0,
+        }
+    }
+}
+
+impl SyncStats {
+    fn shown(&mut self, video: i64, audio: Option<i64>) {
+        self.shown += 1;
+        if self.since.elapsed() >= Duration::from_secs(2) {
+            let offset_ms = audio.map(|a| (video - a) / 90);
+            tracing::debug!(
+                fps = self.shown / 2,
+                dropped = self.dropped,
+                ?offset_ms,
+                "a/v sync"
+            );
+            *self = Self::default();
+        }
+    }
+}
