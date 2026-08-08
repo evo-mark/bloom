@@ -14,8 +14,9 @@ use bloom_engine::{
 };
 use bloom_media::{FfmpegSink, VideoFrame};
 use gpui::{
-    Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels,
-    RenderImage, SharedString, Subscription, Task, Window, div, img, prelude::*, px, rgb,
+    Context, CursorStyle, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathPromptOptions, Pixels, RenderImage, SharedString, Subscription, Task, Window, div, img,
+    prelude::*, px, rgb,
 };
 use image::{Frame, RgbaImage};
 
@@ -28,7 +29,7 @@ use super::media_menu::{
     SubtitlePick, language_name,
 };
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
-use super::overlay::{self, HOVER, MUTED, TEXT, text_button};
+use super::overlay::{self, ACCENT, HOVER, MUTED, TEAL, TEXT, text_button};
 use super::playback_menu::{self, PlaybackMenuModel};
 use super::resume_prompt;
 use super::settings::{self, KeySection, KeysState, SettingsPage};
@@ -1346,6 +1347,17 @@ impl PlayerView {
     }
 
     /// A popover or dialog has the input.
+    /// Hide the mouse pointer: playing a film (not a disc menu, which is
+    /// clicked) with the controller idle and nothing else open.
+    fn pointer_hidden(&self) -> bool {
+        self.source.is_some()
+            && self.controls.hidden()
+            && !self.in_menu()
+            && !self.overlay_open()
+            && !self.pointer_at_top
+            && !self.volume_drag
+    }
+
     fn overlay_open(&self) -> bool {
         self.os_search.is_some()
             || self.media_menu.is_some()
@@ -1877,8 +1889,8 @@ impl PlayerView {
                     .px_4()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(0x3b5bdb))
-                    .hover(|s| s.bg(rgb(0x4c6ef5)))
+                    .bg(rgb(ACCENT))
+                    .hover(|s| s.bg(rgb(TEAL)))
                     .cursor_pointer()
                     .child("Open Folder…  (Ctrl+O)")
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
@@ -1905,7 +1917,7 @@ impl PlayerView {
                 .py_2()
                 .rounded_md()
                 .bg(rgb(0x2a2a33))
-                .hover(|s| s.bg(rgb(0x3b5bdb)))
+                .hover(|s| s.bg(rgb(ACCENT)))
                 .cursor_pointer()
                 .truncate()
                 .child(label)
@@ -2155,6 +2167,9 @@ impl Render for PlayerView {
                     d.child(self.empty_state(cx).into_any_element())
                 }
             })
+            // Hide the pointer with the controller (after `video` settled its
+            // fade). Moving the mouse brings both back.
+            .when(self.pointer_hidden(), |d| d.cursor(CursorStyle::None))
             .when_some(self.settings, |d, page| {
                 d.child(settings::panel(
                     page,

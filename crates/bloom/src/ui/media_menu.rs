@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::PlayerView;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEAL, TEXT, card};
+use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, card};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaTab {
@@ -444,7 +444,7 @@ fn row(label: SharedString, detail: Option<SharedString>, checked: bool) -> Div 
             div()
                 .w(px(14.))
                 .flex_none()
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(TEAL))
                 .when(checked, |d| d.child("✓")),
         )
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))

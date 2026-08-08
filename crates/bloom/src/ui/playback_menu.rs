@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::PlayerView;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEXT, card};
+use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, card};
 
 /// State the menu reflects.
 pub(super) struct PlaybackMenuModel {
@@ -128,7 +128,7 @@ fn item(
             div()
                 .w(px(14.))
                 .flex_none()
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(TEAL))
                 .when(checked, |d| d.child("✓")),
         )
         .child(div().flex_1().child(label))

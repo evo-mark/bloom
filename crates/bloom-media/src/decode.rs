@@ -219,11 +219,27 @@ fn start_audio(
 
 fn open_video(parameters: &codec::Parameters) -> Result<decoder::Video, ffmpeg::Error> {
     let mut ctx = codec::Context::from_parameters(parameters.clone())?;
+    // SAFETY: `as_ptr` points at the parameters' live AVCodecParameters.
+    let width = unsafe { (*parameters.as_ptr()).width };
     ctx.set_threading(threading::Config {
         kind: threading::Type::Frame,
-        ..Default::default()
+        count: decoder_threads(width),
     });
     ctx.decoder().video()
+}
+
+/// Most threads used for HD and smaller video. Each frame thread keeps its
+/// own frames in flight, so FFmpeg's default (one per core, plus one) costs
+/// memory without being needed to keep up with 1080p. UHD (or an unknown
+/// size) keeps the default: 0 lets FFmpeg choose.
+const HD_THREADS: usize = 6;
+
+fn decoder_threads(width: i32) -> usize {
+    if width > 0 && width <= 1920 {
+        std::thread::available_parallelism().map_or(HD_THREADS, |n| n.get().min(HD_THREADS))
+    } else {
+        0
+    }
 }
 
 fn open_audio(parameters: &codec::Parameters) -> Result<decoder::Audio, ffmpeg::Error> {

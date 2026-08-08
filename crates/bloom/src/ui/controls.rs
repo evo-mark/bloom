@@ -96,6 +96,11 @@ impl ControlsState {
         self.hovered = false;
     }
 
+    /// Fully hidden (not showing or fading).
+    pub(super) fn hidden(&self) -> bool {
+        self.shown_at.is_none()
+    }
+
     /// Current opacity (0 = hidden).
     pub(super) fn opacity_at(&self, now: Instant) -> f32 {
         let Some(shown) = self.shown_at else {

@@ -7,7 +7,7 @@ use bloom_engine::PlaybackPosition;
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb, svg};
 
 use super::PlayerView;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEXT, backdrop, card, text_button};
+use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, backdrop, card, text_button};
 
 mod deps {
     include!(concat!(env!("OUT_DIR"), "/crates.rs"));
@@ -263,7 +263,7 @@ fn table(
                 .border_b_1()
                 .border_color(rgb(BORDER))
                 .text_sm()
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(TEAL))
                 .child(heading),
         )
         .children(rows.into_iter().map(|(name, version, purpose)| {

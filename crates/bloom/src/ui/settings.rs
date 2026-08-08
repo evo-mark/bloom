@@ -5,7 +5,9 @@ use gpui::{
 };
 
 use super::PlayerView;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, SURFACE, TEXT, backdrop, card, text_button};
+use super::overlay::{
+    ACCENT, BORDER, HOVER, MUTED, SURFACE, TEAL, TEXT, backdrop, card, text_button,
+};
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{Config, RestartPlayback};
 use crate::keys::{self, KeyFileInfo};
@@ -387,10 +389,10 @@ fn select<T: Copy + PartialEq + 'static>(
         .items_center()
         .rounded_md()
         .border_1()
-        .border_color(rgb(if open { ACCENT } else { BORDER }))
+        .border_color(rgb(if open { TEAL } else { BORDER }))
         .bg(rgb(0x22222a))
         .cursor_pointer()
-        .hover(|s| s.border_color(rgb(ACCENT)))
+        .hover(|s| s.border_color(rgb(TEAL)))
         .child(div().flex_1().child(label))
         .child(div().text_color(rgb(MUTED)).child("▾"))
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
@@ -410,7 +412,7 @@ fn select<T: Copy + PartialEq + 'static>(
                 .hover(|s| s.bg(rgb(HOVER)))
                 .child(div().flex_1().child(label))
                 .when(selected, |d| {
-                    d.child(div().text_color(rgb(ACCENT)).child("✓"))
+                    d.child(div().text_color(rgb(TEAL)).child("✓"))
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.close_select(cx);

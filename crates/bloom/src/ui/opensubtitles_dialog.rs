@@ -7,7 +7,7 @@ use gpui::{
 
 use super::PlayerView;
 use super::media_menu::language_name;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEXT, backdrop, card, text_button};
+use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEAL, TEXT, backdrop, card, text_button};
 use crate::opensubtitles::SubtitleResult;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +98,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .rounded_md()
         .bg(rgb(0x22222a))
         .border_1()
-        .border_color(rgb(ACCENT))
+        .border_color(rgb(TEAL))
         .cursor_text()
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.opensubtitles_key(ev, cx)))
         .child(div().truncate().child(state.query.clone()))
@@ -114,7 +114,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .rounded_md()
         .bg(rgb(ACCENT))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x4c6ef5)))
+        .hover(|s| s.bg(rgb(TEAL)))
         .child("Search")
         .on_click(cx.listener(|view, _, _, cx| view.opensubtitles_search(cx)));
 
@@ -130,7 +130,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
             .border_1()
             .map(|d| {
                 if on {
-                    d.bg(rgba(0x3b5bdb33)).border_color(rgb(ACCENT))
+                    d.bg(rgba(0x14b8a633)).border_color(rgb(TEAL))
                 } else {
                     d.border_color(rgb(BORDER)).text_color(rgb(MUTED))
                 }

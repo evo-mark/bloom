@@ -3,7 +3,7 @@
 use gpui::{Context, SharedString, div, prelude::*, px, rgb};
 
 use super::PlayerView;
-use super::overlay::{ACCENT, HOVER, MUTED, backdrop, card, text_button};
+use super::overlay::{ACCENT, HOVER, MUTED, TEAL, backdrop, card, text_button};
 use super::player::format_time;
 use crate::session::Session;
 
@@ -35,7 +35,7 @@ pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl In
             .rounded_md()
             .cursor_pointer()
             .bg(rgb(ACCENT))
-            .hover(|s| s.bg(rgb(0x4c6ef5)))
+            .hover(|s| s.bg(rgb(TEAL)))
             .child(label)
     };
     let secondary = |id: &'static str, label: &'static str| {

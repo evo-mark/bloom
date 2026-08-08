@@ -8,7 +8,8 @@ use super::PlayerView;
 
 pub(super) const TEXT: u32 = 0xf0f0f5;
 pub(super) const MUTED: u32 = 0xa0a0b0;
-pub(super) const ACCENT: u32 = 0x3b5bdb;
+/// Darker teal for filled buttons and selections (keeps white text legible).
+pub(super) const ACCENT: u32 = 0x0d9488;
 /// Brand teal: play button, seek progress, active tab.
 pub(super) const TEAL: u32 = 0x14b8a6;
 pub(super) const SURFACE: u32 = 0x1b1b21;
