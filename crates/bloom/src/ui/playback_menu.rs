@@ -13,6 +13,8 @@ pub(super) struct PlaybackMenuModel {
     pub playing: bool,
     pub paused: bool,
     pub fullscreen: bool,
+    /// A video frame is on screen to save.
+    pub can_screenshot: bool,
 }
 
 type Action = fn(&mut PlayerView, &mut gpui::Window, &mut Context<PlayerView>);
@@ -56,6 +58,14 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
         entry("pb-next", "Next Chapter", "Page Down", p, |v, _, cx| {
             v.next_chapter(cx)
         }),
+        None,
+        entry(
+            "pb-screenshot",
+            "Take Screenshot",
+            "S",
+            model.can_screenshot,
+            |v, _, cx| v.take_screenshot(cx),
+        ),
         None,
         entry("pb-top-menu", "Top Menu", "M", p, |v, _, cx| v.top_menu(cx)),
         Some(Entry {

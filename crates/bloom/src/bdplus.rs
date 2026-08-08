@@ -65,7 +65,7 @@ pub fn register_search_path() {
 pub fn inspect(vm0: &Path) -> Result<BdplusInfo, String> {
     if let Some(missing) = REQUIRED.iter().find(|f| !vm0.join(f).is_file()) {
         return Err(format!(
-            "{} isn't a BD+ vm0 folder ({missing} is missing)",
+            "{} is missing a file BD+ needs ({missing}).",
             vm0.display()
         ));
     }
@@ -96,7 +96,7 @@ fn import_to(src: &Path, dest: &Path) -> Result<BdplusInfo, String> {
     .find(|p| p.join("memory.map").is_file())
     .ok_or_else(|| {
         format!(
-            "{} doesn't contain BD+ files (expected a vm0 folder with memory.map)",
+            "No BD+ files found in {}. Choose your vm0 folder.",
             src.display()
         )
     })?;

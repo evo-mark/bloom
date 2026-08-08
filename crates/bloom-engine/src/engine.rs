@@ -89,6 +89,8 @@ pub enum Command {
     SetPaused(bool),
     /// Output volume as a linear gain, 0.0 ..= 1.0.
     SetVolume(f32),
+    /// Play through output device `id` (`None`: the system default).
+    SetAudioDevice(Option<String>),
     /// Show disc subtitle stream `n` (1-based), or none.
     SelectSubtitle(Option<u32>),
     /// Switch to disc audio stream `n` (1-based).
@@ -113,7 +115,11 @@ impl Command {
     fn is_user_navigation(&self) -> bool {
         !matches!(
             self,
-            Command::MouseMove { .. } | Command::Stop | Command::SkipStill | Command::SetVolume(_)
+            Command::MouseMove { .. }
+                | Command::Stop
+                | Command::SkipStill
+                | Command::SetVolume(_)
+                | Command::SetAudioDevice(_)
         )
     }
 }
@@ -311,6 +317,10 @@ fn run(
             match cmd {
                 Command::SetVolume(gain) => {
                     sink.set_volume(gain);
+                    continue;
+                }
+                Command::SetAudioDevice(device) => {
+                    sink.set_audio_device(device);
                     continue;
                 }
                 Command::SelectSubtitle(n) => {
@@ -661,6 +671,7 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
         // Handled in the main loop (they need its state).
         Command::SetPaused(_)
         | Command::SetVolume(_)
+        | Command::SetAudioDevice(_)
         | Command::SelectSubtitle(_)
         | Command::SelectAudio(_)
         | Command::SetSecondaryAudio(_)

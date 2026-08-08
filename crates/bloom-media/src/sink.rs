@@ -51,7 +51,7 @@ pub struct FfmpegSink {
     paused: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     /// Dropped last, after the threads feeding it have stopped.
-    _output: Option<AudioOutput>,
+    output: Option<AudioOutput>,
 }
 
 impl FfmpegSink {
@@ -59,12 +59,17 @@ impl FfmpegSink {
     /// (up to [`LEAD`] early when paced by audio: show it against [`StreamSink::clock`]).
     ///
     /// If no audio device can be opened, playback continues silently.
-    pub fn new(on_frame: impl Fn(VideoFrame) + Send + 'static) -> Result<Self, ffmpeg::Error> {
+    /// `audio_device` is an [`AudioDevice::id`](crate::AudioDevice) to play
+    /// through (`None`, or a device that's gone: the system default).
+    pub fn new(
+        audio_device: Option<&str>,
+        on_frame: impl Fn(VideoFrame) + Send + 'static,
+    ) -> Result<Self, ffmpeg::Error> {
         ffmpeg::init()?;
         // Subtitle/IG streams are handled by libbluray; their probe warnings are noise.
         ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
 
-        let output = AudioOutput::open()
+        let output = AudioOutput::open(audio_device)
             .inspect_err(|e| tracing::warn!(error = %e, "no audio output; playing silently"))
             .ok();
         let audio = output.as_ref().map(AudioOutput::queue);
@@ -131,7 +136,7 @@ impl FfmpegSink {
             secondary: None,
             paused,
             threads,
-            _output: output,
+            output,
         })
     }
 }
@@ -182,6 +187,14 @@ impl StreamSink for FfmpegSink {
             let shared = s.shared();
             shared.set_gain(gain);
             shared.set_offset_ms(offset_ms);
+        }
+    }
+
+    fn set_audio_device(&mut self, device: Option<String>) {
+        if let Some(output) = &mut self.output
+            && let Err(e) = output.switch(device.as_deref())
+        {
+            tracing::warn!(error = %e, ?device, "cannot switch audio device");
         }
     }
 

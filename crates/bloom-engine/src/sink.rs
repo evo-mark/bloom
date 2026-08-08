@@ -46,6 +46,9 @@ pub trait StreamSink: Send + 'static {
     /// Output volume, 0.0 (silent) ..= 1.0 (full), as a linear gain.
     fn set_volume(&mut self, _gain: f32) {}
 
+    /// Play through another output device (`None`: the system default).
+    fn set_audio_device(&mut self, _device: Option<String>) {}
+
     /// Pause or resume presentation (audio and video hold their position).
     fn set_paused(&mut self, _paused: bool) {}
 

@@ -114,7 +114,7 @@ impl Converter {
 }
 
 /// Blu-ray HD video is BT.709 limited range; swscale defaults to BT.601.
-fn use_bt709(ctx: &mut scaling::Context) {
+pub(crate) fn use_bt709(ctx: &mut scaling::Context) {
     use ffmpeg::ffi;
     // SAFETY: valid SwsContext owned by `ctx`; coefficient tables are static.
     unsafe {

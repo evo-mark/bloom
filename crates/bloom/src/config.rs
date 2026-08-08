@@ -62,12 +62,17 @@ pub struct VideoConfig {
     /// Blend neighbouring frames on the refresh where the picture changes,
     /// so film frame rates move evenly on displays that aren't a multiple.
     pub frame_blending: bool,
+    /// Where Take Screenshot saves. `None`: the default
+    /// ([`crate::screenshot::default_folder`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_dir: Option<PathBuf>,
 }
 
 impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             frame_blending: true,
+            screenshot_dir: None,
         }
     }
 }
@@ -79,6 +84,12 @@ pub struct AudioConfig {
     /// Slider position, 0.0 ..= 1.0 (perceptual, see [`AudioConfig::gain`]).
     pub volume: f32,
     pub muted: bool,
+    /// Output device (PipeWire node name); `None` follows the system default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The device's name when it was chosen, shown if it's unplugged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 impl Default for AudioConfig {
@@ -86,6 +97,8 @@ impl Default for AudioConfig {
         Self {
             volume: 1.0,
             muted: false,
+            device: None,
+            device_name: None,
         }
     }
 }
@@ -325,8 +338,25 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_dir_only_written_when_chosen() {
+        let mut c = Config::default();
+        assert!(!toml::to_string(&c).unwrap().contains("screenshot_dir"));
+        c.video.screenshot_dir = Some(PathBuf::from("/tmp/shots"));
+        let text = toml::to_string(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.video.screenshot_dir, c.video.screenshot_dir);
+    }
+
+    #[test]
     fn volume_curve() {
-        let a = |volume, muted| AudioConfig { volume, muted }.gain();
+        let a = |volume, muted| {
+            AudioConfig {
+                volume,
+                muted,
+                ..Default::default()
+            }
+            .gain()
+        };
         assert_eq!(a(1.0, false), 1.0);
         assert_eq!(a(0.0, false), 0.0);
         assert!((a(0.5, false) - 0.125).abs() < 1e-6, "half slider ≈ -18 dB");

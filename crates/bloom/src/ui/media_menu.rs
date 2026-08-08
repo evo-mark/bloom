@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Corner, Div, ElementId, SharedString, Stateful,
+    Anchor, Animation, AnimationExt, AnyElement, Context, Div, ElementId, SharedString, Stateful,
     anchored, deferred, div, ease_out_quint, point, prelude::*, px, relative, rgb,
 };
 
@@ -178,7 +178,7 @@ pub(super) fn popover(
 
     deferred(
         anchored()
-            .anchor(Corner::BottomRight)
+            .anchor(Anchor::BottomRight)
             .offset(point(px(button_width), px(-8.)))
             .snap_to_window()
             .child(

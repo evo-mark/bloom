@@ -8,8 +8,10 @@ mod hover;
 mod media_menu;
 mod opensubtitles_dialog;
 mod overlay;
+mod pip;
 mod playback_menu;
 mod player;
+mod previews;
 mod resume_prompt;
 mod settings;
 
@@ -31,6 +33,7 @@ actions!(
         OpenFolder,
         OpenSettings,
         TogglePause,
+        TakeScreenshot,
         ToggleFullscreen,
         NextChapter,
         PreviousChapter,
@@ -73,6 +76,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", MenuRight, ctx),
         KeyBinding::new("enter", MenuEnter, ctx),
         KeyBinding::new("m", TopMenu, ctx),
+        KeyBinding::new("s", TakeScreenshot, ctx),
         KeyBinding::new("p", PopupMenu, ctx),
         KeyBinding::new("f1", ColorRed, ctx),
         KeyBinding::new("f2", ColorGreen, ctx),
@@ -81,15 +85,79 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+thread_local! {
+    /// The platform Bloom runs on (for calls gpui doesn't wrap, such as
+    /// hiding the pointer).
+    static PLATFORM: std::cell::RefCell<Option<std::rc::Rc<dyn gpui::Platform>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    static UI_FONT: std::cell::RefCell<gpui::SharedString> =
+        const { std::cell::RefCell::new(gpui::SharedString::new_static(".SystemUIFont")) };
+}
+
+/// The desktop's sans-serif font (gpui's own Linux default, IBM Plex Sans,
+/// usually isn't installed).
+pub(super) fn ui_font() -> gpui::SharedString {
+    UI_FONT.with_borrow(Clone::clone)
+}
+
+fn choose_ui_font(cx: &App) {
+    let installed = cx.text_system().all_font_names();
+    let has = |name: &str| installed.iter().any(|f| f == name);
+    let from_fontconfig = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "sans-serif"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|f| f.trim().to_string());
+    let chosen = from_fontconfig.filter(|f| has(f)).or_else(|| {
+        [
+            "Noto Sans",
+            "Open Sans",
+            "Cantarell",
+            "Ubuntu",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ]
+        .into_iter()
+        .find(|f| has(f))
+        .map(str::to_string)
+    });
+    if let Some(font) = chosen {
+        tracing::debug!(%font, "UI font");
+        UI_FONT.set(font.into());
+    }
+}
+
+/// Hide the mouse pointer until it next moves.
+pub(super) fn hide_pointer() {
+    PLATFORM.with_borrow(|p| {
+        if let Some(p) = p {
+            p.hide_cursor_until_mouse_moves();
+        }
+    });
+}
+
 pub fn run(config: Config, cli: Cli) {
-    Application::new()
+    let platform = gpui_platform::current_platform(false);
+    PLATFORM.set(Some(platform.clone()));
+    Application::with_platform(platform)
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
+            choose_ui_font(cx);
             cx.bind_keys(key_bindings());
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+            // Closing the main window quits, even with the mini-player open.
+            let main_window = std::rc::Rc::new(std::cell::Cell::new(None));
+            cx.on_window_closed({
+                let main_window = main_window.clone();
+                move |cx, id| {
+                    if main_window.get() == Some(id) || cx.windows().is_empty() {
+                        cx.quit();
+                    }
                 }
             })
             .detach();
@@ -99,10 +167,14 @@ pub fn run(config: Config, cli: Cli) {
             let session_path = Session::default_path();
             let initial = initial_source(&config, &cli, session_path.as_deref());
             let config_path = cli.config.clone().or_else(Config::default_path);
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     app_id: Some("bloom".into()),
+                    // Video needs every refresh, even while another window
+                    // has focus.
+                    inactive_frame_interval: None,
+                    low_power_frame_interval: None,
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -117,9 +189,18 @@ pub fn run(config: Config, cli: Cli) {
                         view
                     })
                 },
-            )
-            .expect("failed to open main window");
-            cx.activate(true);
+            );
+            cx.spawn(async move |cx| match opening.await {
+                Ok(handle) => {
+                    main_window.set(Some(handle.window_id()));
+                    cx.update(|cx| cx.activate(true));
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "cannot open the main window");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

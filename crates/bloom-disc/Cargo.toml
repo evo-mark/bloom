@@ -8,4 +8,3 @@ rust-version.workspace = true
 [dependencies]
 libbluray-sys.workspace = true
 thiserror.workspace = true
-tracing.workspace = true

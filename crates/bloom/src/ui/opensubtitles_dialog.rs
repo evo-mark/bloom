@@ -280,6 +280,7 @@ mod tests {
                 key_char: ch.map(Into::into),
             },
             is_held: false,
+            prefer_character_input: false,
         }
     }
 

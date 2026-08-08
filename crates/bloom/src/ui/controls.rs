@@ -4,13 +4,14 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bloom_engine::PlaylistInfo;
 use gpui::{
     Animation, AnimationExt, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*,
-    px, rgb, rgba, svg,
+    RenderImage, SharedString, Stateful, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, rgba, svg,
 };
 
 use super::PlayerView;
@@ -143,12 +144,17 @@ pub(super) struct ControlsModel<'a> {
     pub playlist: Option<&'a PlaylistInfo>,
     /// Pointer position over the seek bar (0..=1), if hovering it.
     pub hover: Option<f32>,
+    /// Preview thumbnails: `None` if unavailable, else the image for the
+    /// hovered point (`None` while it loads).
+    pub preview: Option<Option<Arc<RenderImage>>>,
     /// Seek bar width in pixels (for placing the hover bubble).
     pub bar_width: f32,
     /// Volume slider position 0..=1, and mute.
     pub volume: f32,
     pub muted: bool,
     pub fullscreen: bool,
+    /// Picture-in-picture is available (shows its button).
+    pub pip: bool,
     /// Receives the slider's on-screen bounds each frame (for dragging).
     pub volume_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Some subtitle track (disc or external) is showing.
@@ -177,6 +183,7 @@ pub(super) fn controller(
             d,
             model.playlist,
             model.hover,
+            model.preview,
             model.bar_width,
             cx,
         )
@@ -246,10 +253,18 @@ pub(super) fn controller(
                             icon_button("prev-chapter", "icons/skip-back.svg", 20.)
                                 .on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx))),
                         )
+                        .child(
+                            skip_button("skip-back", "icons/rewind-10.svg")
+                                .on_click(cx.listener(|view, _, _, cx| view.skip(-SKIP_SECS, cx))),
+                        )
                         .child(play_button(
                             model.paused,
                             cx.listener(|view, _, _, cx| view.toggle_pause(cx)),
                         ))
+                        .child(
+                            skip_button("skip-forward", "icons/forward-10.svg")
+                                .on_click(cx.listener(|view, _, _, cx| view.skip(SKIP_SECS, cx))),
+                        )
                         .child(
                             icon_button("next-chapter", "icons/skip-forward.svg", 20.)
                                 .on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx))),
@@ -297,6 +312,11 @@ pub(super) fn controller(
                             &mut menu,
                             cx,
                         ))
+                        .when(model.pip, |d| {
+                            d.child(icon_button("pip", "icons/pip.svg", 18.).on_click(
+                                cx.listener(|view, _, window, cx| view.toggle_pip(window, cx)),
+                            ))
+                        })
                         .child(
                             icon_button(
                                 "fullscreen",
@@ -406,6 +426,24 @@ fn media_button(
     )
 }
 
+/// How far the skip buttons jump.
+pub(super) const SKIP_SECS: i64 = 10;
+
+/// A circular-arrow button with the skip distance written inside it.
+fn skip_button(id: &'static str, icon: &'static str) -> Stateful<Div> {
+    icon_button(id, icon, 26.).child(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(9.))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(SKIP_SECS.to_string()),
+    )
+}
+
 fn icon_button(id: &'static str, icon: &'static str, size: f32) -> Stateful<Div> {
     icon_button_tinted(id, icon, size, TEXT)
 }
@@ -419,6 +457,7 @@ fn icon_button_tinted(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .relative()
         .size(px(36.))
         .flex()
         .items_center()
@@ -503,6 +542,9 @@ fn volume_slider(
 
 /// Width of the hover bubble above the seek bar.
 const BUBBLE_W: f32 = 128.0;
+/// Preview thumbnail size in the bubble (16:9, as Blu-ray video is).
+const THUMB_W: f32 = 192.0;
+const THUMB_H: f32 = 108.0;
 
 /// 1-based chapter containing `t`, given chapter start times.
 pub(super) fn chapter_at(chapters: &[Duration], t: Duration) -> Option<usize> {
@@ -510,28 +552,48 @@ pub(super) fn chapter_at(chapters: &[Duration], t: Duration) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
-/// Bubble above the seek bar at the hovered point: chapter and time there.
+/// Bubble above the seek bar at the hovered point: a preview thumbnail (if
+/// available), then the chapter and time there.
 fn hover_bubble(
     fraction: f32,
     duration: Duration,
     playlist: Option<&PlaylistInfo>,
+    preview: Option<Option<Arc<RenderImage>>>,
     bar_width: f32,
 ) -> impl IntoElement {
+    let bubble_w = if preview.is_some() {
+        THUMB_W + 8.0
+    } else {
+        BUBBLE_W
+    };
     let t = duration.mul_f32(fraction);
     let chapter = playlist
         .filter(|p| p.chapters.len() > 1)
         .and_then(|p| chapter_at(&p.chapters, t));
     // Centred on the pointer, but kept within the bar.
-    let left = (fraction * bar_width - BUBBLE_W / 2.).clamp(0., (bar_width - BUBBLE_W).max(0.));
+    let left = (fraction * bar_width - bubble_w / 2.).clamp(0., (bar_width - bubble_w).max(0.));
     div()
         .absolute()
         .bottom(px(22.))
         .left(px(left))
-        .w(px(BUBBLE_W))
+        .w(px(bubble_w))
         .flex()
         .flex_col()
         .items_center()
-        .py_1()
+        .pb_1()
+        .when(preview.is_none(), |d| d.pt_1())
+        .children(preview.map(|image| {
+            // A dark frame holds the place while the thumbnail loads.
+            div()
+                .mt(px(4.))
+                .mb_1()
+                .w(px(THUMB_W))
+                .h(px(THUMB_H))
+                .rounded_sm()
+                .overflow_hidden()
+                .bg(rgb(0x000000))
+                .children(image.map(|i| img(i).size_full()))
+        }))
         .rounded_md()
         .bg(rgba(0x16161ae8))
         .border_1()
@@ -546,6 +608,7 @@ fn seek_bar(
     duration: Duration,
     playlist: Option<&PlaylistInfo>,
     hover: Option<f32>,
+    preview: Option<Option<Arc<RenderImage>>>,
     bar_width: f32,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
@@ -581,7 +644,7 @@ fn seek_bar(
                 view.clear_seek_hover(cx);
             }
         }))
-        .children(hover.map(|f| hover_bubble(f, duration, playlist, bar_width)))
+        .children(hover.map(|f| hover_bubble(f, duration, playlist, preview, bar_width)))
         // Track.
         .child(
             div()

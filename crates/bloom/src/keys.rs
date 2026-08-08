@@ -65,7 +65,7 @@ fn import_to(src: &Path, dest: &Path) -> Result<KeyFileInfo, String> {
     let info = inspect(src)?;
     if info.discs == 0 && info.device_keys == 0 {
         return Err(format!(
-            "{} doesn't look like a KEYDB.cfg key file (no disc or device keys found)",
+            "{} doesn't look like a key file. Choose your KEYDB.cfg file.",
             src.file_name().map_or_else(
                 || src.display().to_string(),
                 |n| n.to_string_lossy().into_owned()

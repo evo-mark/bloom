@@ -11,6 +11,8 @@ use super::overlay::{
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{Config, RestartPlayback};
 use crate::keys::{self, KeyFileInfo};
+use crate::screenshot;
+use bloom_media::AudioDevice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
@@ -45,6 +47,7 @@ impl SettingsPage {
 /// Identifies which select's option list is open.
 pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const FRAME_BLENDING: &str = "frame-blending";
+pub(super) const AUDIO_DEVICE: &str = "audio-device";
 
 /// One import section of Settings → Keys.
 pub(super) struct KeySection<T> {
@@ -77,6 +80,7 @@ pub(super) fn panel(
     page: SettingsPage,
     config: &Config,
     keys_state: &KeysState,
+    audio_devices: &[AudioDevice],
     open_select: Option<&'static str>,
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
@@ -133,8 +137,7 @@ pub(super) fn panel(
         .map(|d| match page {
             SettingsPage::General => d.child(setting_row(
                 "Restart playback",
-                "When Bloom starts, continue the disc you were watching from where you left off. \
-                 \"Ask\" offers to resume each time.",
+                "Pick up where you left off when you open Bloom. \"Ask\" lets you choose each time.",
                 select(
                     RESTART_PLAYBACK,
                     &RestartPlayback::ALL.map(|v| (v.label(), v)),
@@ -144,19 +147,26 @@ pub(super) fn panel(
                     cx,
                 ),
             )),
-            SettingsPage::Video => d.child(setting_row(
-                "Smooth motion",
-                "Blends the two neighbouring frames on the screen refresh where the picture \
-                 changes, so films move evenly on displays whose refresh rate isn't a multiple \
-                 of the film's (e.g. 24 fps on 60 Hz) instead of in uneven steps.",
-                select(
-                    FRAME_BLENDING,
-                    &[("On", true), ("Off", false)],
-                    config.video.frame_blending,
-                    open_select == Some(FRAME_BLENDING),
-                    |view, value, cx| view.set_frame_blending(value, cx),
-                    cx,
-                ),
+            SettingsPage::Video => d
+                .child(setting_row(
+                    "Smooth motion",
+                    "Makes movement look smoother, especially when the camera pans. Turn it off if \
+                     the picture looks blurry to you.",
+                    select(
+                        FRAME_BLENDING,
+                        &[("On", true), ("Off", false)],
+                        config.video.frame_blending,
+                        open_select == Some(FRAME_BLENDING),
+                        |view, value, cx| view.set_frame_blending(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(screenshot_row(config, cx)),
+            SettingsPage::Audio => d.child(setting_row(
+                "Sound output",
+                "Choose which speakers or headphones Bloom plays through. \"System default\" \
+                 follows your computer's sound settings.",
+                output_select(config, audio_devices, open_select == Some(AUDIO_DEVICE), cx),
             )),
             SettingsPage::Keys => d.child(keys_page(config, keys_state, cx)),
             _ => d.child(div().text_color(rgb(MUTED)).child("No settings here yet.")),
@@ -183,46 +193,36 @@ pub(super) fn panel(
 
 fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -> AnyElement {
     let aacs_status: SharedString = match (&config.keydb, &state.aacs.imported) {
-        (Some(path), _) => format!(
-            "Using {} (set in config.toml or with --keydb; it overrides an imported file).",
-            path.display()
-        )
-        .into(),
+        (Some(path), _) => format!("Using {} (set in Bloom's config file).", path.display()).into(),
         (None, Some(info)) => format!(
-            "Imported {}: keys for {} disc{}{}.",
+            "Added {}. Contains keys for {} disc{}.",
             info.modified
                 .map_or_else(|| "earlier".into(), imported_when),
             info.discs,
             plural(info.discs),
-            match info.device_keys {
-                0 => String::new(),
-                n => format!(" and {n} device key{}", plural(n)),
-            }
         )
         .into(),
-        (None, None) => "No key file imported. Encrypted discs won't play unless libaacs \
-                         finds keys in its default location (~/.config/aacs/KEYDB.cfg)."
-            .into(),
+        (None, None) => {
+            "No key file added yet. Most shop-bought discs won't play without one.".into()
+        }
     };
     let user_vm0 = bdplus::user_config_path();
     let bdplus_status: SharedString = match (&state.bdplus.imported, &user_vm0) {
         (Some(_), Some(path)) => format!(
-            "Imported, but libbdplus will use {} instead (it takes precedence).",
+            "Added, but the files in {} are being used instead.",
             path.display()
         )
         .into(),
         (Some(info), None) => format!(
-            "Imported {}: {} file{}.",
+            "Added {}. Contains {} file{}.",
             info.modified
                 .map_or_else(|| "earlier".into(), imported_when),
             info.files,
             plural(info.files)
         )
         .into(),
-        (None, Some(path)) => {
-            format!("Not imported; libbdplus will use {}.", path.display()).into()
-        }
-        (None, None) => "Not imported. Discs protected with BD+ won't play.".into(),
+        (None, Some(path)) => format!("Using the files in {}.", path.display()).into(),
+        (None, None) => "Not added. A few discs need these to play.".into(),
     };
 
     div()
@@ -231,8 +231,8 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
         .gap_5()
         .child(key_section(
             "AACS key file",
-            "Bloom doesn't include any keys. To play encrypted (AACS) discs, import your own \
-             libaacs key file (KEYDB.cfg). For 4K UHD discs it must contain each disc's keys.",
+            "Most Blu-ray discs are copy-protected and need a key file to play. Bloom doesn't \
+             come with one: add your own KEYDB.cfg file here.",
             aacs_status,
             &state.aacs,
             ("aacs", "key file"),
@@ -244,9 +244,8 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
         .child(div().h(px(1.)).bg(rgb(BORDER)))
         .child(key_section(
             "BD+ files",
-            "Some discs add BD+ protection on top of AACS. Import your libbdplus vm0 folder \
-             (or the folder containing it); it needs memory.map, aes_keys.bin and \
-             ecdsa_keys.txt.",
+            "Some discs have an extra layer of protection called BD+. To play them, add \
+             your vm0 folder here.",
             bdplus_status,
             &state.bdplus,
             ("bdplus", "folder"),
@@ -256,8 +255,8 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
             cx,
         ))
         .child(div().text_xs().text_color(rgb(MUTED)).child(
-            "Bloom keeps private copies, readable only by you, and uses them the next time a \
-             disc is opened.",
+            "Bloom keeps its own private copy, so you can delete or move the original. \
+             Changes apply the next time you open a disc.",
         ))
         .into_any_element()
 }
@@ -275,11 +274,11 @@ fn key_section<T>(
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
     let label: SharedString = if state.busy {
-        "Importing…".into()
+        "Adding…".into()
     } else if state.imported.is_some() {
         format!("Replace {noun}…").into()
     } else {
-        format!("Import {noun}…").into()
+        format!("Add {noun}…").into()
     };
     let buttons = div()
         .flex()
@@ -315,7 +314,7 @@ fn key_section<T>(
             div()
                 .text_xs()
                 .text_color(rgb(MUTED))
-                .child(format!("Stored in {}", p.display()))
+                .child(format!("Saved in {}", p.display()))
         }))
 }
 
@@ -333,14 +332,48 @@ fn imported_when(at: std::time::SystemTime) -> String {
     }
 }
 
+/// Settings → Video: where Take Screenshot saves.
+fn screenshot_row(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let custom = config.video.screenshot_dir.clone();
+    let current = custom.clone().or_else(screenshot::default_folder);
+    let description = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child("Where screenshots are saved. Press S while watching to take one.")
+        .child(
+            div()
+                .text_color(rgb(TEXT))
+                .child(
+                    current.map_or_else(|| "No folder available".into(), |p| screenshot::tilde(&p)),
+                )
+                .when(custom.is_none(), |d| {
+                    d.child(div().text_color(rgb(MUTED)).child("(default)"))
+                }),
+        );
+    let control = div()
+        .flex()
+        .gap_2()
+        .when(custom.is_some(), |d| {
+            d.child(
+                text_button("screenshot-dir-default", "Use Default")
+                    .on_click(cx.listener(|view, _, _, cx| view.set_screenshot_dir(None, cx))),
+            )
+        })
+        .child(
+            text_button("screenshot-dir-change", "Change…")
+                .on_click(cx.listener(|view, _, _, cx| view.choose_screenshot_dir(cx))),
+        );
+    setting_row("Screenshot folder", description, control)
+}
+
 /// A setting with a title and wrapping description on the left and its
 /// control on the right.
 fn setting_row(
     title: &'static str,
-    description: &'static str,
+    description: impl IntoElement,
     control: impl IntoElement,
 ) -> impl IntoElement {
-    let description: SharedString = description.into();
     div()
         .w_full()
         .flex()
@@ -364,25 +397,89 @@ fn setting_row(
 }
 
 const SELECT_W: f32 = 150.;
+const WIDE_SELECT_W: f32 = 260.;
+
+/// Settings → Audio: "System default" plus each output device. A chosen
+/// device that's unplugged stays listed (and selected) by name.
+fn output_select(
+    config: &Config,
+    devices: &[AudioDevice],
+    open: bool,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let mut choices: Vec<(SharedString, Option<AudioDevice>)> =
+        vec![("System default".into(), None)];
+    choices.extend(
+        devices
+            .iter()
+            .map(|d| (d.name.clone().into(), Some(d.clone()))),
+    );
+    if let Some(id) = &config.audio.device
+        && !devices.iter().any(|d| &d.id == id)
+    {
+        let name = config
+            .audio
+            .device_name
+            .clone()
+            .unwrap_or_else(|| id.clone());
+        choices.push((
+            format!("{name} (not connected)").into(),
+            Some(AudioDevice {
+                id: id.clone(),
+                name,
+            }),
+        ));
+    }
+    let current = choices
+        .iter()
+        .position(|(_, d)| d.as_ref().map(|d| &d.id) == config.audio.device.as_ref())
+        .unwrap_or(0);
+    let options: Vec<(SharedString, usize)> = choices
+        .iter()
+        .enumerate()
+        .map(|(i, (label, _))| (label.clone(), i))
+        .collect();
+    select_sized(
+        AUDIO_DEVICE,
+        WIDE_SELECT_W,
+        &options,
+        current,
+        open,
+        move |view, i, cx| view.set_audio_device(choices[i].1.clone(), cx),
+        cx,
+    )
+}
 
 /// A drop-down select. The option list is drawn above everything else and
 /// closes on an outside click or Esc.
-fn select<T: Copy + PartialEq + 'static>(
+fn select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
     id: &'static str,
-    options: &[(&'static str, T)],
+    options: &[(L, T)],
     current: T,
     open: bool,
     on_pick: impl Fn(&mut PlayerView, T, &mut Context<PlayerView>) + Clone + 'static,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let label = options
+    select_sized(id, SELECT_W, options, current, open, on_pick, cx)
+}
+
+fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    width: f32,
+    options: &[(L, T)],
+    current: T,
+    open: bool,
+    on_pick: impl Fn(&mut PlayerView, T, &mut Context<PlayerView>) + Clone + 'static,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let label: SharedString = options
         .iter()
         .find(|(_, v)| *v == current)
-        .map_or("", |(l, _)| *l);
+        .map_or_else(SharedString::default, |(l, _)| l.clone().into());
 
     let button = div()
         .id(id)
-        .w(px(SELECT_W))
+        .w(px(width))
         .h(px(30.))
         .px_3()
         .flex()
@@ -393,16 +490,18 @@ fn select<T: Copy + PartialEq + 'static>(
         .bg(rgb(0x22222a))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(TEAL)))
-        .child(div().flex_1().child(label))
+        .gap_2()
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         .child(div().text_color(rgb(MUTED)).child("▾"))
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
 
     let list = (open).then(|| {
-        let items = options.iter().map(|&(label, value)| {
+        let items = options.iter().enumerate().map(|(i, (label, value))| {
+            let (label, value): (SharedString, T) = (label.clone().into(), *value);
             let on_pick = on_pick.clone();
             let selected = value == current;
             div()
-                .id(label)
+                .id(("select-option", i))
                 .px_3()
                 .py_1p5()
                 .rounded_md()
@@ -427,7 +526,7 @@ fn select<T: Copy + PartialEq + 'static>(
                     div()
                         .id("select-options")
                         .occlude()
-                        .w(px(SELECT_W))
+                        .w(px(width))
                         .p_1()
                         .flex()
                         .flex_col()

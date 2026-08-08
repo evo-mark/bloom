@@ -22,10 +22,13 @@ mod frame;
 mod input;
 mod secondary;
 mod sink;
+mod thumbnail;
 mod video;
 
+pub use audio::{AudioDevice, audio_devices};
 pub use frame::VideoFrame;
 pub use sink::FfmpegSink;
+pub use thumbnail::thumbnail;
 
 /// Versions of the FFmpeg libraries loaded at runtime: `(library, version)`.
 pub fn ffmpeg_versions() -> Vec<(&'static str, String)> {
@@ -38,4 +41,16 @@ pub fn ffmpeg_versions() -> Vec<(&'static str, String)> {
         ("libswscale", v(ffmpeg::software::scaling::version())),
         ("libswresample", v(ffmpeg::software::resampling::version())),
     ]
+}
+
+#[cfg(test)]
+mod device_tests {
+    /// Lists this machine's outputs: `cargo test -p bloom-media lists_devices -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn lists_devices() {
+        for d in crate::audio_devices() {
+            println!("{:?}", d);
+        }
+    }
 }

@@ -12,11 +12,11 @@ use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
-use bloom_media::{FfmpegSink, VideoFrame};
+use bloom_media::{AudioDevice, FfmpegSink, VideoFrame};
 use gpui::{
-    Context, CursorStyle, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathPromptOptions, Pixels, RenderImage, SharedString, Subscription, Task, Window, div, img,
-    prelude::*, px, rgb,
+    AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, SharedString, Size, Subscription, Task,
+    Window, WindowHandle, div, img, prelude::*, px, rgb, svg,
 };
 use image::{Frame, RgbaImage};
 
@@ -30,15 +30,19 @@ use super::media_menu::{
 };
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
 use super::overlay::{self, ACCENT, HOVER, MUTED, TEAL, TEXT, text_button};
+use super::pip::{self, MiniPlayer};
 use super::playback_menu::{self, PlaybackMenuModel};
+use super::previews::SeekPreviews;
 use super::resume_prompt;
 use super::settings::{self, KeySection, KeysState, SettingsPage};
 use super::*;
 use crate::config::{Config, RestartPlayback};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
+use crate::screenshot;
 use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
+use crate::thumbnails::Thumbnailer;
 use crate::{bdplus, keys};
 
 /// Blu-ray graphics planes are always addressed in 1920x1080 coordinates.
@@ -151,6 +155,24 @@ pub struct PlayerView {
     _controls_timer: Option<Task<()>>,
     /// Pointer position over the seek bar (0..=1).
     seek_hover: Option<f32>,
+    /// Seek-bar preview thumbnails for the playing playlist.
+    previews: Option<SeekPreviews>,
+    /// Output devices, listed when Settings opens.
+    audio_devices: Vec<AudioDevice>,
+    /// The main window (restored when picture-in-picture ends).
+    main_window: Option<AnyWindowHandle>,
+    /// The picture-in-picture mini-player, while it's open.
+    pip: Option<WindowHandle<MiniPlayer>>,
+    /// The compositor can show the mini-player (layer shell).
+    pip_supported: bool,
+    /// The monitor the mini-player is on, and its size as gpui reports it.
+    pip_display: Option<gpui::DisplayId>,
+    pip_screen: Size<Pixels>,
+    /// The video frame last drawn (without overlays), for screenshots.
+    on_screen: Option<Arc<RenderImage>>,
+    /// A brief message shown over the video (e.g. "Screenshot saved").
+    notice: Option<SharedString>,
+    _notice_timer: Option<Task<()>>,
     /// Dragging the volume slider.
     volume_drag: bool,
     /// Disc subtitle streams of what's playing.
@@ -218,7 +240,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         // Record where we were, so "Restart playback" can continue from here.
         let _quit = cx.on_app_quit(|view, _| {
             view.save_session();
@@ -248,6 +270,16 @@ impl PlayerView {
             controls: ControlsState::default(),
             _controls_timer: None,
             seek_hover: None,
+            previews: None,
+            audio_devices: Vec::new(),
+            main_window: Some(window.window_handle()),
+            pip: None,
+            pip_supported: pip::supported(cx),
+            pip_display: None,
+            pip_screen: gpui::size(px(1920.), px(1080.)),
+            on_screen: None,
+            notice: None,
+            _notice_timer: None,
             volume_drag: false,
             streams: Streams::default(),
             external_subs: None,
@@ -329,20 +361,21 @@ impl PlayerView {
         // Frames arrive ~100 ms early; they're dropped (not queued) if the UI
         // falls far behind.
         let (frame_tx, frame_rx) = async_channel::bounded::<VideoFrame>(6);
-        let sink: Box<dyn StreamSink> = match FfmpegSink::new(move |f| {
-            let _ = frame_tx.try_send(f);
-        }) {
-            Ok(mut sink) => {
-                sink.set_volume(self.config.audio.gain());
-                self.pts_clock = sink.clock();
-                Box::new(sink)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
-                self.error = Some(format!("FFmpeg unavailable, video disabled: {e}").into());
-                Box::new(NullSink::default())
-            }
-        };
+        let sink: Box<dyn StreamSink> =
+            match FfmpegSink::new(self.config.audio.device.as_deref(), move |f| {
+                let _ = frame_tx.try_send(f);
+            }) {
+                Ok(mut sink) => {
+                    sink.set_volume(self.config.audio.gain());
+                    self.pts_clock = sink.clock();
+                    Box::new(sink)
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
+                    self.error = Some(format!("FFmpeg unavailable, video disabled: {e}").into());
+                    Box::new(NullSink::default())
+                }
+            };
         match Engine::start(engine_config, sink, move |ev| {
             let _ = tx.try_send(ev);
         }) {
@@ -433,6 +466,33 @@ impl PlayerView {
     pub(super) fn next_chapter(&mut self, cx: &mut Context<Self>) {
         self.send(Command::NextChapter);
         self.controls_activity(cx);
+    }
+
+    /// Jump `secs` seconds forward (or back, if negative) in the playlist.
+    pub(super) fn skip(&mut self, secs: i64, cx: &mut Context<Self>) {
+        self.controls_activity(cx);
+        let Some(info) = &self.playlist else { return };
+        let Some(now) = self
+            .position
+            .filter(|p| p.playlist == info.playlist)
+            .map(|p| p.time)
+        else {
+            return;
+        };
+        let step = Duration::from_secs(secs.unsigned_abs());
+        // Stop short of the very end, which would end the title.
+        let last = info.duration.saturating_sub(Duration::from_secs(1));
+        let target = if secs < 0 {
+            now.saturating_sub(step)
+        } else {
+            (now + step).min(last)
+        };
+        self.send(Command::Seek(target));
+        // Move the bar now (and let repeated clicks add up); the engine's
+        // next position confirms it.
+        if let Some(p) = &mut self.position {
+            p.time = target;
+        }
     }
 
     pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
@@ -891,7 +951,7 @@ impl PlayerView {
     pub(super) fn open_opensubtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_media_menu(cx);
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let language = os_api::search_language(&self.config.player.subtitle_language)
             .map(|code| (code, language_name(code)));
         let has_key = self.config.opensubtitles.api_key().is_some();
@@ -1037,7 +1097,9 @@ impl PlayerView {
     }
 
     /// External subtitle text due now, sized to the video frame.
-    fn external_cue(&self) -> Option<impl IntoElement + use<>> {
+    /// The external subtitle line for a picture `frame_h` tall, raised by
+    /// `lift` (to clear the controller).
+    fn external_cue(&self, frame_h: f32, lift: f32) -> Option<impl IntoElement + use<>> {
         if !self.external_active {
             return None;
         }
@@ -1045,15 +1107,13 @@ impl PlayerView {
             .external_subs
             .as_ref()?
             .text_at(self.playback_time()?)?;
-        // Keep clear of the controller while it's showing.
-        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
-        let size = (self.frame.h * 0.045).max(14.0);
+        let size = (frame_h * 0.045).max(if frame_h < 400.0 { 10.0 } else { 14.0 });
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(self.frame.h * 0.06 + lift))
+                .bottom(px(frame_h * 0.06 + lift))
                 .flex()
                 .justify_center()
                 .px_8()
@@ -1088,13 +1148,143 @@ impl PlayerView {
     }
 
     pub(super) fn hover_seek_bar(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        self.seek_hover = Some(self.bar_fraction(pos));
+        let fraction = self.bar_fraction(pos);
+        self.seek_hover = Some(fraction);
+        if let (Some(previews), Some(info)) = (self.previews.as_mut(), self.playlist.as_ref()) {
+            previews.hover(info.duration.mul_f32(fraction));
+        }
         cx.notify();
     }
 
     pub(super) fn clear_seek_hover(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.previews.as_mut() {
+            p.unhover();
+        }
         if self.seek_hover.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// Start a thumbnail worker for a newly playing playlist (or keep the
+    /// current one if it's the same playlist).
+    fn start_previews(&mut self, info: &PlaylistInfo, cx: &mut Context<Self>) {
+        if self
+            .previews
+            .as_ref()
+            .is_some_and(|p| p.playlist() == info.playlist)
+        {
+            return;
+        }
+        self.stop_previews(cx);
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        let (tx, rx) = async_channel::unbounded();
+        let Some(worker) = Thumbnailer::start(
+            &source,
+            keys::active(self.config.keydb.as_deref()),
+            info.playlist,
+            move |time, frame| {
+                let _ = tx.try_send((time, frame));
+            },
+        ) else {
+            return;
+        };
+        let results = cx.spawn(async move |this, cx| {
+            while let Ok((time, frame)) = rx.recv().await {
+                let image = frame.and_then(|f| {
+                    RgbaImage::from_raw(f.width, f.height, f.bgra)
+                        .map(|b| Arc::new(RenderImage::new(vec![Frame::new(b)])))
+                });
+                let alive = this.update(cx, |view, cx| {
+                    let Some(previews) = view.previews.as_mut() else {
+                        return;
+                    };
+                    if let Some(old) = previews.insert(time, image) {
+                        cx.drop_image(old, None);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.previews = Some(SeekPreviews::new(worker, info.duration, results));
+    }
+
+    pub(super) fn can_screenshot(&self) -> bool {
+        self.source.is_some() && self.on_screen.is_some()
+    }
+
+    /// Save the video frame on screen (no subtitles or menus) as a PNG.
+    pub(super) fn take_screenshot(&mut self, cx: &mut Context<Self>) {
+        let Some(image) = self.on_screen.clone().filter(|_| self.source.is_some()) else {
+            return;
+        };
+        let title = self.now_playing().title.to_string();
+        let at = self
+            .position
+            .filter(|p| {
+                self.playlist
+                    .as_ref()
+                    .is_some_and(|i| i.playlist == p.playlist)
+            })
+            .map(|p| p.time);
+        let Some(dir) = self.screenshot_dir() else {
+            self.show_notice("Screenshot failed: no folder to save in", cx);
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            let size = image.size(0);
+            let bytes = image.as_bytes(0).ok_or("no frame")?;
+            screenshot::save_in(
+                &dir,
+                bytes,
+                size.width.0 as u32,
+                size.height.0 as u32,
+                &title,
+                at,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                let message = match result {
+                    Ok(path) => {
+                        tracing::info!(path = %path.display(), "screenshot saved");
+                        let shown = screenshot::tilde(&path);
+                        format!("Screenshot saved to {shown}")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "screenshot failed");
+                        format!("Screenshot failed: {e}")
+                    }
+                };
+                view.show_notice(message, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Show `message` over the video for a few seconds.
+    fn show_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(message.into());
+        cx.notify();
+        self._notice_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn stop_previews(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut previews) = self.previews.take() {
+            for image in previews.drain() {
+                cx.drop_image(image, None);
+            }
         }
     }
 
@@ -1176,6 +1366,35 @@ impl PlayerView {
         self.keys.aacs.message = None;
         self.keys.bdplus.message = None;
         self.refresh_keys(cx);
+        self.refresh_audio_devices(cx);
+        cx.notify();
+    }
+
+    /// Re-list output devices (off the UI thread: it asks PipeWire).
+    fn refresh_audio_devices(&mut self, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async { bloom_media::audio_devices() });
+        cx.spawn(async move |this, cx| {
+            let devices = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.audio_devices = devices;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Play through `device` (`None`: the system default), now and from
+    /// now on.
+    pub(super) fn set_audio_device(&mut self, device: Option<AudioDevice>, cx: &mut Context<Self>) {
+        let id = device.as_ref().map(|d| d.id.clone());
+        if self.config.audio.device != id {
+            self.config.audio.device = id.clone();
+            self.config.audio.device_name = device.map(|d| d.name);
+            self.save_settings();
+            self.send_engine(Command::SetAudioDevice(id));
+        }
         cx.notify();
     }
 
@@ -1207,7 +1426,7 @@ impl PlayerView {
             false,
             |view| &mut view.keys.aacs,
             |path| keys::import(&path),
-            "Key file imported.",
+            "Key file added.",
             cx,
         );
     }
@@ -1217,7 +1436,7 @@ impl PlayerView {
             true,
             |view| &mut view.keys.bdplus,
             |path| bdplus::import(&path),
-            "BD+ files imported.",
+            "BD+ files added.",
             cx,
         );
     }
@@ -1276,11 +1495,7 @@ impl PlayerView {
     }
 
     pub(super) fn remove_keys(&mut self, cx: &mut Context<Self>) {
-        Self::report_removal(
-            &mut self.keys.aacs,
-            keys::remove(),
-            "Imported key file removed.",
-        );
+        Self::report_removal(&mut self.keys.aacs, keys::remove(), "Key file removed.");
         cx.notify();
     }
 
@@ -1288,7 +1503,7 @@ impl PlayerView {
         Self::report_removal(
             &mut self.keys.bdplus,
             bdplus::remove(),
-            "Imported BD+ files removed.",
+            "BD+ files removed.",
         );
         cx.notify();
     }
@@ -1439,6 +1654,45 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Where screenshots go: the chosen folder, else the default.
+    pub(super) fn screenshot_dir(&self) -> Option<PathBuf> {
+        self.config
+            .video
+            .screenshot_dir
+            .clone()
+            .or_else(screenshot::default_folder)
+    }
+
+    pub(super) fn choose_screenshot_dir(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose screenshot folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| view.set_screenshot_dir(Some(dir), cx));
+        })
+        .detach();
+    }
+
+    /// `None` returns to the default folder.
+    pub(super) fn set_screenshot_dir(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        // Choosing the default folder itself is the same as the default.
+        let dir = dir.filter(|d| Some(d) != screenshot::default_folder().as_ref());
+        if self.config.video.screenshot_dir != dir {
+            self.config.video.screenshot_dir = dir;
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_frame_blending(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.config.video.frame_blending != on {
             self.config.video.frame_blending = on;
@@ -1546,6 +1800,8 @@ impl PlayerView {
         self.pending_audio = None;
         self.loading_secondary = None;
         self.playlist = None;
+        self.stop_previews(cx);
+        self.exit_pip(cx);
         self.paused = false;
         self.controls.hide_now();
         self._events = None;
@@ -1554,6 +1810,7 @@ impl PlayerView {
             cx.drop_image(old, None);
         }
         self.pts_clock = None;
+        self.on_screen = None;
         self.disc = None;
         self.source = None;
         self.choice = None;
@@ -1645,7 +1902,10 @@ impl PlayerView {
                 }
             }
             EngineEvent::Error(message) => self.error = Some(message.into()),
-            EngineEvent::Playlist(info) => self.playlist = Some(info),
+            EngineEvent::Playlist(info) => {
+                self.start_previews(&info, cx);
+                self.playlist = Some(info);
+            }
             EngineEvent::SecondaryAudio(result) => match result {
                 Ok(Some(name)) => {
                     if let Some(l) = self.loading_secondary.take() {
@@ -1742,6 +2002,11 @@ impl PlayerView {
         if self.source.is_some() && self.controls.pointer_moved(ev.position) {
             self.controls_activity(cx);
         }
+        // A nudge too small to bring the controller back keeps the pointer
+        // hidden too.
+        if self.pointer_hidden() {
+            super::hide_pointer();
+        }
         if let Some(pos) = self.frame.to_frame(ev.position) {
             if self.last_mouse != Some(pos) {
                 self.last_mouse = Some(pos);
@@ -1759,8 +2024,8 @@ impl PlayerView {
         }
     }
 
-    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
-        window.focus(&self.focus);
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
         if let Some((x, y)) = self.frame.to_frame(ev.position) {
             // A pending hover would now re-select what was just clicked.
             self._hover_timer = None;
@@ -1852,6 +2117,7 @@ impl PlayerView {
                                 playing: self.source.is_some(),
                                 paused: self.paused,
                                 fullscreen: window.is_fullscreen(),
+                                can_screenshot: self.can_screenshot(),
                             },
                             cx,
                         ))
@@ -1988,7 +2254,7 @@ impl PlayerView {
         shown
     }
 
-    fn video(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn video(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Letterbox a 16:9 frame into the space under the header.
         let vp = window.viewport_size();
         let top = self.header_space();
@@ -2003,62 +2269,233 @@ impl PlayerView {
             h: fh,
         };
 
+        if self.pip.is_some() {
+            return self.pip_placeholder(cx).into_any_element();
+        }
         let has_picture = !self.frames.is_empty() || self.overlays.iter().any(Option::is_some);
-        let video = self.shown_frames(window, cx).map(|s| {
+        let video = self.current_frame(window, cx);
+        // Subtitles (PG plane) rise above the controller while it shows, in
+        // step with its fade, instead of being hidden underneath it.
+        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
+        let layers = self.overlay_layers(scale, lift);
+        let cue = self.external_cue(fh, lift);
+
+        div()
+            .relative()
+            .flex_1()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(fx))
+                    .top(px(fy))
+                    .w(px(fw))
+                    .h(px(fh))
+                    .bg(rgb(0x000000))
+                    .when(!has_picture, |d| {
+                        d.flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0x606070))
+                            .child("Loading…")
+                    })
+                    .children(video)
+                    .children(layers)
+                    .children(cue)
+                    .children(self.controller(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The video frame due now (blended with the next one if configured),
+    /// filling its parent. Advances the frame queue for `window`.
+    fn current_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = self.shown_frames(window, cx)?;
+        self.on_screen = Some(shown.base.clone());
+        Some(
             div()
                 .absolute()
                 .size_full()
-                .child(img(s.base).absolute().size_full())
-                .children(s.next.map(|(next, alpha)| {
+                .child(img(shown.base).absolute().size_full())
+                .children(shown.next.map(|(next, alpha)| {
                     div()
                         .absolute()
                         .size_full()
                         .opacity(alpha)
                         .child(img(next).size_full())
-                }))
-        });
-        // Subtitles (PG plane) rise above the controller while it shows, in
-        // step with its fade, instead of being hidden underneath it.
-        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
-        let layers = self
-            .overlays
+                })),
+        )
+    }
+
+    /// Menu and subtitle planes for a picture scaled by `scale` from
+    /// 1920x1080; subtitles are raised by `lift`.
+    fn overlay_layers(&self, scale: f32, lift: f32) -> Vec<impl IntoElement + use<>> {
+        self.overlays
             .iter()
             .enumerate()
-            .filter_map(|(i, l)| l.as_ref().map(|l| (i, l)));
-        let layers = layers.map(|(i, l)| {
-            let lift = if i == plane_index(Plane::Pg) {
-                lift
-            } else {
-                0.0
-            };
-            img(l.image.clone())
-                .absolute()
-                .left(px(f32::from(l.x) * scale))
-                .top(px(f32::from(l.y) * scale - lift))
-                .w(px(f32::from(l.w) * scale))
-                .h(px(f32::from(l.h) * scale))
-        });
+            .filter_map(|(i, l)| l.as_ref().map(|l| (i, l)))
+            .map(|(i, l)| {
+                let lift = if i == plane_index(Plane::Pg) {
+                    lift
+                } else {
+                    0.0
+                };
+                img(l.image.clone())
+                    .absolute()
+                    .left(px(f32::from(l.x) * scale))
+                    .top(px(f32::from(l.y) * scale - lift))
+                    .w(px(f32::from(l.w) * scale))
+                    .h(px(f32::from(l.h) * scale))
+            })
+            .collect()
+    }
 
-        div().relative().flex_1().child(
+    /// The picture for the mini-player (`w` x `h`), drawn in its window.
+    pub(super) fn pip_picture(
+        &mut self,
+        w: f32,
+        h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.source.as_ref()?;
+        let scale = (w / FRAME_W).min(h / FRAME_H);
+        let video = self.current_frame(window, cx);
+        Some(
             div()
                 .absolute()
-                .left(px(fx))
-                .top(px(fy))
-                .w(px(fw))
-                .h(px(fh))
-                .bg(rgb(0x000000))
-                .when(!has_picture, |d| {
-                    d.flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(0x606070))
-                        .child("Loading…")
-                })
+                .inset_0()
                 .children(video)
-                .children(layers)
-                .children(self.external_cue())
-                .children(self.controller(window, cx)),
+                .children(self.overlay_layers(scale, 0.0))
+                .children(self.external_cue(FRAME_H * scale, 0.0))
+                .into_any_element(),
         )
+    }
+
+    /// Main window while the film plays in the mini-player.
+    fn pip_placeholder(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                svg()
+                    .path("icons/pip.svg")
+                    .size(px(48.))
+                    .text_color(rgb(0x606070)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(0xa0a0b0))
+                    .child("Playing in picture-in-picture"),
+            )
+            .child(
+                text_button("pip-return", "Bring It Back Here")
+                    .on_click(cx.listener(|view, _, _, cx| view.exit_pip(cx))),
+            )
+    }
+
+    pub(super) fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Play/pause from the mini-player (popovers in the main window don't
+    /// block it).
+    pub(super) fn toggle_pause_any(&mut self, cx: &mut Context<Self>) {
+        self.send_engine(Command::SetPaused(!self.paused));
+        cx.notify();
+    }
+
+    /// Picture-in-picture on or off.
+    pub(super) fn toggle_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pip.is_some() {
+            self.exit_pip(cx);
+            return;
+        }
+        if self.source.is_none() || !self.pip_supported {
+            return;
+        }
+        let saved = pip::Placement::load();
+        let main_display = window.display(cx).map(|d| d.id());
+        let screen = pip::Screen::choose(
+            saved.as_ref().and_then(|p| p.display.as_deref()),
+            main_display,
+            cx,
+        );
+        let placement = pip::Placement::for_screen(saved, &screen);
+        self.pip_display = screen.id;
+        self.pip_screen = screen.size;
+        self.open_pip(placement, true, cx);
+    }
+
+    /// Open the mini-player at `placement`, minimizing the main window if
+    /// asked. The window opens asynchronously (drawing it reads this view).
+    fn open_pip(&mut self, placement: pip::Placement, minimize_main: bool, cx: &mut Context<Self>) {
+        let opening = pip::open(
+            cx.entity().downgrade(),
+            placement,
+            self.pip_display,
+            self.pip_screen,
+            cx,
+        );
+        let main = self.main_window;
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let ok = opened.is_ok();
+            let _ = this.update(cx, |view, cx| match opened {
+                Ok(handle) => {
+                    view.pip = Some(handle);
+                    view.controls.hide_now();
+                    cx.notify();
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot open picture-in-picture");
+                    view.show_notice("Picture-in-picture isn't available here", cx);
+                    view.restore_main(cx);
+                }
+            });
+            if ok
+                && minimize_main
+                && let Some(main) = main
+            {
+                // Out of the way: the mini-player takes over.
+                let _ = main.update(cx, |_, window, _| window.minimize_window());
+            }
+        })
+        .detach();
+    }
+
+    /// Reopen the mini-player at `placement` (after the user dragged it).
+    pub(super) fn move_pip(&mut self, placement: pip::Placement, cx: &mut Context<Self>) {
+        let Some(old) = self.pip.take() else { return };
+        cx.defer(move |cx| {
+            let _ = old.update(cx, |_, window, _| window.remove_window());
+        });
+        self.open_pip(placement, false, cx);
+    }
+
+    /// Close the mini-player and bring the main window back.
+    pub(super) fn exit_pip(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.pip.take() else {
+            return;
+        };
+        // Deferred: this may run while either window is mid-update.
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+        self.restore_main(cx);
+        cx.notify();
+    }
+
+    fn restore_main(&mut self, cx: &mut Context<Self>) {
+        if let Some(main) = self.main_window {
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, _| window.activate_window());
+            });
+        }
     }
 
     /// The playback controller, while visible (drives its own fade).
@@ -2076,6 +2513,9 @@ impl PlayerView {
         if opacity <= 0.0 {
             // Hidden without a hover-out event: forget the bar hover.
             self.seek_hover = None;
+            if let Some(p) = self.previews.as_mut() {
+                p.unhover();
+            }
             return None;
         }
         let playlist = self.playlist.as_ref();
@@ -2089,6 +2529,8 @@ impl PlayerView {
             time,
             playlist,
             hover: self.seek_hover,
+            preview: self.previews.as_ref().map(SeekPreviews::shown),
+            pip: self.pip_supported,
             bar_width: self.bar_width(),
             volume: self.config.audio.volume,
             muted: self.config.audio.muted,
@@ -2108,16 +2550,23 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = self.source.is_some();
         if std::mem::take(&mut self.refocus_player) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         self.fullscreen = window.is_fullscreen();
         if !self.fullscreen {
             self.pointer_at_top = false;
         }
         let header_opacity = self.fullscreen_header_opacity();
+        // Hide the pointer with the controller. Moving the mouse brings both
+        // back (the platform shows the pointer on any movement).
+        self.controls.settle(Instant::now());
+        if self.pointer_hidden() && cx.is_cursor_visible() {
+            super::hide_pointer();
+        }
 
         div()
             .id("player")
+            .font_family(super::ui_font())
             .key_context("Player")
             .track_focus(&self.focus)
             .relative()
@@ -2129,6 +2578,7 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
+            .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
             .on_action(cx.listener(|this, _: &StopPlayback, _, cx| {
@@ -2160,21 +2610,19 @@ impl Render for PlayerView {
             .when(!self.fullscreen, |d| d.child(self.header(window, cx)))
             .map(|d| {
                 if playing {
-                    d.child(self.video(window, cx).into_any_element())
+                    d.child(self.video(window, cx))
                 } else if let Some(choice) = &self.choice {
                     d.child(self.disc_chooser(choice, cx).into_any_element())
                 } else {
                     d.child(self.empty_state(cx).into_any_element())
                 }
             })
-            // Hide the pointer with the controller (after `video` settled its
-            // fade). Moving the mouse brings both back.
-            .when(self.pointer_hidden(), |d| d.cursor(CursorStyle::None))
             .when_some(self.settings, |d, page| {
                 d.child(settings::panel(
                     page,
                     &self.config,
                     &self.keys,
+                    &self.audio_devices,
                     self.open_select,
                     cx,
                 ))
@@ -2193,6 +2641,28 @@ impl Render for PlayerView {
             })
             // Errors float too, so they never shift the video (which would
             // also throw off menu mouse coordinates).
+            .when_some(self.notice.clone(), |d, notice| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(self.header_space() + 16.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_md()
+                                .bg(gpui::rgba(0x16161ae8))
+                                .border_1()
+                                .border_color(gpui::rgba(0xffffff26))
+                                .text_sm()
+                                .child(notice),
+                        ),
+                )
+            })
             .when_some(self.error.clone(), |d, err| {
                 d.child(
                     div()

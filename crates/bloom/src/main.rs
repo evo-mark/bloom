@@ -3,8 +3,10 @@ mod config;
 mod history;
 mod keys;
 mod opensubtitles;
+mod screenshot;
 mod session;
 mod subtitles;
+mod thumbnails;
 mod ui;
 
 use std::path::PathBuf;

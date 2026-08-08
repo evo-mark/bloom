@@ -231,36 +231,68 @@ fn ticks(d: Duration) -> i64 {
 }
 
 /// An open output device. The cpal stream lives on its own thread (it is
-/// not `Send` on every backend) until this is dropped.
+/// not `Send` on every backend) until this is dropped or switched.
 pub(crate) struct AudioOutput {
     queue: Arc<AudioQueue>,
+    stream: StreamThread,
+}
+
+struct StreamThread {
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl AudioOutput {
-    pub(crate) fn open() -> Result<Self, String> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-        let thread = std::thread::Builder::new()
-            .name("bloom-audio".into())
-            .spawn(move || match start_stream() {
-                Ok((stream, queue)) => {
-                    let _ = ready_tx.send(Ok(queue));
-                    let _ = stop_rx.recv(); // until AudioOutput is dropped
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        let queue = ready_rx.recv().map_err(|e| e.to_string())??;
-        Ok(Self {
-            queue,
-            stop: Some(stop_tx),
-            thread: Some(thread),
+impl Drop for StreamThread {
+    fn drop(&mut self) {
+        self.stop = None; // wakes the thread, which drops the stream
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Open `device` (an [`AudioDevice::id`]; `None` = system default) on its
+/// own thread. With `queue`, play that queue in its existing format.
+fn spawn_stream(
+    device: Option<String>,
+    queue: Option<Arc<AudioQueue>>,
+) -> Result<(Arc<AudioQueue>, StreamThread), String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("bloom-audio".into())
+        .spawn(move || match start_stream(device.as_deref(), queue) {
+            Ok((stream, queue)) => {
+                let _ = ready_tx.send(Ok(queue));
+                let _ = stop_rx.recv(); // until stopped
+                drop(stream);
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+            }
         })
+        .map_err(|e| e.to_string())?;
+    let stream = StreamThread {
+        stop: Some(stop_tx),
+        thread: Some(thread),
+    };
+    let queue = ready_rx.recv().map_err(|e| e.to_string())??;
+    Ok((queue, stream))
+}
+
+impl AudioOutput {
+    pub(crate) fn open(device: Option<&str>) -> Result<Self, String> {
+        let (queue, stream) = spawn_stream(device.map(str::to_owned), None)?;
+        Ok(Self { queue, stream })
+    }
+
+    /// Move playback to another device, keeping the queued audio and clock.
+    /// On failure the current device keeps playing.
+    pub(crate) fn switch(&mut self, device: Option<&str>) -> Result<(), String> {
+        let (_, stream) = spawn_stream(device.map(str::to_owned), Some(self.queue.clone()))?;
+        // Replacing drops (and stops) the old stream after the new one runs.
+        self.stream = stream;
+        Ok(())
     }
 
     pub(crate) fn queue(&self) -> Arc<AudioQueue> {
@@ -268,31 +300,101 @@ impl AudioOutput {
     }
 }
 
-impl Drop for AudioOutput {
-    fn drop(&mut self) {
-        self.stop = None;
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
+/// An audio output the user can pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// Stable identifier (the PipeWire node name), saved in settings.
+    pub id: String,
+    /// Human-readable name, e.g. "Built-in Audio Analog Stereo".
+    pub name: String,
 }
 
-fn start_stream() -> Result<(cpal::Stream, Arc<AudioQueue>), String> {
+fn host() -> cpal::Host {
     // Prefer native PipeWire; fall back to the platform default (ALSA).
-    let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
-    let device = host
-        .default_output_device()
-        .ok_or("no audio output device")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let sample_format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
-    let format = OutputFormat {
-        rate: config.sample_rate,
-        channels: config.channels,
-    };
-    tracing::info!(host = ?host.id(), ?format, ?sample_format, "audio output");
+    cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host())
+}
 
-    let queue = Arc::new(AudioQueue::new(format));
+fn device_id(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|id| id.id().to_string())
+}
+
+/// PipeWire placeholders for "whatever the system default is".
+const DEFAULT_IDS: [&str; 2] = ["sink_default", "output_default"];
+
+/// Output devices currently available (speakers, HDMI, headphones, ...).
+/// The system default isn't listed: it's the "no choice" option.
+pub fn audio_devices() -> Vec<AudioDevice> {
+    let Ok(devices) = host().output_devices() else {
+        return Vec::new();
+    };
+    devices
+        // Sound cards and sinks also have a monitor (input) side; other
+        // programs' playback streams are output-only.
+        .filter(|d| d.supports_input())
+        .filter_map(|d| {
+            let id = device_id(&d).filter(|id| !DEFAULT_IDS.contains(&id.as_str()))?;
+            let name = d
+                .description()
+                .map(|x| x.name().to_string())
+                .unwrap_or_else(|_| id.clone());
+            Some(AudioDevice { id, name })
+        })
+        .collect()
+}
+
+fn start_stream(
+    device: Option<&str>,
+    queue: Option<Arc<AudioQueue>>,
+) -> Result<(cpal::Stream, Arc<AudioQueue>), String> {
+    let host = host();
+    let chosen = device.and_then(|id| {
+        let found = host
+            .output_devices()
+            .ok()?
+            .find(|d| device_id(d).as_deref() == Some(id));
+        if found.is_none() {
+            tracing::warn!(device = id, "audio device not found; using the default");
+        }
+        found
+    });
+    let device = match chosen {
+        Some(d) => d,
+        None => host
+            .default_output_device()
+            .ok_or("no audio output device")?,
+    };
+
+    let (queue, config, sample_format) = match queue {
+        // Keep the existing format (PipeWire converts as needed), so the
+        // decoder's output and the clock carry on unchanged.
+        Some(queue) => {
+            let format = queue.format();
+            let config = cpal::StreamConfig {
+                channels: format.channels,
+                sample_rate: format.rate,
+                buffer_size: cpal::BufferSize::Default,
+            };
+            (queue, config, SampleFormat::F32)
+        }
+        None => {
+            let supported = device.default_output_config().map_err(|e| e.to_string())?;
+            let sample_format = supported.sample_format();
+            let config: cpal::StreamConfig = supported.into();
+            let format = OutputFormat {
+                rate: config.sample_rate,
+                channels: config.channels,
+            };
+            (Arc::new(AudioQueue::new(format)), config, sample_format)
+        }
+    };
+    tracing::info!(
+        host = ?host.id(),
+        device = device_id(&device).as_deref().unwrap_or("?"),
+        format = ?queue.format(),
+        ?sample_format,
+        "audio output"
+    );
+
     let stream = match sample_format {
         SampleFormat::F32 => build::<f32>(&device, &config, queue.clone()),
         SampleFormat::I16 => build::<i16>(&device, &config, queue.clone()),
