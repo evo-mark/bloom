@@ -108,6 +108,19 @@ struct AudioStream {
     parameters: codec::Parameters,
 }
 
+/// Blu-ray's primary video PID. UHD discs with Dolby Vision also carry the
+/// enhancement layer (0x1015, 1080p HEVC that can't be decoded alone), and
+/// FFmpeg's "best" stream is sometimes that one.
+const PRIMARY_VIDEO_PID: i32 = 0x1011;
+
+/// The primary video stream: PID 0x1011, else FFmpeg's best guess.
+pub(crate) fn primary_video(input: &Input) -> Option<ffmpeg::format::stream::Stream<'_>> {
+    input
+        .streams()
+        .find(|s| s.id() == PRIMARY_VIDEO_PID && s.parameters().medium() == media::Type::Video)
+        .or_else(|| input.streams().best(media::Type::Video))
+}
+
 /// Returns `false` if the decoder threads have shut down.
 fn demux_segment(
     mut input: Input,
@@ -118,7 +131,7 @@ fn demux_segment(
 ) -> bool {
     // Video.
     let mut video_index = None;
-    if let Some(stream) = input.streams().best(media::Type::Video) {
+    if let Some(stream) = primary_video(&input) {
         match open_video(&stream.parameters()) {
             Ok(decoder) => {
                 tracing::debug!(codec = ?decoder.id(), pid = stream.id(), "video decoder opened");

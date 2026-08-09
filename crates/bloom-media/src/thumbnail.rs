@@ -6,7 +6,7 @@ use ffmpeg::codec::{self, threading};
 use ffmpeg::format::Pixel;
 use ffmpeg::format::context::StreamIo;
 use ffmpeg::software::scaling;
-use ffmpeg::{Dictionary, Discard, media};
+use ffmpeg::{Dictionary, Discard};
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
@@ -33,7 +33,7 @@ fn decode(ts: Vec<u8>, width: u32) -> Result<Option<VideoFrame>, ffmpeg::Error> 
     opts.set("analyzeduration", "0");
     let mut input = ffmpeg::format::input_from_stream(io, Some("bluray.m2ts"), Some(opts))?;
 
-    let Some(stream) = input.streams().best(media::Type::Video) else {
+    let Some(stream) = crate::decode::primary_video(&input) else {
         return Ok(None);
     };
     let index = stream.index();

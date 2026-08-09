@@ -14,6 +14,7 @@
 mod disc;
 mod error;
 mod event;
+pub mod java;
 mod key;
 mod locate;
 pub mod overlay;

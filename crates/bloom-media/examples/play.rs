@@ -16,11 +16,16 @@ use bloom_engine::{Engine, EngineConfig, EngineEvent, StartMode};
 use bloom_media::FfmpegSink;
 
 fn main() {
+    // SAFETY: the first thing in `main`, while single-threaded.
+    let java = unsafe { bloom_engine::disc::java::prefer_compatible_java() };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    if let Some(java) = &java {
+        tracing::info!(home = %java.home.display(), version = java.version, "Java for disc menus");
+    }
 
     let mut source = None;
     let mut secs: u64 = 20;

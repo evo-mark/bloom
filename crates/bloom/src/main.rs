@@ -50,9 +50,14 @@ pub struct Cli {
 fn main() -> Result<()> {
     // Before anything else: changes the environment (needs a single thread).
     bdplus::register_search_path();
+    // SAFETY: still single-threaded.
+    let java = unsafe { bloom_disc::java::prefer_compatible_java() };
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
+    if let Some(java) = java {
+        tracing::info!(home = %java.home.display(), version = java.version, "Java for disc menus");
+    }
 
     let cli = Cli::parse();
     let mut config = Config::load(cli.config.as_deref())?;
