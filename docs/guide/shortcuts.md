@@ -1,0 +1,30 @@
+# Keyboard shortcuts
+
+## Anywhere
+
+| Key | Action |
+|---|---|
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Open a folder |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>F11</kbd> | Fullscreen on or off |
+| <kbd>Esc</kbd> | Close the open menu or dialog, otherwise stop playback |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
+
+## While playing
+
+| Key | Action |
+|---|---|
+| <kbd>Space</kbd> | Play or pause |
+| <kbd>Page Up</kbd> | Previous chapter |
+| <kbd>Page Down</kbd> | Next chapter |
+| <kbd>S</kbd> | Take a screenshot |
+
+## Disc menus
+
+| Key | Action |
+|---|---|
+| Arrow keys | Move around the menu |
+| <kbd>Enter</kbd> | Press the selected button |
+| <kbd>M</kbd> | Go to the disc's main (top) menu |
+| <kbd>P</kbd> | Open the disc's pop-up menu |
+| <kbd>F1</kbd> <kbd>F2</kbd> <kbd>F3</kbd> <kbd>F4</kbd> | Red, green, yellow and blue buttons |

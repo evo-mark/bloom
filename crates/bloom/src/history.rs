@@ -215,6 +215,16 @@ impl Recent {
         }
     }
 
+    /// Forget every entry `forget` returns true for.
+    pub fn forget(&mut self, mut forget: impl FnMut(&RecentEntry) -> bool) {
+        self.entries.retain(|e| !forget(e));
+    }
+
+    /// Forget everything.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     pub fn entry(&self, source: &Path) -> Option<&RecentEntry> {
         self.entries.iter().find(|e| e.source == source)
     }

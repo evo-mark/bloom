@@ -38,6 +38,23 @@ pub enum StartMode {
     Resume(PlaybackPosition),
 }
 
+/// Which kinds of disc skip their menus: a First Play start goes straight
+/// to the main title instead (the Top Menu command still brings the menus
+/// back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SkipMenus {
+    /// Blu-ray (1080p and below).
+    pub bluray: bool,
+    /// 4K UHD Blu-ray.
+    pub uhd: bool,
+}
+
+impl SkipMenus {
+    pub fn applies(self, uhd: bool) -> bool {
+        if uhd { self.uhd } else { self.bluray }
+    }
+}
+
 /// Where playback is, as needed to resume it later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaybackPosition {
@@ -66,6 +83,8 @@ pub struct EngineConfig {
     pub storage_root: Option<PathBuf>,
     pub settings: PlayerSettings,
     pub start: StartMode,
+    /// Play the main title without menus on these discs.
+    pub skip_menus: SkipMenus,
 }
 
 /// Requests from the UI to the engine thread.
@@ -222,6 +241,7 @@ fn run(
     if !info.bdplus.playable() {
         tracing::warn!("disc uses BD+ which libbdplus cannot handle; playback may fail");
     }
+    let index_uhd = info.uhd;
     emit(EngineEvent::Opened(info));
 
     disc.apply_settings(&config.settings, config.storage_root.as_deref())
@@ -235,13 +255,21 @@ fn run(
 
     let mut streams = StreamState::default();
     let mut pending_start = None;
-    let resumed = match config.start {
+    let direct = match config.start {
         StartMode::Resume(p) => {
-            resume_direct(&mut disc, &mut *sink, &mut streams, p, &config.settings)
+            play_direct(&mut disc, &mut *sink, &mut streams, p, &config.settings)
         }
+        StartMode::FirstPlay if config.skip_menus != SkipMenus::default() => play_main_title(
+            &mut disc,
+            &mut *sink,
+            &mut streams,
+            &config.settings,
+            config.skip_menus,
+            index_uhd,
+        ),
         _ => false,
     };
-    if !resumed {
+    if !direct {
         // Always run First Play: it initialises the registers the disc's
         // other programs rely on (jumping in cold can leave e.g. the Top Menu
         // looping forever). A requested title is entered once First Play
@@ -613,7 +641,43 @@ fn current_time(
 
 /// Start direct (menu-less) playback of a saved position. Returns `false`
 /// (caller falls back to First Play) if the playlist can't be played.
-fn resume_direct(
+/// Play the disc's main title directly if `skip` covers this kind of disc.
+/// Returns `false` (play with menus) if it doesn't, or there's no main title.
+fn play_main_title(
+    disc: &mut Disc,
+    sink: &mut dyn StreamSink,
+    streams: &mut StreamState,
+    settings: &PlayerSettings,
+    skip: SkipMenus,
+    index_uhd: bool,
+) -> bool {
+    let Some(main) = disc.main_title() else {
+        tracing::warn!("no main title found; playing with menus");
+        return false;
+    };
+    // UHD discs may declare their 1080p menus' format in the index; the
+    // main feature's video settles it.
+    let uhd = index_uhd
+        || disc
+            .video_tracks(main.playlist, 0)
+            .first()
+            .is_some_and(|v| v.is_uhd());
+    if !skip.applies(uhd) {
+        return false;
+    }
+    // Without navigation there's no disc-index title; number it by its
+    // place in the title list (1-based), as other players do.
+    let p = PlaybackPosition {
+        title: main.index + 1,
+        playlist: main.playlist,
+        time: Duration::ZERO,
+    };
+    tracing::info!(?p, duration = ?main.duration, "skipping menus: main title");
+    play_direct(disc, sink, streams, p, settings)
+}
+
+/// Play `p`'s playlist without menus, from `p.time`.
+fn play_direct(
     disc: &mut Disc,
     sink: &mut dyn StreamSink,
     streams: &mut StreamState,
@@ -623,18 +687,20 @@ fn resume_direct(
     // Title search is often masked by the disc (menus, warnings), so a saved
     // position is resumed by playing its playlist directly, like a bookmark.
     if let Err(e) = disc.play_playlist(p.playlist) {
-        tracing::warn!(error = %e, ?p, "cannot resume; starting from First Play");
+        tracing::warn!(error = %e, ?p, "cannot play directly; starting from First Play");
         return false;
     }
-    if let Err(e) = disc.seek_time(p.time) {
-        tracing::warn!(error = %e, ?p, "resume seek failed; playing from start of playlist");
+    if !p.time.is_zero() {
+        if let Err(e) = disc.seek_time(p.time) {
+            tracing::warn!(error = %e, ?p, "resume seek failed; playing from start of playlist");
+        }
     }
     streams.title = Some(p.title);
     streams.playlist = Some(p.playlist);
     let pid = preferred_audio(disc, streams, &settings.audio_language);
     streams.selected_pid = pid;
     sink.select_audio(pid);
-    tracing::info!(?p, ?pid, "resumed without menus");
+    tracing::info!(?p, ?pid, "playing without menus");
     true
 }
 

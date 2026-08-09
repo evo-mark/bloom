@@ -1,6 +1,6 @@
 //! Headless playback test.
 //!
-//! `cargo run -p bloom-media --example play -- <disc> [--secs N] [--title N] [--resume TITLE:PLAYLIST:SECS] [--enter-at SECS] [--dump DIR]`
+//! `cargo run -p bloom-media --example play -- <disc> [--secs N] [--title N] [--resume TITLE:PLAYLIST:SECS] [--enter-at SECS] [--skip-menus] [--dump DIR]`
 //!
 //! Runs the engine with the FFmpeg sink, logs presented frames, and with
 //! `--dump` writes one frame per second as a PPM image.
@@ -27,6 +27,7 @@ fn main() {
     let mut start = StartMode::FirstPlay;
     let mut dump: Option<PathBuf> = None;
     let mut enter_at: Option<u64> = None;
+    let mut skip_menus = bloom_engine::SkipMenus::default();
     // e.g. "3:pause,5:resume,7:next,9:prev,11:seek=3600"
     let mut script: Vec<(u64, String)> = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -64,6 +65,12 @@ fn main() {
                     .collect();
             }
             "--enter-at" => enter_at = args.next().and_then(|s| s.parse().ok()),
+            "--skip-menus" => {
+                skip_menus = bloom_engine::SkipMenus {
+                    bluray: true,
+                    uhd: true,
+                }
+            }
             _ => source = Some(PathBuf::from(a)),
         }
     }
@@ -116,6 +123,7 @@ fn main() {
             storage_root: None,
             settings: PlayerSettings::default(),
             start,
+            skip_menus,
         },
         Box::new(sink),
         move |ev| match ev {

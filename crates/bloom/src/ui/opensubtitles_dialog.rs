@@ -49,7 +49,7 @@ impl SearchState {
 /// Apply a key press to a single-line text query. Returns `Some(true)` to
 /// submit, `Some(false)` if the key was handled, `None` if it isn't a
 /// text-editing key (so it can do something else).
-fn edit_query(
+pub(super) fn edit_query(
     query: &mut String,
     ev: &KeyDownEvent,
     clipboard: impl FnOnce() -> Option<String>,

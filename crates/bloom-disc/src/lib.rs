@@ -20,8 +20,8 @@ pub mod overlay;
 mod settings;
 
 pub use disc::{
-    AudioTrack, ClipTiming, Disc, DiscInfo, EncryptionStatus, PlaylistInfo, ReadOutcome,
-    SubtitleTrack, TitleFilter, TitleInfo, VideoTrack,
+    AudioTrack, ClipTiming, Disc, DiscInfo, DiscMeta, EncryptionStatus, MetaThumbnail,
+    PlaylistInfo, ReadOutcome, SubtitleTrack, TitleFilter, TitleInfo, VideoTrack,
 };
 pub use error::{Error, Result};
 pub use event::Event;

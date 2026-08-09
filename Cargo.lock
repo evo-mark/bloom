@@ -803,6 +803,7 @@ dependencies = [
  "gpui_platform",
  "image 0.25.10",
  "isolang",
+ "regex 1.13.2",
  "rust-i18n",
  "serde",
  "serde_json",

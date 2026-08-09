@@ -35,6 +35,8 @@ start.prompt:
   en-GB: "Open a Blu-ray / UHD folder (containing BDMV) to begin."
 start.open_folder:
   en-GB: "Open Folder…  (Ctrl+F)"
+start.open_disc:
+  en-GB: "Open Disc…  (Ctrl+D)"
 start.many_discs:
   en-GB: "%{folder} contains %{count} discs"
 start.no_bluray:
@@ -316,12 +318,324 @@ settings.restart_playback:
   en-GB: "Restart playback"
 settings.restart_playback_info:
   en-GB: "Pick up where you left off when you open Bloom. \"Ask\" lets you choose each time."
+settings.play_on_insert:
+  en-GB: "Play disc on insert"
+settings.play_on_insert_info:
+  en-GB: "When you put a Blu-ray in the drive, start playing it. \"Ask\" lets you choose each time."
+discs.title:
+  en-GB: "Open Disc"
+discs.subtitle:
+  en-GB: "Discs in this computer's drives"
+discs.watching:
+  en-GB: "Put a disc in and it appears here."
+discs.open_folder:
+  en-GB: "Open a folder instead…"
+discs.no_drives:
+  en-GB: "No disc drives found"
+discs.no_drives_detail:
+  en-GB: "Connect a Blu-ray drive, or open a disc folder or ISO image instead."
+discs.empty:
+  en-GB: "No disc"
+discs.dvd:
+  en-GB: "DVD"
+discs.cd:
+  en-GB: "CD"
+discs.other:
+  en-GB: "Unknown disc"
+discs.bluray_only:
+  en-GB: "Bloom plays Blu-ray and 4K UHD discs."
+discs.untitled:
+  en-GB: "Blu-ray disc"
+discs.reading:
+  en-GB: "Reading the disc…"
+discs.reading_short:
+  en-GB: "Reading…"
+discs.read_failed:
+  en-GB: "Couldn't read this disc: %{error}"
+discs.play:
+  en-GB: "Play"
+discs.playing_now:
+  en-GB: "Playing"
+discs.playing_badge:
+  en-GB: "Playing now"
+discs.resume:
+  en-GB: "Resume at %{time}"
+discs.eject:
+  en-GB: "Eject"
+discs.ejecting:
+  en-GB: "Ejecting…"
+discs.set:
+  en-GB: "Disc %{number} of %{count}"
+discs.uhd:
+  en-GB: "4K UHD"
+discs.bluray:
+  en-GB: "Blu-ray"
+discs.chip_3d:
+  en-GB: "3D"
+discs.chip_java_menus:
+  en-GB: "Java menus"
+discs.chip_menus:
+  en-GB: "Disc menus"
+discs.chip_no_menus:
+  en-GB: "No menus"
+discs.chip_titles:
+  en-GB: "%{count} titles"
+discs.length_chapters:
+  en-GB: "%{length} · %{count} chapters"
+discs.hours_minutes:
+  en-GB: "%{hours} h %{minutes} min"
+discs.minutes:
+  en-GB: "%{minutes} min"
+discs.more:
+  en-GB: "+%{count} more"
+discs.unencrypted:
+  en-GB: "Not encrypted"
+discs.keys_ready:
+  en-GB: "Decryption keys found"
+discs.no_keys:
+  en-GB: "No decryption keys for this disc. Add a KEYDB.cfg in Settings → Playback."
+discs.no_libaacs:
+  en-GB: "Encrypted, and libaacs isn't installed."
+discs.bdplus:
+  en-GB: "Uses BD+ protection, which can't be removed here."
+discs.needs_java:
+  en-GB: "Its menus need Java: install a Java runtime to use them."
+discs.eject_failed:
+  en-GB: "Couldn't eject %{device}: %{error}"
+insert.title:
+  en-GB: "Play this disc?"
+insert.detail:
+  en-GB: "Inserted in %{device}"
+insert.not_now:
+  en-GB: "Not now"
+insert.play:
+  en-GB: "Play"
+settings.skip_menus_bluray:
+  en-GB: "Skip menus on Blu-ray"
+settings.skip_menus_bluray_info:
+  en-GB: "Start the main film straight away when you open a Blu-ray. Press Top Menu to get the disc's menus back."
+settings.skip_menus_uhd:
+  en-GB: "Skip menus on 4K UHD"
+settings.skip_menus_uhd_info:
+  en-GB: "Start the main film straight away when you open a 4K UHD disc. Press Top Menu to get the disc's menus back."
 settings.restart.always:
   en-GB: "Always"
 settings.restart.ask:
   en-GB: "Ask"
 settings.restart.never:
   en-GB: "Never"
+settings.keyboard_shortcuts:
+  en-GB: "Keyboard Shortcuts"
+settings.shortcuts_defaults:
+  en-GB: "Defaults"
+settings.shortcuts_defaults_info:
+  en-GB: "See every keyboard shortcut and change any of them to keys you prefer."
+settings.edit_shortcuts:
+  en-GB: "Edit Keyboard Shortcuts"
+settings.reset_shortcuts:
+  en-GB: "Reset all shortcuts"
+settings.reset_shortcuts_info:
+  en-GB: "Put every keyboard shortcut back to how it was when Bloom was first installed."
+settings.skip_amounts:
+  en-GB: "Skip Amounts"
+settings.micro_skip:
+  en-GB: "Micro skip"
+settings.micro_skip_info:
+  en-GB: "How far Shift + ← / → jumps. Also used when scrolling sideways seeks."
+settings.short_skip:
+  en-GB: "Short skip"
+settings.short_skip_info:
+  en-GB: "How far Alt + ← / → jumps."
+settings.medium_skip:
+  en-GB: "Medium skip"
+settings.medium_skip_info:
+  en-GB: "How far Ctrl + ← / → jumps."
+settings.long_skip:
+  en-GB: "Long skip"
+settings.long_skip_info:
+  en-GB: "How far Ctrl + Alt + ← / → jumps."
+settings.seconds_suffix:
+  en-GB: "s"
+settings.mouse:
+  en-GB: "Mouse"
+settings.click:
+  en-GB: "Single click on video"
+settings.click_info:
+  en-GB: "What clicking on the film does. Clicks on a disc's menus always press its buttons."
+settings.double_click:
+  en-GB: "Double-click on video"
+settings.double_click_info:
+  en-GB: "What double-clicking on the video does."
+settings.scroll:
+  en-GB: "Scroll wheel"
+settings.scroll_info:
+  en-GB: "What scrolling up and down over the video does."
+settings.horizontal_scroll:
+  en-GB: "Horizontal scroll"
+settings.horizontal_scroll_info:
+  en-GB: "What scrolling sideways over the video (tilting the wheel, or swiping on a touchpad) does. Seeking jumps by the micro skip amount."
+settings.natural_scrolling:
+  en-GB: "Natural (reverse) scrolling"
+settings.natural_scrolling_info:
+  en-GB: "Reverse the direction of both kinds of scrolling, as on a phone: scroll down to turn the volume up, left to seek forward."
+settings.mouse.play_pause:
+  en-GB: "Play/Pause"
+settings.mouse.fullscreen:
+  en-GB: "Toggle Fullscreen"
+settings.mouse.volume:
+  en-GB: "Volume"
+settings.mouse.seek:
+  en-GB: "Seek"
+settings.mouse.nothing:
+  en-GB: "Nothing"
+
+shortcuts.title:
+  en-GB: "Keyboard Shortcuts"
+shortcuts.hint:
+  en-GB: "Click a shortcut, then press the keys you want to use instead."
+shortcuts.press_keys:
+  en-GB: "Press keys…"
+shortcuts.none:
+  en-GB: "None"
+shortcuts.set_none:
+  en-GB: "No shortcut"
+shortcuts.cancel:
+  en-GB: "Cancel"
+shortcuts.use_default:
+  en-GB: "Use default"
+shortcuts.taken:
+  en-GB: "Moved from “%{from}” to “%{to}”: keys can only do one thing."
+shortcuts.group.general:
+  en-GB: "General"
+shortcuts.group.playback:
+  en-GB: "Playback"
+shortcuts.group.disc_menus:
+  en-GB: "Disc Menus"
+shortcut.open_folder:
+  en-GB: "Open folder"
+shortcut.open_disc:
+  en-GB: "Open disc"
+shortcut.open_settings:
+  en-GB: "Open settings"
+shortcut.edit_shortcuts:
+  en-GB: "Edit keyboard shortcuts"
+shortcut.fullscreen:
+  en-GB: "Toggle fullscreen"
+shortcut.screenshot:
+  en-GB: "Take screenshot"
+shortcut.quit:
+  en-GB: "Quit"
+shortcut.play_pause:
+  en-GB: "Play / pause"
+shortcut.stop:
+  en-GB: "Stop"
+shortcut.next_chapter:
+  en-GB: "Next chapter"
+shortcut.previous_chapter:
+  en-GB: "Previous chapter"
+shortcut.skip_back_micro:
+  en-GB: "Micro skip back"
+shortcut.skip_forward_micro:
+  en-GB: "Micro skip forward"
+shortcut.skip_back_short:
+  en-GB: "Short skip back"
+shortcut.skip_forward_short:
+  en-GB: "Short skip forward"
+shortcut.skip_back_medium:
+  en-GB: "Medium skip back"
+shortcut.skip_forward_medium:
+  en-GB: "Medium skip forward"
+shortcut.skip_back_long:
+  en-GB: "Long skip back"
+shortcut.skip_forward_long:
+  en-GB: "Long skip forward"
+shortcut.menu_up:
+  en-GB: "Up"
+shortcut.menu_down:
+  en-GB: "Down"
+shortcut.menu_left:
+  en-GB: "Left"
+shortcut.menu_right:
+  en-GB: "Right"
+shortcut.menu_enter:
+  en-GB: "Select"
+shortcut.top_menu:
+  en-GB: "Top menu"
+shortcut.popup_menu:
+  en-GB: "Pop-up menu"
+shortcut.color_red:
+  en-GB: "Red button"
+shortcut.color_green:
+  en-GB: "Green button"
+shortcut.color_yellow:
+  en-GB: "Yellow button"
+shortcut.color_blue:
+  en-GB: "Blue button"
+
+settings.page.integrations:
+  en-GB: "Integrations"
+settings.listenbrainz:
+  en-GB: "ListenBrainz"
+settings.scrobble:
+  en-GB: "Enable scrobbling"
+settings.scrobble_info:
+  en-GB: "Send what you play to your ListenBrainz profile as listens, so it shows up in your listening history and statistics. Needs your user token below."
+settings.user_token:
+  en-GB: "User token"
+settings.user_token_info:
+  en-GB: "The private key that lets Bloom send listens to your ListenBrainz account. Keep it secret: anyone with it can add listens as you. It's stored in Bloom's settings file, readable only by you."
+settings.user_token_hint:
+  en-GB: "Paste your token"
+settings.show_token:
+  en-GB: "Show token"
+settings.hide_token:
+  en-GB: "Hide token"
+settings.token_help:
+  en-GB: "How to get your user token"
+settings.token_help.sign_in:
+  en-GB: "Sign up for, or log in to, a ListenBrainz account using this link:"
+settings.token_help.settings:
+  en-GB: "Go to your settings page to find your user token:"
+settings.token_help.copy:
+  en-GB: "Copy the user token and paste it into the field above."
+settings.token_help.reset:
+  en-GB: "You can also reset your token with the \"Reset token\" button on the settings page. Bloom will then need the new one."
+settings.history:
+  en-GB: "History"
+settings.save_recent:
+  en-GB: "Save recently played items"
+settings.save_recent_info:
+  en-GB: "Keep a list of the discs and folders you've played, under \"Open Recent\", along with the subtitles and audio you picked for each. When off, nothing new is added and the list is hidden."
+settings.remember_position:
+  en-GB: "Remember playback position"
+settings.remember_position_info:
+  en-GB: "Remember where you stopped watching, so you can carry on from there. When off, discs start from the beginning."
+settings.never_remember:
+  en-GB: "Never remember items matching"
+settings.never_remember_info:
+  en-GB: "Anything whose location or disc name matches one of these is never kept in your history. \"Text\" matches anywhere, ignoring capitals; \"Regex\" is a regular expression. Adding one also forgets what it matches already."
+settings.never_remember_text_hint:
+  en-GB: "Text to match, e.g. Private"
+settings.never_remember_regex_hint:
+  en-GB: "Regular expression, e.g. ^/media/usb/"
+settings.never_remember_none:
+  en-GB: "Nothing excluded."
+settings.never_remember_bad_regex:
+  en-GB: "That isn't a valid regular expression."
+settings.match.text:
+  en-GB: "Text"
+settings.match.regex:
+  en-GB: "Regex"
+settings.add:
+  en-GB: "Add"
+settings.clear_history:
+  en-GB: "Clear history now"
+settings.clear_history_info:
+  en-GB: "Forget everything Bloom remembers about what you've watched: recently played items, playback positions, the disc to restart with and downloaded subtitles. Your settings and keys are kept."
+settings.clear:
+  en-GB: "Clear"
+settings.history_cleared:
+  en-GB: "History cleared."
 settings.screenshot_folder:
   en-GB: "Screenshot folder"
 settings.screenshot_folder_info:

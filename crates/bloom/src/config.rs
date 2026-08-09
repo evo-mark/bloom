@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use bloom_disc::{PlayerSettings, Region};
+use bloom_engine::SkipMenus;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,206 @@ pub struct Config {
     pub audio: AudioConfig,
     pub player: PlayerConfig,
     pub opensubtitles: OpenSubtitlesConfig,
+    pub privacy: PrivacyConfig,
+    pub integrations: IntegrationsConfig,
+    pub controls: ControlsConfig,
+}
+
+/// Settings → Controls.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlsConfig {
+    /// Keyboard shortcuts changed from their defaults, by action name
+    /// (gpui keystroke syntax, e.g. `"ctrl-f"`; `""` for none).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Skip lengths in seconds.
+    pub micro_skip_secs: u32,
+    pub short_skip_secs: u32,
+    pub medium_skip_secs: u32,
+    pub long_skip_secs: u32,
+    /// Pressing on the film.
+    pub click: ClickAction,
+    pub double_click: DoubleClickAction,
+    /// The scroll wheel over the video.
+    pub scroll: ScrollAction,
+    pub horizontal_scroll: HorizontalScrollAction,
+    /// Reverse both scroll directions.
+    pub natural_scrolling: bool,
+}
+
+impl Default for ControlsConfig {
+    fn default() -> Self {
+        Self {
+            shortcuts: Default::default(),
+            micro_skip_secs: 3,
+            short_skip_secs: 10,
+            medium_skip_secs: 60,
+            long_skip_secs: 300,
+            click: ClickAction::PlayPause,
+            double_click: DoubleClickAction::Nothing,
+            scroll: ScrollAction::Nothing,
+            horizontal_scroll: HorizontalScrollAction::Nothing,
+            natural_scrolling: false,
+        }
+    }
+}
+
+/// Range of a skip length, in seconds.
+pub const SKIP_SECS: std::ops::RangeInclusive<u32> = 1..=3600;
+
+/// What a single click on the film does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickAction {
+    #[default]
+    PlayPause,
+    Nothing,
+}
+
+impl ClickAction {
+    pub const ALL: [Self; 2] = [Self::PlayPause, Self::Nothing];
+}
+
+/// What a double-click on the video does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubleClickAction {
+    Fullscreen,
+    #[default]
+    Nothing,
+}
+
+impl DoubleClickAction {
+    pub const ALL: [Self; 2] = [Self::Fullscreen, Self::Nothing];
+}
+
+/// What the scroll wheel does over the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollAction {
+    Volume,
+    #[default]
+    Nothing,
+}
+
+impl ScrollAction {
+    pub const ALL: [Self; 2] = [Self::Volume, Self::Nothing];
+}
+
+/// What scrolling sideways (tilting the wheel, two-finger swipes) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HorizontalScrollAction {
+    /// By the micro skip length per step.
+    Seek,
+    #[default]
+    Nothing,
+}
+
+impl HorizontalScrollAction {
+    pub const ALL: [Self; 2] = [Self::Seek, Self::Nothing];
+}
+
+/// Settings → Integrations.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub listenbrainz: ListenBrainzConfig,
+}
+
+/// Submitting listens to ListenBrainz (listenbrainz.org).
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListenBrainzConfig {
+    /// Submit what's played as listens (needs `token`).
+    pub scrobble: bool,
+    /// The user token from listenbrainz.org/settings, sent as
+    /// `Authorization: Token …`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ListenBrainzConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the token (e.g. in logs).
+        let token = self.token.as_ref().map(|_| "<set>");
+        f.debug_struct("ListenBrainzConfig")
+            .field("scrobble", &self.scrobble)
+            .field("token", &token)
+            .finish()
+    }
+}
+
+/// Settings → Privacy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    /// Keep the "Open Recent" list (and each source's remembered subtitle
+    /// and audio choices).
+    pub save_recent: bool,
+    /// Remember where playback got to, for resuming.
+    pub remember_position: bool,
+    /// Sources never recorded in the history, matched against their path
+    /// and disc name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub never_remember: Vec<HistoryExclusion>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            save_recent: true,
+            remember_position: true,
+            never_remember: Vec::new(),
+        }
+    }
+}
+
+impl PrivacyConfig {
+    /// Whether `source` (or its disc `name`) matches a "Never remember"
+    /// pattern.
+    pub fn excludes(&self, source: &Path, name: Option<&str>) -> bool {
+        let path = source.to_string_lossy();
+        self.never_remember
+            .iter()
+            .any(|p| p.matches(&path) || name.is_some_and(|n| p.matches(n)))
+    }
+}
+
+/// A "Never remember items matching" pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryExclusion {
+    pub pattern: String,
+    /// `pattern` is a regular expression; otherwise it's text matched
+    /// anywhere, ignoring case.
+    #[serde(default)]
+    pub regex: bool,
+}
+
+impl HistoryExclusion {
+    /// A pattern as typed; `Err` if it's an invalid regular expression.
+    pub fn new(pattern: &str, regex: bool) -> Result<Self, regex::Error> {
+        if regex {
+            regex::Regex::new(pattern)?;
+        }
+        Ok(Self {
+            pattern: pattern.to_string(),
+            regex,
+        })
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        if self.pattern.is_empty() {
+            return false;
+        }
+        if self.regex {
+            // Validated when added; one broken by a hand edit matches nothing.
+            regex::Regex::new(&self.pattern).is_ok_and(|r| r.is_match(text))
+        } else {
+            text.to_lowercase().contains(&self.pattern.to_lowercase())
+        }
+    }
 }
 
 /// OpenSubtitles search (Subtitles → Search OpenSubtitles…).
@@ -120,14 +321,22 @@ impl AudioConfig {
 impl Config {
     /// "Reset all settings": every setting back to its default, keeping only
     /// what's set by hand in the file (key file path, default source and
-    /// OpenSubtitles API key).
+    /// OpenSubtitles API key) and the ListenBrainz token (a credential, not
+    /// a preference).
     pub fn reset(&self) -> Self {
-        Self {
+        let mut reset = Self {
             keydb: self.keydb.clone(),
             default_source: self.default_source.clone(),
             opensubtitles: self.opensubtitles.clone(),
             ..Self::default()
-        }
+        };
+        reset.integrations.listenbrainz.token = self.integrations.listenbrainz.token.clone();
+        reset
+    }
+
+    /// The file holds a credential (API key or token).
+    fn has_secrets(&self) -> bool {
+        self.opensubtitles.api_key.is_some() || self.integrations.listenbrainz.token.is_some()
     }
 }
 
@@ -207,6 +416,8 @@ impl FitToVideo {
 pub struct GeneralConfig {
     /// On launch, continue playing the disc and position from last time.
     pub restart_playback: RestartPlayback,
+    /// What to do when a Blu-ray is put in a drive.
+    pub play_on_insert: PlayOnInsert,
     /// Language of Bloom's own text.
     pub language: Language,
     /// Colour scheme.
@@ -300,6 +511,20 @@ impl<'de> Deserialize<'de> for RestartPlayback {
     }
 }
 
+/// What to do when a Blu-ray is put in a drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayOnInsert {
+    #[default]
+    Never,
+    Ask,
+    Always,
+}
+
+impl PlayOnInsert {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Ask, Self::Always];
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayerConfig {
@@ -311,6 +536,10 @@ pub struct PlayerConfig {
     pub country_code: String,
     pub parental_age: u32,
     pub uhd: bool,
+    /// Play the main title straight away on Blu-ray discs, without menus.
+    pub skip_menus_bluray: bool,
+    /// The same for 4K UHD discs.
+    pub skip_menus_uhd: bool,
 }
 
 impl Default for PlayerConfig {
@@ -324,11 +553,20 @@ impl Default for PlayerConfig {
             country_code: d.country_code,
             parental_age: d.parental_age,
             uhd: d.uhd,
+            skip_menus_bluray: false,
+            skip_menus_uhd: false,
         }
     }
 }
 
 impl PlayerConfig {
+    pub fn skip_menus(&self) -> SkipMenus {
+        SkipMenus {
+            bluray: self.skip_menus_bluray,
+            uhd: self.skip_menus_uhd,
+        }
+    }
+
     pub fn to_settings(&self) -> PlayerSettings {
         let region = match self.region.trim().to_ascii_uppercase().as_str() {
             "B" => Region::B,
@@ -373,9 +611,16 @@ impl Config {
     }
 
     /// Write to `path` (creating its directory), replacing it atomically.
+    /// A file holding a credential is made readable by its owner only.
     pub fn save(&self, path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let text = toml::to_string_pretty(self).context("serialising config")?;
-        write_atomic(path, &text).with_context(|| format!("writing {}", path.display()))
+        write_atomic(path, &text).with_context(|| format!("writing {}", path.display()))?;
+        if self.has_secrets() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("restricting {}", path.display()))?;
+        }
+        Ok(())
     }
 
     /// Directory for BD-J persistent storage and cache.
@@ -560,6 +805,95 @@ mod tests {
         assert!((a(0.5, false) - 0.125).abs() < 1e-6, "half slider ≈ -18 dB");
         assert_eq!(a(1.0, true), 0.0);
         assert_eq!(a(4.0, false), 1.0, "clamped");
+    }
+
+    #[test]
+    fn privacy_defaults_and_exclusions() {
+        let p = Config::default().privacy;
+        assert!(p.save_recent);
+        assert!(p.remember_position);
+        assert!(
+            !toml::to_string(&Config::default())
+                .unwrap()
+                .contains("never_remember")
+        );
+
+        let mut c = Config::default();
+        c.privacy.never_remember = vec![
+            HistoryExclusion::new("Private", false).unwrap(),
+            HistoryExclusion::new(r"^/media/.*\.iso$", true).unwrap(),
+        ];
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.privacy.never_remember, c.privacy.never_remember);
+        let p = &back.privacy;
+        assert!(p.excludes(Path::new("/discs/my private films"), None));
+        assert!(p.excludes(Path::new("/dev/sr0"), Some("PRIVATE_DISC")));
+        assert!(p.excludes(Path::new("/media/x/film.iso"), None));
+        assert!(!p.excludes(Path::new("/media/x/film.iso.bak"), None));
+        assert!(!p.excludes(Path::new("/dev/sr0"), Some("Interstellar")));
+        assert!(HistoryExclusion::new("(unclosed", true).is_err());
+        assert!(HistoryExclusion::new("(unclosed", false).is_ok());
+    }
+
+    #[test]
+    fn listenbrainz_token_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let lb = &Config::default().integrations.listenbrainz;
+        assert!(!lb.scrobble, "opt-in");
+        assert!(
+            !toml::to_string(&Config::default())
+                .unwrap()
+                .contains("token")
+        );
+
+        let dir = std::env::temp_dir().join(format!("bloom-lb-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        c.integrations.listenbrainz.scrobble = true;
+        c.integrations.listenbrainz.token = Some("tok-secret".into());
+        c.save(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let back = Config::load(Some(&path)).unwrap().integrations.listenbrainz;
+        assert!(back.scrobble);
+        assert_eq!(back.token.as_deref(), Some("tok-secret"));
+        assert!(!format!("{c:?}").contains("tok-secret"));
+        let r = c.reset();
+        assert!(!r.integrations.listenbrainz.scrobble);
+        assert_eq!(
+            r.integrations.listenbrainz.token.as_deref(),
+            Some("tok-secret")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn controls_defaults() {
+        let c = Config::default().controls;
+        assert_eq!(
+            (
+                c.micro_skip_secs,
+                c.short_skip_secs,
+                c.medium_skip_secs,
+                c.long_skip_secs
+            ),
+            (3, 10, 60, 300)
+        );
+        assert_eq!(c.click, ClickAction::PlayPause);
+        assert_eq!(c.double_click, DoubleClickAction::Nothing);
+        assert_eq!(c.scroll, ScrollAction::Nothing);
+        assert_eq!(c.horizontal_scroll, HorizontalScrollAction::Nothing);
+        assert!(!c.natural_scrolling);
+        let text = toml::to_string(&Config::default()).unwrap();
+        assert!(!text.contains("[controls.shortcuts]"), "{text}");
+
+        let c: Config = toml::from_str(
+            "[controls]\ndouble_click = \"fullscreen\"\n[controls.shortcuts]\ntop_menu = \"t\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.controls.double_click, DoubleClickAction::Fullscreen);
+        assert_eq!(c.controls.short_skip_secs, 10);
+        assert_eq!(c.controls.shortcuts["top_menu"], "t");
     }
 
     #[test]

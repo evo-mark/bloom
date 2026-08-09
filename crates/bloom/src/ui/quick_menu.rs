@@ -2,8 +2,8 @@
 //! button. Opening media, recent items, shortcuts, settings and About.
 
 use gpui::{
-    AnyElement, Context, Div, SharedString, Stateful, anchored, deferred, div, point, prelude::*,
-    px, svg,
+    AnyElement, Context, Div, SharedString, Stateful, Window, anchored, deferred, div, point,
+    prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -19,7 +19,7 @@ pub(super) struct QuickMenu {
     pub recent_open: bool,
 }
 
-type Action = fn(&mut PlayerView, &mut Context<PlayerView>);
+type Action = fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>);
 
 /// What sits at the end of a row.
 enum Trailing {
@@ -64,14 +64,14 @@ pub(super) fn menu(
             icon: "icons/folder.svg",
             label: t!("quick.open_folder").into(),
             trailing: Shortcut("Ctrl+F"),
-            action: Some(|v, cx| v.prompt_open(cx)),
+            action: Some(|v, _, cx| v.prompt_open(cx)),
         }),
         Some(Entry {
             id: "qm-open-disc",
             icon: "icons/disc.svg",
             label: t!("quick.open_disc").into(),
             trailing: Shortcut("Ctrl+D"),
-            action: None,
+            action: Some(|v, _, cx| v.open_disc_picker(cx)),
         }),
         Some(Entry {
             id: "qm-open-recent",
@@ -86,21 +86,21 @@ pub(super) fn menu(
             icon: "icons/keyboard.svg",
             label: t!("quick.shortcuts").into(),
             trailing: Shortcut("Ctrl+/"),
-            action: None,
+            action: Some(|v, window, cx| v.open_shortcut_editor(window, cx)),
         }),
         Some(Entry {
             id: "qm-settings",
             icon: "icons/cog.svg",
             label: t!("quick.settings").into(),
             trailing: Shortcut("Ctrl+,"),
-            action: Some(|v, cx| v.open_settings(cx)),
+            action: Some(|v, _, cx| v.open_settings(cx)),
         }),
         Some(Entry {
             id: "qm-about",
             icon: "icons/info.svg",
             label: t!("quick.about").into(),
             trailing: Trailing::None,
-            action: Some(|v, cx| v.open_about(cx)),
+            action: Some(|v, _, cx| v.open_about(cx)),
         }),
     ];
 
@@ -139,11 +139,11 @@ pub(super) fn menu(
                             view.set_quick_recent(false, cx);
                         }
                     }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(cx.listener(move |view, _, window, cx| {
                         // Close first: actions are ignored while a popover is open.
                         view.close_quick_menu(cx);
                         if let Some(action) = action {
-                            action(view, cx);
+                            action(view, window, cx);
                         }
                     }))
                     .into_any_element()

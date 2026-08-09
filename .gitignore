@@ -6,3 +6,7 @@
 # Never commit decryption keys
 KEYDB.cfg
 *.keydb
+# Docs (VitePress)
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

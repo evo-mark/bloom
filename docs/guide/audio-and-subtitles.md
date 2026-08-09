@@ -1,0 +1,53 @@
+# Audio and subtitles
+
+The **Audio** (waveform) and **Subtitles** buttons on the control bar open a panel with three tabs: **Video**, **Audio** and **Subtitles**.
+
+## Video
+
+The Video tab shows details about the picture: its codec, resolution and frame rate.
+
+## Audio
+
+### Choosing a soundtrack
+
+Under **Disc audio**, pick any of the disc's soundtracks, such as another language or the director's commentary.
+
+### Adding a separate audio file
+
+You can play an audio file alongside the film, for example a commentary or a dub you have as a separate file.
+
+1. Under **Secondary audio**, click **Add audio file…** and choose the file.
+2. If it's out of step with the picture, adjust **Offset** until it lines up.
+3. Use **Volume** to balance it against the disc's own sound.
+
+### Choosing speakers or headphones
+
+To change where the sound plays, go to **Settings → Media → Audio** and choose a **Sound output**. **System default** follows your computer's sound settings.
+
+## Subtitles
+
+### Disc subtitles
+
+Pick any of the disc's subtitle tracks from the Subtitles tab, or turn them off.
+
+### Subtitle files
+
+Click **Open subtitle file…** to show subtitles from a file on your computer. Bloom reads SubRip (`.srt`), SubStation Alpha (`.ssa`, `.ass`) and MicroDVD (`.sub`) files.
+
+### Searching OpenSubtitles
+
+Bloom can search [opensubtitles.com](https://www.opensubtitles.com) and download subtitles for you. Click **Search OpenSubtitles…**, type the film's name and press <kbd>Enter</kbd>, then pick a result. Results are limited to your preferred subtitle language (English unless you've changed it): click the language chip to search every language instead.
+
+This needs a free OpenSubtitles API key:
+
+1. Create an account at [opensubtitles.com](https://www.opensubtitles.com) and create an API consumer to get a key.
+2. Open Bloom's settings file, `~/.config/bloom/config.toml`, in a text editor (create it if it doesn't exist) and add:
+
+   ```toml
+   [opensubtitles]
+   api_key = "your key here"
+   ```
+
+3. Save the file and restart Bloom.
+
+Downloads count towards your OpenSubtitles daily allowance.

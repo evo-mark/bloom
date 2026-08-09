@@ -88,7 +88,6 @@ impl Render for Tooltip {
 
 /// A small "i" that explains something in a tooltip on hover.
 pub(super) fn info_icon(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let text = text.into();
     div()
         .id(id)
         .flex_none()
@@ -104,7 +103,31 @@ pub(super) fn info_icon(id: impl Into<ElementId>, text: impl Into<SharedString>)
                 .size(px(14.))
                 .text_color(colors().muted),
         )
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(text.clone())).into())
+        .tooltip(tooltip(text))
+}
+
+/// A hover tooltip showing `text`, for `.tooltip(...)`.
+pub(super) fn tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
+/// An outlined button for an ordinary action (e.g. opening a dialog).
+pub(super) fn secondary_button(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px_4()
+        .py_1p5()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(colors().field)
+        .border_1()
+        .border_color(colors().border)
+        .hover(|s| s.border_color(colors().highlight))
+        .child(label)
 }
 
 /// Square "X" button that closes a dialog (Esc does the same).

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use rust_i18n::t;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,32 +19,44 @@ use bloom_engine::{
 use bloom_media::{AudioDevice, FfmpegSink, VideoFrame};
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, SharedString, Size, Subscription, Task,
-    Window, WindowHandle, div, img, prelude::*, px, svg,
+    MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, ScrollDelta, ScrollEvent, SharedString,
+    Size, Subscription, Task, Window, WindowHandle, div, img, prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
 use super::app_menu::{self, RecentItem};
 use super::controls::{self, ControlsModel, ControlsState};
+use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::hover::{self, HoverFilter};
+use super::insert_prompt;
 use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
     SubtitlePick, language_name,
 };
-use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
+use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
 use super::playback_menu::{self, PlaybackMenuModel};
 use super::previews::SeekPreviews;
 use super::quick_menu::{self, QuickMenu};
 use super::resume_prompt;
-use super::settings::{self, KeySection, KeysState, SettingsPage};
+use super::settings::{
+    self, IntegrationsState, KeySection, KeysState, PrivacyState, SettingsPage, SkipEdit,
+    SkipFields, SkipLength,
+};
+use super::shortcut_editor::{self, ShortcutEditor};
+use super::shortcuts;
 use super::sidebar::{self, SidebarItem};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::*;
-use crate::config::{AutoHide, Config, Language, RestartPlayback, Theme};
+use crate::config::{
+    AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion, HorizontalScrollAction,
+    Language, PlayOnInsert, RestartPlayback, SKIP_SECS, ScrollAction, Theme,
+};
+use crate::disc_probe;
+use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
 use crate::screenshot;
@@ -56,6 +69,11 @@ use crate::{bdplus, keys};
 const FRAME_W: f32 = 1920.0;
 const FRAME_H: f32 = 1080.0;
 const HEADER_H: f32 = 36.0;
+/// Touchpad scrolling (in pixels) that counts as one wheel step.
+const SCROLL_STEP_PX: f32 = 40.0;
+/// Volume change per scroll step (of the slider's 0..=1).
+const SCROLL_VOLUME_STEP: f32 = 0.05;
+
 /// How often the session file is rewritten during playback.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -157,10 +175,28 @@ pub struct PlayerView {
     open_select: Option<&'static str>,
     /// Settings → Keys.
     keys: KeysState,
+    /// Settings → Privacy: the "Never remember" field and "Clear history".
+    privacy: PrivacyState,
+    /// Settings → Integrations: the ListenBrainz token field.
+    integrations: IntegrationsState,
+    /// Settings → Controls: the skip length fields.
+    skip_fields: SkipFields,
+    /// "Edit Keyboard Shortcuts", while open.
+    shortcut_editor: Option<ShortcutEditor>,
+    /// Scrolling over the video not yet used, in steps (x, y).
+    scroll_steps: (f32, f32),
     /// When a select was last closed (see `toggle_select`).
     select_closed: Option<(&'static str, Instant)>,
     /// "Restart playback: Ask" — the session offered for resuming.
     resume_prompt: Option<Session>,
+    /// "Play disc on insert: Ask" — the disc just put in a drive.
+    insert_prompt: Option<DriveMedia>,
+    /// Watches the drives for Blu-rays being put in.
+    _insert_watch: Task<()>,
+    /// "Open Disc", while open.
+    disc_picker: Option<DiscPicker>,
+    /// What's on the disc in each drive, as last read.
+    disc_probes: Probes,
     /// Latest playback position reported by the engine.
     position: Option<PlaybackPosition>,
     /// Duration / chapters of the playing playlist.
@@ -290,6 +326,7 @@ impl PlayerView {
             view.save_session();
             async {}
         });
+        let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
         Self {
@@ -311,8 +348,23 @@ impl PlayerView {
             slider_drag: None,
             open_select: None,
             keys: KeysState::default(),
+            privacy: PrivacyState::new(cx.focus_handle()),
+            integrations: IntegrationsState {
+                token_focus: cx.focus_handle(),
+                show_token: false,
+            },
+            skip_fields: SkipFields {
+                focus: std::array::from_fn(|_| cx.focus_handle()),
+                editing: None,
+            },
+            shortcut_editor: None,
+            scroll_steps: (0.0, 0.0),
             select_closed: None,
             resume_prompt: None,
+            insert_prompt: None,
+            _insert_watch,
+            disc_picker: None,
+            disc_probes: Probes::default(),
             position: None,
             playlist: None,
             paused: false,
@@ -407,6 +459,7 @@ impl PlayerView {
             storage_root: Config::storage_root(),
             settings: self.config.player.to_settings(),
             start,
+            skip_menus: self.config.player.skip_menus(),
         };
 
         let (tx, rx) = async_channel::unbounded();
@@ -459,7 +512,9 @@ impl PlayerView {
                 }
             }
         }));
-        self.recent.touch(&source);
+        if self.config.privacy.save_recent && self.remembers(&source) {
+            self.recent.touch(&source);
+        }
         if matches!(start, StartMode::Resume(_)) {
             self.restore_subtitles(&source, cx);
             self.restore_audio(&source);
@@ -564,8 +619,13 @@ impl PlayerView {
         self.controls_activity(cx);
     }
 
+    /// Skip by one of the Settings → Controls lengths; `forward` or back.
+    fn skip_by(&mut self, length: SkipLength, forward: bool, cx: &mut Context<Self>) {
+        let secs = i64::from(length.secs(&self.config.controls));
+        self.skip(if forward { secs } else { -secs }, cx);
+    }
+
     /// Jump `secs` seconds forward (or back, if negative) in the playlist.
-    #[allow(dead_code)] // TODO: re-wire (keyboard / playback settings)
     pub(super) fn skip(&mut self, secs: i64, cx: &mut Context<Self>) {
         self.controls_activity(cx);
         let Some(info) = &self.playlist else { return };
@@ -595,6 +655,18 @@ impl PlayerView {
     pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
         self.send(Command::PreviousChapter);
         self.controls_activity(cx);
+    }
+
+    /// Change the volume by `delta` (of the slider's 0..=1), e.g. from the
+    /// scroll wheel.
+    fn nudge_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let audio = &mut self.config.audio;
+        audio.volume = (audio.volume + delta).clamp(0.0, 1.0);
+        if delta > 0.0 {
+            audio.muted = false;
+        }
+        self.apply_volume(cx);
+        self.save_settings();
     }
 
     fn apply_volume(&mut self, cx: &mut Context<Self>) {
@@ -634,9 +706,10 @@ impl PlayerView {
     }
 
     /// Finish a drag; the volume is saved once, on release.
-    fn end_volume_drag(&mut self) {
+    fn end_volume_drag(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.volume_drag) {
             self.save_settings();
+            cx.notify(); // hide the % bubble
         }
     }
 
@@ -1414,7 +1487,16 @@ impl PlayerView {
     /// recent list.
     fn save_session(&mut self) {
         if let (Some(path), Some(source)) = (&self.session_path, &self.source) {
-            Session::new(source.clone(), self.position).save(path);
+            if self.remembers(source) {
+                let position = self
+                    .position
+                    .filter(|_| self.config.privacy.remember_position);
+                Session::new(source.clone(), position).save(path);
+            } else {
+                // Settings → Privacy → "Never remember": not even as the
+                // last thing played.
+                Session::clear(path);
+            }
         }
         if let Some(path) = &self.recent_path {
             self.recent.save(path);
@@ -1429,15 +1511,24 @@ impl PlayerView {
         self.open(item.source.clone(), start, cx);
     }
 
-    /// Up to five recent sources other than the one playing.
+    /// Up to five recent sources other than the one playing (none when
+    /// Settings → Privacy → "Save recently played items" is off).
     fn recent_items(&self) -> Vec<RecentItem> {
+        let privacy = &self.config.privacy;
+        if !privacy.save_recent {
+            return Vec::new();
+        }
         self.recent
             .entries()
             .iter()
             .filter(|e| Some(&e.source) != self.source.as_ref())
+            .filter(|e| !privacy.excludes(&e.source, e.name.as_deref()))
             .take(5)
             .map(|e| {
-                let resume = e.position.map(|p| p.to_position());
+                let resume = e
+                    .position
+                    .filter(|_| privacy.remember_position)
+                    .map(|p| p.to_position());
                 RecentItem {
                     source: e.source.clone(),
                     name: e.display_name().into(),
@@ -1448,6 +1539,7 @@ impl PlayerView {
                             title = p.title
                         )
                         .into_owned(),
+                        None if !privacy.remember_position => screenshot::tilde(&e.source),
                         None => t!("recent.not_started").into_owned(),
                     }
                     .into(),
@@ -1472,6 +1564,9 @@ impl PlayerView {
         self.settings.get_or_insert_default();
         self.keys.aacs.message = None;
         self.keys.bdplus.message = None;
+        self.privacy.cleared = false;
+        self.privacy.error = None;
+        self.integrations.show_token = false;
         self.refresh_keys(cx);
         self.refresh_audio_devices(cx);
         cx.notify();
@@ -1705,6 +1800,7 @@ impl PlayerView {
 
     fn overlay_open(&self) -> bool {
         self.os_search.is_some()
+            || self.shortcut_editor.is_some()
             || self.media_menu.is_some()
             || self.settings.is_some()
             || self.playback_menu_open
@@ -1712,11 +1808,15 @@ impl PlayerView {
             || self.about_open
             || self.reset_confirm
             || self.resume_prompt.is_some()
+            || self.insert_prompt.is_some()
+            || self.disc_picker.is_some()
     }
 
     /// Close the topmost popover/dialog; `false` if none was open.
     fn close_topmost(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.reset_confirm {
+        if self.shortcut_editor.is_some() {
+            self.close_shortcut_editor(cx);
+        } else if self.reset_confirm {
             self.cancel_reset_settings(cx);
         } else if self.os_search.is_some() {
             self.close_opensubtitles(cx);
@@ -1724,6 +1824,10 @@ impl PlayerView {
             self.close_media_menu(cx);
         } else if self.open_select.is_some() {
             self.close_select(cx);
+        } else if self.insert_prompt.is_some() {
+            self.answer_insert(false, cx);
+        } else if self.disc_picker.is_some() {
+            self.close_disc_picker(cx);
         } else if self.resume_prompt.is_some() {
             self.dismiss_resume(cx);
         } else if self.about_open {
@@ -1756,6 +1860,8 @@ impl PlayerView {
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.open_select = None;
+        // Out of the "Never remember" field, if it had focus.
+        self.refocus_player = true;
         cx.notify();
     }
 
@@ -1824,6 +1930,7 @@ impl PlayerView {
             self.send_engine(Command::SetAudioDevice(None));
         }
         self.save_settings();
+        shortcuts::apply(&self.config.controls.shortcuts, cx);
         cx.refresh_windows();
         cx.notify();
     }
@@ -1969,6 +2076,387 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Whether `source` may be kept in the history: it doesn't match a
+    /// Settings → Privacy → "Never remember" pattern (by path, or by disc
+    /// name once known).
+    fn remembers(&self, source: &Path) -> bool {
+        let name = self
+            .disc
+            .as_ref()
+            .filter(|_| self.source.as_deref() == Some(source))
+            .and_then(|d| d.disc_name.as_deref().or(d.udf_volume_id.as_deref()));
+        !self.config.privacy.excludes(source, name)
+    }
+
+    /// Drop `source` from the recent list and the "Restart playback"
+    /// session.
+    fn forget_history_of(&mut self, source: &Path) {
+        self.recent.forget(|e| e.source == source);
+        if let Some(path) = &self.recent_path {
+            self.recent.save(path);
+        }
+        if let Some(path) = &self.session_path {
+            Session::clear(path);
+        }
+    }
+
+    /// Takes effect the next time a disc is opened.
+    pub(super) fn set_skip_menus_bluray(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.player.skip_menus_bluray = on, cx);
+    }
+
+    pub(super) fn set_skip_menus_uhd(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.player.skip_menus_uhd = on, cx);
+    }
+
+    pub(super) fn set_save_recent(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.privacy.save_recent = on, cx);
+    }
+
+    pub(super) fn set_remember_position(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.privacy.remember_position = on, cx);
+        // Rewrite the session with (or without) the position now.
+        self.save_session();
+    }
+
+    /// A key press in the "Never remember" field.
+    pub(super) fn exclusion_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        match edit_query(&mut self.privacy.text, ev, clipboard) {
+            Some(true) => self.add_exclusion(cx),
+            Some(false) => self.privacy.error = None,
+            None => return, // not ours (e.g. Esc closes settings)
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A key press in the ListenBrainz "User token" field. Saved as typed
+    /// (pasted, usually); surrounding spaces are dropped.
+    pub(super) fn token_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let lb = &mut self.config.integrations.listenbrainz;
+        let mut token = lb.token.clone().unwrap_or_default();
+        if edit_query(&mut token, ev, clipboard).is_none() {
+            return; // not ours (e.g. Esc closes settings)
+        }
+        let token = Some(token.trim().to_string()).filter(|t| !t.is_empty());
+        if token != lb.token {
+            lb.token = token;
+            self.save_settings();
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_token_visible(&mut self, cx: &mut Context<Self>) {
+        self.integrations.show_token = !self.integrations.show_token;
+        cx.notify();
+    }
+
+    pub(super) fn open_shortcut_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_select = None;
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.shortcut_editor = Some(ShortcutEditor {
+            focus,
+            recording: None,
+            message: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_shortcut_editor(&mut self, cx: &mut Context<Self>) {
+        if self.shortcut_editor.take().is_some() {
+            // Recording had switched the shortcuts off.
+            shortcuts::apply(&self.config.controls.shortcuts, cx);
+            self.refocus_player = true;
+            cx.notify();
+        }
+    }
+
+    /// Click on a shortcut's keys: wait for new ones (or stop waiting).
+    pub(super) fn toggle_shortcut_recording(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &mut self.shortcut_editor else {
+            return;
+        };
+        if editor.recording == Some(index) {
+            self.stop_shortcut_recording(cx);
+            return;
+        }
+        editor.recording = Some(index);
+        editor.message = None;
+        window.focus(&editor.focus, cx);
+        // Every key, even Escape or a global shortcut, goes to the editor.
+        shortcuts::suspend(cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_shortcut_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.shortcut_editor {
+            editor.recording = None;
+        }
+        shortcuts::apply(&self.config.controls.shortcuts, cx);
+        cx.notify();
+    }
+
+    /// A key pressed in the shortcut editor: the new shortcut, if waiting
+    /// for one.
+    pub(super) fn shortcut_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(index) = self.shortcut_editor.as_ref().and_then(|e| e.recording) else {
+            return;
+        };
+        let Some(keys) = shortcuts::from_keystroke(&ev.keystroke) else {
+            return; // a modifier on its own: wait for the rest
+        };
+        cx.stop_propagation();
+        self.set_shortcut(index, keys, cx);
+    }
+
+    /// Give the shortcut at `index` no keys.
+    pub(super) fn clear_shortcut(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.set_shortcut(index, String::new(), cx);
+    }
+
+    /// Put the shortcut at `index` back to its default keys.
+    pub(super) fn reset_shortcut(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.set_shortcut(index, shortcuts::SHORTCUTS[index].default.to_string(), cx);
+    }
+
+    /// Give the shortcut at `index` new `keys` (`""`: none), taking them
+    /// from any other action that had them; then apply and save.
+    fn set_shortcut(&mut self, index: usize, keys: String, cx: &mut Context<Self>) {
+        let changed = &mut self.config.controls.shortcuts;
+        let target = &shortcuts::SHORTCUTS[index];
+        let taken_from: Vec<usize> = shortcuts::SHORTCUTS
+            .iter()
+            .enumerate()
+            .filter(|&(i, s)| i != index && !keys.is_empty() && s.keys(changed) == keys)
+            .map(|(i, _)| i)
+            .collect();
+        let mut assign = |i: usize, keys: &str| {
+            let s = &shortcuts::SHORTCUTS[i];
+            if keys == s.default {
+                changed.remove(s.id);
+            } else {
+                changed.insert(s.id.to_string(), keys.to_string());
+            }
+        };
+        for &i in &taken_from {
+            assign(i, "");
+        }
+        assign(index, &keys);
+        let message = taken_from.first().map(|&i| {
+            SharedString::from(t!(
+                "shortcuts.taken",
+                from = shortcuts::SHORTCUTS[i].label(),
+                to = target.label()
+            ))
+        });
+        if let Some(editor) = &mut self.shortcut_editor {
+            editor.recording = None;
+            editor.message = message;
+        }
+        shortcuts::apply(&self.config.controls.shortcuts, cx);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Settings → Controls → "Reset all shortcuts".
+    pub(super) fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.config.controls.shortcuts.clear();
+        shortcuts::apply(&self.config.controls.shortcuts, cx);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Click on a skip length field: edit it (the first key typed replaces
+    /// the value).
+    pub(super) fn focus_skip_field(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.skip_fields.focus[index], cx);
+        self.start_skip_edit(index);
+        cx.notify();
+    }
+
+    fn start_skip_edit(&mut self, index: usize) {
+        if self
+            .skip_fields
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.index == index)
+        {
+            return;
+        }
+        let secs = SkipLength::ALL[index].secs(&self.config.controls);
+        self.skip_fields.editing = Some(SkipEdit {
+            index,
+            text: secs.to_string(),
+            replace: true,
+        });
+    }
+
+    /// A key pressed in a skip length field: digits, Backspace, and Up /
+    /// Down to step. Each valid value is saved as typed.
+    pub(super) fn skip_field_key(
+        &mut self,
+        index: usize,
+        ev: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let k = &ev.keystroke;
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return;
+        }
+        match k.key.as_str() {
+            "up" => {
+                cx.stop_propagation();
+                return self.step_skip(index, 1, cx);
+            }
+            "down" => {
+                cx.stop_propagation();
+                return self.step_skip(index, -1, cx);
+            }
+            _ => {}
+        }
+        self.start_skip_edit(index);
+        let Some(edit) = &mut self.skip_fields.editing else {
+            return;
+        };
+        match k.key.as_str() {
+            "backspace" => {
+                if std::mem::take(&mut edit.replace) {
+                    edit.text.clear();
+                } else {
+                    edit.text.pop();
+                }
+            }
+            "enter" => edit.replace = true,
+            key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
+                if std::mem::take(&mut edit.replace) {
+                    edit.text.clear();
+                }
+                if edit.text.len() < 4 {
+                    edit.text.push_str(key);
+                }
+            }
+            _ => return, // not ours (e.g. Esc closes settings)
+        }
+        cx.stop_propagation();
+        if let Ok(secs) = edit.text.parse::<u32>()
+            && SKIP_SECS.contains(&secs)
+        {
+            self.set_skip_secs(index, secs);
+        }
+        cx.notify();
+    }
+
+    /// The up / down arrows of a skip length field.
+    pub(super) fn step_skip(&mut self, index: usize, delta: i64, cx: &mut Context<Self>) {
+        let length = SkipLength::ALL[index];
+        let secs = i64::from(length.secs(&self.config.controls)) + delta;
+        let secs = secs.clamp(i64::from(*SKIP_SECS.start()), i64::from(*SKIP_SECS.end())) as u32;
+        self.set_skip_secs(index, secs);
+        if let Some(edit) = &mut self.skip_fields.editing
+            && edit.index == index
+        {
+            edit.text = secs.to_string();
+            edit.replace = true;
+        }
+        cx.notify();
+    }
+
+    fn set_skip_secs(&mut self, index: usize, secs: u32) {
+        let field = SkipLength::ALL[index].field(&mut self.config.controls);
+        if *field != secs {
+            *field = secs;
+            self.save_settings();
+        }
+    }
+
+    pub(super) fn set_exclusion_regex(&mut self, regex: bool, cx: &mut Context<Self>) {
+        self.privacy.regex = regex;
+        self.privacy.error = None;
+        cx.notify();
+    }
+
+    /// Add the "Never remember" field's pattern, and forget what it matches.
+    pub(super) fn add_exclusion(&mut self, cx: &mut Context<Self>) {
+        let text = self.privacy.text.trim();
+        if text.is_empty() {
+            return;
+        }
+        match HistoryExclusion::new(text, self.privacy.regex) {
+            Ok(pattern) => {
+                if !self.config.privacy.never_remember.contains(&pattern) {
+                    self.config.privacy.never_remember.push(pattern);
+                    self.save_settings();
+                }
+                self.privacy.text.clear();
+                self.privacy.error = None;
+                self.apply_exclusions();
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "invalid history pattern");
+                self.privacy.error = Some(t!("settings.never_remember_bad_regex").into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn remove_exclusion(&mut self, index: usize, cx: &mut Context<Self>) {
+        let patterns = &mut self.config.privacy.never_remember;
+        if index < patterns.len() {
+            patterns.remove(index);
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    /// Forget recent items (and the session) matching a "Never remember"
+    /// pattern.
+    fn apply_exclusions(&mut self) {
+        let privacy = &self.config.privacy;
+        self.recent
+            .forget(|e| privacy.excludes(&e.source, e.name.as_deref()));
+        if let Some(path) = &self.recent_path {
+            self.recent.save(path);
+        }
+        if let Some(path) = &self.session_path {
+            let playing_excluded = self.source.as_ref().is_some_and(|s| !self.remembers(s));
+            let saved_excluded =
+                Session::load(path).is_some_and(|s| privacy.excludes(&s.source, None));
+            if playing_excluded || saved_excluded {
+                Session::clear(path);
+            }
+        }
+    }
+
+    /// Settings → Privacy → "Clear history now": the recent list (with its
+    /// remembered positions and track choices), the "Restart playback"
+    /// session and downloaded subtitles.
+    pub(super) fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.recent.clear();
+        if let Some(path) = &self.recent_path {
+            self.recent.save(path);
+        }
+        if let Some(path) = &self.session_path {
+            Session::clear(path);
+        }
+        crate::subtitles::clear_cache();
+        self.privacy.cleared = true;
+        cx.notify();
+    }
+
     pub(super) fn toggle_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if self.open_select == Some(id) {
             self.open_select = None;
@@ -2008,6 +2496,221 @@ impl PlayerView {
         self.open(session.source, start, cx);
     }
 
+    /// Check the drives every couple of seconds (as often as the kernel looks
+    /// for media changes) for Blu-rays being put in.
+    fn watch_drives(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut watch = cx.background_spawn(async { InsertWatch::new() }).await;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let inserted;
+                (inserted, watch) = cx
+                    .background_spawn(async move {
+                        let inserted = watch.poll();
+                        (inserted, watch)
+                    })
+                    .await;
+                let alive = this.update(cx, |view, cx| {
+                    // The offered disc was taken out: nothing left to play.
+                    if view
+                        .insert_prompt
+                        .as_ref()
+                        .is_some_and(|m| !watch.is_loaded(&m.device))
+                    {
+                        view.insert_prompt = None;
+                        cx.notify();
+                    }
+                    if view.disc_picker.is_some() {
+                        view.refresh_disc_picker(cx);
+                    }
+                    for media in inserted {
+                        view.disc_inserted(media, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return; // view closed
+                }
+            }
+        })
+    }
+
+    /// A Blu-ray was put in a drive: "Play disc on insert".
+    fn disc_inserted(&mut self, media: DriveMedia, cx: &mut Context<Self>) {
+        tracing::info!(?media, "Blu-ray inserted");
+        match self.config.general.play_on_insert {
+            PlayOnInsert::Never => {}
+            PlayOnInsert::Ask => {
+                self.insert_prompt = Some(media);
+                cx.notify();
+            }
+            PlayOnInsert::Always => self.open(media.device, StartMode::FirstPlay, cx),
+        }
+    }
+
+    pub(super) fn answer_insert(&mut self, play: bool, cx: &mut Context<Self>) {
+        let Some(media) = self.insert_prompt.take() else {
+            return;
+        };
+        if play {
+            self.open(media.device, StartMode::FirstPlay, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// "Open Disc": list the drives and what's in them.
+    pub fn open_disc_picker(&mut self, cx: &mut Context<Self>) {
+        self.quick_menu = None;
+        self.disc_picker = Some(DiscPicker::default());
+        self.refresh_disc_picker(cx);
+    }
+
+    pub(super) fn close_disc_picker(&mut self, cx: &mut Context<Self>) {
+        self.disc_picker = None;
+        cx.notify();
+    }
+
+    /// Re-list the drives, and start reading any Blu-ray not read yet.
+    fn refresh_disc_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.disc_picker.as_mut() else {
+            return;
+        };
+        let drives = drives::drives();
+        if drives == picker.drives {
+            return;
+        }
+        picker.drives = drives;
+        let to_read: Vec<(PathBuf, Option<String>)> = picker
+            .drives
+            .iter()
+            .filter_map(|d| match &d.media {
+                drives::Media::BluRay { label } => Some((d.device.clone(), label.clone())),
+                _ => None,
+            })
+            // Known already, or playing (a second reader would make the
+            // drive seek back and forth under the film).
+            .filter(|(device, label)| {
+                self.disc_probes.get(device).is_none_or(|(l, _)| l != label)
+                    && self.source.as_ref() != Some(device)
+            })
+            .collect();
+        for (device, label) in to_read {
+            // Another disc in this drive: release the old one's artwork.
+            if let Some((_, Probe::Ready(old))) = self
+                .disc_probes
+                .insert(device.clone(), (label.clone(), Probe::Reading))
+            {
+                if let Some(image) = old.artwork.clone() {
+                    cx.drop_image(image, None);
+                }
+            }
+            let keydb = keys::active(self.config.keydb.as_deref());
+            let settings = self.config.player.to_settings();
+            cx.spawn(async move |this, cx| {
+                let source = device.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        disc_probe::probe(&source, keydb.as_deref(), &settings)
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    let probe = match result {
+                        Ok(summary) => Probe::Ready(Arc::new(summary)),
+                        Err(e) => Probe::Failed(e.into()),
+                    };
+                    // Unless another disc went in meanwhile.
+                    if let Some((l, slot)) = view.disc_probes.get_mut(&device) {
+                        if *l == label {
+                            *slot = probe;
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Where each listed disc was left, from the history (if remembered).
+    fn picker_resume_points(&self) -> HashMap<PathBuf, PlaybackPosition> {
+        let privacy = &self.config.privacy;
+        if !privacy.save_recent || !privacy.remember_position {
+            return HashMap::new();
+        }
+        self.disc_probes
+            .iter()
+            .filter_map(|(device, (_, probe))| {
+                let Probe::Ready(summary) = probe else {
+                    return None;
+                };
+                let entry = self.recent.entries().iter().find(|e| {
+                    &e.source == device
+                        && e.name
+                            .as_ref()
+                            .is_some_and(|n| summary.history_names.contains(n))
+                })?;
+                let p = entry.position?.to_position();
+                p.is_resumable().then(|| (device.clone(), p))
+            })
+            .collect()
+    }
+
+    /// "Open Disc" → Play / Resume.
+    pub(super) fn play_from_picker(
+        &mut self,
+        device: &Path,
+        resume: Option<PlaybackPosition>,
+        cx: &mut Context<Self>,
+    ) {
+        self.disc_picker = None;
+        if self.source.as_deref() == Some(device) && resume.is_none() {
+            cx.notify(); // already playing
+            return;
+        }
+        let start = resume.map_or(StartMode::FirstPlay, StartMode::Resume);
+        self.open(device.to_path_buf(), start, cx);
+    }
+
+    /// "Open Disc" → Eject. Stops playback first if it's this drive's.
+    pub(super) fn eject_drive(&mut self, device: &Path, cx: &mut Context<Self>) {
+        if self.source.as_deref() == Some(device) {
+            self.reset(cx);
+        }
+        if let Some(picker) = self.disc_picker.as_mut() {
+            picker.ejecting.insert(device.to_path_buf());
+        }
+        cx.notify();
+        let device = device.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let target = device.clone();
+            let result = cx
+                .background_spawn(async move { drives::eject(&target) })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(picker) = view.disc_picker.as_mut() {
+                    picker.ejecting.remove(&device);
+                }
+                if let Err(e) = result {
+                    tracing::warn!(device = %device.display(), error = %e, "eject failed");
+                    view.show_notice(
+                        t!("discs.eject_failed", device = device.display(), error = e),
+                        cx,
+                    );
+                }
+                view.refresh_disc_picker(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn set_play_on_insert(&mut self, value: PlayOnInsert, cx: &mut Context<Self>) {
+        self.update_config(|c| c.general.play_on_insert = value, cx);
+    }
+
     pub(super) fn dismiss_resume(&mut self, cx: &mut Context<Self>) {
         self.resume_prompt = None;
         cx.notify();
@@ -2026,6 +2729,9 @@ impl PlayerView {
         });
         on_disk.general = self.config.general.clone();
         on_disk.audio = self.config.audio.clone();
+        on_disk.privacy = self.config.privacy.clone();
+        on_disk.integrations = self.config.integrations.clone();
+        on_disk.controls = self.config.controls.clone();
         if let Err(e) = on_disk.save(path) {
             tracing::error!(error = %e, "could not save settings");
             self.error = Some(t!("error.save_settings", error = format!("{e:#}")).into());
@@ -2129,14 +2835,18 @@ impl PlayerView {
     fn on_engine_event(&mut self, ev: EngineEvent, cx: &mut Context<Self>) {
         match ev {
             EngineEvent::Opened(info) => {
-                if let Some(source) = &self.source {
-                    let name = info
-                        .disc_name
-                        .clone()
-                        .or_else(|| info.udf_volume_id.clone());
-                    self.recent.set_name(source, name);
-                }
+                let name = info
+                    .disc_name
+                    .clone()
+                    .or_else(|| info.udf_volume_id.clone());
                 self.disc = Some(info);
+                if let Some(source) = self.source.clone() {
+                    self.recent.set_name(&source, name);
+                    // Only now is the disc's name known to match against.
+                    if !self.remembers(&source) {
+                        self.forget_history_of(&source);
+                    }
+                }
             }
             EngineEvent::Navigation(nav) => {
                 match nav {
@@ -2197,7 +2907,9 @@ impl PlayerView {
             EngineEvent::Position(p) => {
                 self.position = Some(p);
                 self.clock = Some((p.time, Instant::now()));
-                if let Some(source) = &self.source {
+                if let Some(source) = &self.source
+                    && self.config.privacy.remember_position
+                {
                     self.recent.set_position(source, p);
                 }
                 if self.session_saved.elapsed() >= SESSION_SAVE_INTERVAL {
@@ -2244,7 +2956,7 @@ impl PlayerView {
             if ev.pressed_button == Some(MouseButton::Left) {
                 self.drag_volume(ev.position, cx);
             } else {
-                self.end_volume_drag(); // released outside the window
+                self.end_volume_drag(cx); // released outside the window
             }
             return;
         }
@@ -2299,8 +3011,68 @@ impl PlayerView {
             self.hover.clicked((x, y));
             self.send(Command::MouseClick { x, y });
         } else {
-            // Over the film itself: play / pause.
-            self.toggle_pause(cx);
+            // Over the film itself (Settings → Controls → Mouse).
+            let controls = &self.config.controls;
+            let play_pause = controls.click == ClickAction::PlayPause;
+            match (ev.click_count, controls.double_click) {
+                (2, DoubleClickAction::Fullscreen) => {
+                    // The pair's first click already played / paused: undo it.
+                    if play_pause {
+                        self.toggle_pause(cx);
+                    }
+                    self.toggle_fullscreen(window, cx);
+                }
+                (n, DoubleClickAction::Fullscreen) if n > 2 => {}
+                _ if play_pause => self.toggle_pause(cx),
+                _ => {}
+            }
+        }
+    }
+
+    /// The scroll wheel over the video: volume (up / down) and seeking
+    /// (sideways), as set in Settings → Controls → Mouse.
+    fn on_video_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let controls = &self.config.controls;
+        let vertical = controls.scroll == ScrollAction::Volume;
+        let horizontal = controls.horizontal_scroll == HorizontalScrollAction::Seek;
+        if !(vertical || horizontal)
+            || self.source.is_none()
+            || self.overlay_open()
+            || self.frame.to_frame(ev.position).is_none()
+        {
+            self.scroll_steps = (0.0, 0.0);
+            return;
+        }
+        // Wheels report lines (one step each); touchpads, pixels.
+        let (dx, dy) = match ev.delta {
+            ScrollDelta::Lines(p) => (p.x, p.y),
+            ScrollDelta::Pixels(p) => (
+                f32::from(p.x) / SCROLL_STEP_PX,
+                f32::from(p.y) / SCROLL_STEP_PX,
+            ),
+        };
+        let sign = if controls.natural_scrolling {
+            -1.0
+        } else {
+            1.0
+        };
+        let (sx, sy) = &mut self.scroll_steps;
+        *sx = if horizontal { *sx + dx * sign } else { 0.0 };
+        *sy = if vertical { *sy + dy * sign } else { 0.0 };
+        let whole = |v: &mut f32| {
+            let n = v.trunc();
+            *v -= n;
+            n as i64
+        };
+        let (steps_x, steps_y) = (whole(sx), whole(sy));
+        // Up (positive) is louder.
+        if steps_y != 0 {
+            self.nudge_volume(steps_y as f32 * SCROLL_VOLUME_STEP, cx);
+        }
+        // Sideways to the right (negative) goes forward.
+        if steps_x != 0 {
+            let secs = i64::from(SkipLength::Micro.secs(&self.config.controls));
+            self.skip(-steps_x * secs, cx);
         }
     }
 
@@ -2454,6 +3226,27 @@ impl PlayerView {
                     .cursor_pointer()
                     .child(t!("start.open_folder"))
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
+            )
+            .child(
+                div()
+                    .id("open-disc")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .bg(colors().control)
+                    .hover(|s| s.bg(colors().hover))
+                    .cursor_pointer()
+                    .child(
+                        svg()
+                            .path("icons/disc.svg")
+                            .size(px(16.))
+                            .text_color(colors().text),
+                    )
+                    .child(t!("start.open_disc"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_disc_picker(cx))),
             )
     }
 
@@ -2836,6 +3629,7 @@ impl PlayerView {
             seek_bounds: self.seek_bounds.clone(),
             volume: self.config.audio.volume,
             muted: self.config.audio.muted,
+            volume_dragging: self.volume_drag,
             volume_bounds: self.volume_bounds.clone(),
             subtitles_on: self.external_active || self.nav.pg_enabled,
             secondary_on: self.secondary.is_some(),
@@ -2852,6 +3646,12 @@ impl Render for PlayerView {
         let playing = self.source.is_some();
         if std::mem::take(&mut self.refocus_player) {
             window.focus(&self.focus, cx);
+        }
+        // A skip length field that lost focus shows the saved value again.
+        if let Some(edit) = &self.skip_fields.editing
+            && !self.skip_fields.focus[edit.index].is_focused(window)
+        {
+            self.skip_fields.editing = None;
         }
         let was_fullscreen = std::mem::replace(&mut self.fullscreen, window.is_fullscreen());
         if !self.fullscreen {
@@ -2893,7 +3693,11 @@ impl Render for PlayerView {
             .bg(colors().background)
             .text_color(colors().text)
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
+            .on_action(cx.listener(|this, _: &OpenDisc, _, cx| this.open_disc_picker(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &EditShortcuts, window, cx| {
+                this.open_shortcut_editor(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
             .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
@@ -2918,11 +3722,39 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ColorGreen, _, _| this.key(Key::Green)))
             .on_action(cx.listener(|this, _: &ColorYellow, _, _| this.key(Key::Yellow)))
             .on_action(cx.listener(|this, _: &ColorBlue, _, _| this.key(Key::Blue)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                this.close_topmost(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SkipBackMicro, _, cx| {
+                this.skip_by(SkipLength::Micro, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipForwardMicro, _, cx| {
+                this.skip_by(SkipLength::Micro, true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipBackShort, _, cx| {
+                this.skip_by(SkipLength::Short, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipForwardShort, _, cx| {
+                this.skip_by(SkipLength::Short, true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipBackMedium, _, cx| {
+                this.skip_by(SkipLength::Medium, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipForwardMedium, _, cx| {
+                this.skip_by(SkipLength::Medium, true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipBackLong, _, cx| {
+                this.skip_by(SkipLength::Long, false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SkipForwardLong, _, cx| {
+                this.skip_by(SkipLength::Long, true, cx)
+            }))
+            .on_scroll(cx.listener(Self::on_video_scroll))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.end_volume_drag()),
+                cx.listener(|this, _, _, cx| this.end_volume_drag(cx)),
             )
             .when(!self.fullscreen, |d| d.child(self.header(window, cx)))
             .child(
@@ -2959,6 +3791,14 @@ impl Render for PlayerView {
                         page,
                         config: &self.config,
                         keys_state: &self.keys,
+                        privacy: &self.privacy,
+                        privacy_focused: self.privacy.focus.is_focused(window),
+                        integrations: &self.integrations,
+                        token_focused: self.integrations.token_focus.is_focused(window),
+                        skip_fields: &self.skip_fields,
+                        skip_focused: std::array::from_fn(|i| {
+                            self.skip_fields.focus[i].is_focused(window)
+                        }),
                         audio_devices: &self.audio_devices,
                         open_select: self.open_select,
                         advanced: self.advanced(page),
@@ -2968,6 +3808,13 @@ impl Render for PlayerView {
                 ))
             })
             .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
+            .when_some(self.shortcut_editor.as_ref(), |d, editor| {
+                d.child(shortcut_editor::dialog(
+                    editor,
+                    &self.config.controls.shortcuts,
+                    cx,
+                ))
+            })
             // Fullscreen: the header floats over the video.
             .when(self.fullscreen && header_opacity > 0.0, |d| {
                 d.child(
@@ -3053,6 +3900,18 @@ impl Render for PlayerView {
             })
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))
+            })
+            .when_some(self.insert_prompt.as_ref(), |d, media| {
+                d.child(insert_prompt::dialog(media, cx))
+            })
+            .when_some(self.disc_picker.as_ref(), |d, picker| {
+                let model = PickerModel {
+                    picker,
+                    probes: &self.disc_probes,
+                    playing: self.source.as_ref(),
+                    resume: self.picker_resume_points(),
+                };
+                d.child(disc_picker::dialog(model, cx))
             })
     }
 }

@@ -167,6 +167,8 @@ pub(super) struct ControlsModel<'a> {
     /// Volume slider position 0..=1, and mute.
     pub volume: f32,
     pub muted: bool,
+    /// The volume slider is being dragged (keeps its % bubble up).
+    pub volume_dragging: bool,
     /// Receives the slider's on-screen bounds each frame (for dragging).
     pub volume_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Some subtitle track (disc or external) is showing.
@@ -266,6 +268,7 @@ pub(super) fn controller(
         )
         .child(volume_slider(
             if model.muted { 0.0 } else { model.volume },
+            model.volume_dragging,
             model.volume_bounds,
             cx,
         ))
@@ -426,11 +429,15 @@ fn icon_button_tinted(
 
 const VOLUME_W: f32 = 96.0;
 const THUMB: f32 = 12.0;
+/// Width of the percentage bubble above the volume thumb.
+const VOLUME_BUBBLE_W: f32 = 44.0;
 
-/// Volume slider: gradient fill, white thumb that gains a ring on hover.
+/// Volume slider: gradient fill, white thumb that gains a ring on hover,
+/// with the percentage in a bubble above it while hovered or dragged.
 /// Press and drag anywhere on it.
 fn volume_slider(
     level: f32,
+    dragging: bool,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
@@ -491,6 +498,27 @@ fn volume_slider(
                 .bg(colors().knob)
                 .shadow_md()
                 .group_hover("volume", |s| s.border_2().border_color(colors().volume_to)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(20. + 6.))
+                .left(gpui::relative(level))
+                .ml(px(-VOLUME_BUBBLE_W / 2.))
+                .w(px(VOLUME_BUBBLE_W))
+                .py(px(2.))
+                .flex()
+                .justify_center()
+                .rounded_md()
+                .bg(colors().popover)
+                .border_1()
+                .border_color(colors().popover_border)
+                .shadow_lg()
+                .text_xs()
+                .child(format!("{}%", (level * 100.).round() as u32))
+                .when(!dragging, |d| {
+                    d.invisible().group_hover("volume", |s| s.visible())
+                }),
         )
 }
 

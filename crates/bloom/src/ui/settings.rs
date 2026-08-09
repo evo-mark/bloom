@@ -7,18 +7,23 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful, Transformation, anchored,
-    canvas, deferred, div, ease_out_quint, point, prelude::*, px, radians, svg,
+    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString, Stateful,
+    Transformation, anchored, canvas, deferred, div, ease_out_quint, img, point, prelude::*, px,
+    radians, svg,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::overlay::{backdrop, card, close_button, danger_button, info_icon, text_button};
+use super::overlay::{
+    backdrop, card, close_button, danger_button, info_icon, secondary_button, text_button, tooltip,
+};
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AutoHide, Config, FitToVideo, Language, MAX_HIDE_AFTER_SECS, RestartPlayback, Theme,
+    AutoHide, ClickAction, Config, ControlsConfig, DoubleClickAction, FitToVideo,
+    HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback,
+    ScrollAction, Theme,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::screenshot;
@@ -30,6 +35,7 @@ pub enum SettingsPage {
     General,
     Interface,
     Privacy,
+    Integrations,
     Controls,
     Playback,
     Video,
@@ -50,6 +56,7 @@ impl SettingsPage {
                 Self::General,
                 Self::Interface,
                 Self::Privacy,
+                Self::Integrations,
                 Self::Controls,
             ],
         ),
@@ -75,6 +82,7 @@ impl SettingsPage {
             Self::General => "general",
             Self::Interface => "interface",
             Self::Privacy => "privacy",
+            Self::Integrations => "integrations",
             Self::Controls => "controls",
             Self::Playback => "playback",
             Self::Video => "video",
@@ -96,6 +104,7 @@ impl SettingsPage {
             Self::General => "icons/sliders.svg",
             Self::Interface => "icons/layout.svg",
             Self::Privacy => "icons/shield.svg",
+            Self::Integrations => "icons/plug.svg",
             Self::Controls => "icons/remote.svg",
             Self::Playback => "icons/play-circle.svg",
             Self::Video => "icons/film.svg",
@@ -111,12 +120,126 @@ impl SettingsPage {
 
 /// Identifies which select's option list is open.
 pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
+pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
 pub(super) const LANGUAGE: &str = "language";
 pub(super) const THEME: &str = "theme";
 pub(super) const FIT_TO_VIDEO: &str = "fit-to-video";
 pub(super) const AUTO_HIDE: &str = "auto-hide";
 pub(super) const FRAME_BLENDING: &str = "frame-blending";
 pub(super) const AUDIO_DEVICE: &str = "audio-device";
+pub(super) const EXCLUSION_KIND: &str = "never-remember-kind";
+pub(super) const CLICK: &str = "click";
+pub(super) const DOUBLE_CLICK: &str = "double-click";
+pub(super) const SCROLL: &str = "scroll";
+pub(super) const HORIZONTAL_SCROLL: &str = "horizontal-scroll";
+
+/// The Settings → Controls skip lengths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkipLength {
+    Micro,
+    Short,
+    Medium,
+    Long,
+}
+
+impl SkipLength {
+    pub const ALL: [Self; 4] = [Self::Micro, Self::Short, Self::Medium, Self::Long];
+
+    pub fn secs(self, controls: &ControlsConfig) -> u32 {
+        match self {
+            Self::Micro => controls.micro_skip_secs,
+            Self::Short => controls.short_skip_secs,
+            Self::Medium => controls.medium_skip_secs,
+            Self::Long => controls.long_skip_secs,
+        }
+    }
+
+    pub fn field(self, controls: &mut ControlsConfig) -> &mut u32 {
+        match self {
+            Self::Micro => &mut controls.micro_skip_secs,
+            Self::Short => &mut controls.short_skip_secs,
+            Self::Medium => &mut controls.medium_skip_secs,
+            Self::Long => &mut controls.long_skip_secs,
+        }
+    }
+
+    /// Stable name, for element ids and translation keys.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Micro => "micro-skip",
+            Self::Short => "short-skip",
+            Self::Medium => "medium-skip",
+            Self::Long => "long-skip",
+        }
+    }
+
+    fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Micro => t!("settings.micro_skip"),
+            Self::Short => t!("settings.short_skip"),
+            Self::Medium => t!("settings.medium_skip"),
+            Self::Long => t!("settings.long_skip"),
+        }
+    }
+
+    fn info(self) -> Cow<'static, str> {
+        match self {
+            Self::Micro => t!("settings.micro_skip_info"),
+            Self::Short => t!("settings.short_skip_info"),
+            Self::Medium => t!("settings.medium_skip_info"),
+            Self::Long => t!("settings.long_skip_info"),
+        }
+    }
+}
+
+/// The skip length fields' state, kept by the player.
+pub(super) struct SkipFields {
+    /// One per [`SkipLength::ALL`].
+    pub focus: [FocusHandle; 4],
+    /// The field being typed in, if any.
+    pub editing: Option<SkipEdit>,
+}
+
+pub(super) struct SkipEdit {
+    /// Into [`SkipLength::ALL`].
+    pub index: usize,
+    pub text: String,
+    /// The next digit replaces the text (as if it were selected).
+    pub replace: bool,
+}
+
+/// Settings → Integrations state, kept by the player.
+pub(super) struct IntegrationsState {
+    /// The ListenBrainz user token field.
+    pub token_focus: FocusHandle,
+    /// Show the token as typed rather than as dots.
+    pub show_token: bool,
+}
+
+/// Settings → Privacy state, kept by the player.
+pub(super) struct PrivacyState {
+    /// The "Never remember items matching" field's text.
+    pub text: String,
+    /// The field's text is a regular expression (else plain text).
+    pub regex: bool,
+    pub focus: FocusHandle,
+    /// Why the field's pattern couldn't be added.
+    pub error: Option<SharedString>,
+    /// "Clear history now" was pressed since settings opened.
+    pub cleared: bool,
+}
+
+impl PrivacyState {
+    pub fn new(focus: FocusHandle) -> Self {
+        Self {
+            text: String::new(),
+            regex: false,
+            focus,
+            error: None,
+            cleared: false,
+        }
+    }
+}
 
 /// One import section of Settings → Keys.
 pub(super) struct KeySection<T> {
@@ -150,6 +273,15 @@ pub(super) struct PanelModel<'a> {
     pub page: SettingsPage,
     pub config: &'a Config,
     pub keys_state: &'a KeysState,
+    pub privacy: &'a PrivacyState,
+    /// The "Never remember" field has keyboard focus.
+    pub privacy_focused: bool,
+    pub integrations: &'a IntegrationsState,
+    /// The ListenBrainz token field has keyboard focus.
+    pub token_focused: bool,
+    pub skip_fields: &'a SkipFields,
+    /// Which skip length field has keyboard focus.
+    pub skip_focused: [bool; 4],
     pub audio_devices: &'a [AudioDevice],
     /// Which select has its option list open.
     pub open_select: Option<&'static str>,
@@ -163,6 +295,12 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         page,
         config,
         keys_state,
+        privacy,
+        privacy_focused,
+        integrations,
+        token_focused,
+        skip_fields,
+        skip_focused,
         audio_devices,
         open_select,
         advanced,
@@ -290,6 +428,218 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                 ),
             )),
             SettingsPage::Recording => d.child(screenshot_row(config, cx)),
+            SettingsPage::Controls => {
+                let c = &config.controls;
+                let skip_rows: Vec<AnyElement> = SkipLength::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &length)| {
+                        let text: SharedString = match &skip_fields.editing {
+                            Some(e) if e.index == i && skip_focused[i] => e.text.clone().into(),
+                            _ => length.secs(c).to_string().into(),
+                        };
+                        setting_row(
+                            length.id(),
+                            length.label(),
+                            length.info(),
+                            skip_field(i, text, &skip_fields.focus[i], skip_focused[i], cx),
+                        )
+                        .into_any_element()
+                    })
+                    .collect();
+                d.child(section_heading(t!("settings.keyboard_shortcuts")))
+                    .child(setting_row(
+                        "shortcuts-defaults",
+                        t!("settings.shortcuts_defaults"),
+                        t!("settings.shortcuts_defaults_info"),
+                        secondary_button("edit-shortcuts", t!("settings.edit_shortcuts")).on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.open_shortcut_editor(window, cx)
+                            }),
+                        ),
+                    ))
+                    .child(setting_row(
+                        "reset-shortcuts",
+                        t!("settings.reset_shortcuts"),
+                        t!("settings.reset_shortcuts_info"),
+                        danger_button("reset-shortcuts-button", t!("settings.reset"))
+                            .on_click(cx.listener(|view, _, _, cx| view.reset_all_shortcuts(cx))),
+                    ))
+                    .child(section_heading(t!("settings.skip_amounts")))
+                    .children(skip_rows)
+                    .child(section_heading(t!("settings.mouse")))
+                    .child(setting_row(
+                        "click",
+                        t!("settings.click"),
+                        t!("settings.click_info"),
+                        select_sized(
+                            CLICK,
+                            MOUSE_SELECT_W,
+                            &ClickAction::ALL.map(|v| (click_label(v), v)),
+                            c.click,
+                            open_select == Some(CLICK),
+                            |view, v, cx| view.update_config(|c| c.controls.click = v, cx),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
+                        "double-click",
+                        t!("settings.double_click"),
+                        t!("settings.double_click_info"),
+                        select_sized(
+                            DOUBLE_CLICK,
+                            MOUSE_SELECT_W,
+                            &DoubleClickAction::ALL.map(|v| (double_click_label(v), v)),
+                            c.double_click,
+                            open_select == Some(DOUBLE_CLICK),
+                            |view, v, cx| view.update_config(|c| c.controls.double_click = v, cx),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
+                        "scroll",
+                        t!("settings.scroll"),
+                        t!("settings.scroll_info"),
+                        select_sized(
+                            SCROLL,
+                            MOUSE_SELECT_W,
+                            &ScrollAction::ALL.map(|v| (scroll_label(v), v)),
+                            c.scroll,
+                            open_select == Some(SCROLL),
+                            |view, v, cx| view.update_config(|c| c.controls.scroll = v, cx),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
+                        "horizontal-scroll",
+                        t!("settings.horizontal_scroll"),
+                        t!("settings.horizontal_scroll_info"),
+                        select_sized(
+                            HORIZONTAL_SCROLL,
+                            MOUSE_SELECT_W,
+                            &HorizontalScrollAction::ALL.map(|v| (horizontal_scroll_label(v), v)),
+                            c.horizontal_scroll,
+                            open_select == Some(HORIZONTAL_SCROLL),
+                            |view, v, cx| {
+                                view.update_config(|c| c.controls.horizontal_scroll = v, cx)
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
+                        "natural-scrolling",
+                        t!("settings.natural_scrolling"),
+                        t!("settings.natural_scrolling_info"),
+                        switch(
+                            "natural-scrolling-switch",
+                            c.natural_scrolling,
+                            |view, on, cx| {
+                                view.update_config(|c| c.controls.natural_scrolling = on, cx)
+                            },
+                            cx,
+                        ),
+                    ))
+            }
+            SettingsPage::Integrations => {
+                let lb = &config.integrations.listenbrainz;
+                d.child(
+                    div()
+                        .mx_3()
+                        .pb_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(colors().border)
+                        .child(
+                            img("logos/listenbrainz.svg")
+                                .flex_none()
+                                .w(px(14.))
+                                .h(px(16.)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(colors().highlight)
+                                .child(t!("settings.listenbrainz")),
+                        ),
+                )
+                .child(setting_row(
+                    "listenbrainz-scrobble",
+                    t!("settings.scrobble"),
+                    t!("settings.scrobble_info"),
+                    switch(
+                        "listenbrainz-scrobble-switch",
+                        lb.scrobble,
+                        |view, on, cx| {
+                            view.update_config(|c| c.integrations.listenbrainz.scrobble = on, cx)
+                        },
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "listenbrainz-token",
+                    t!("settings.user_token"),
+                    t!("settings.user_token_info"),
+                    token_field(
+                        lb.token.as_deref().unwrap_or_default(),
+                        integrations,
+                        token_focused,
+                        cx,
+                    ),
+                ))
+                .child(expansion_panel(
+                    "listenbrainz-help",
+                    t!("settings.token_help"),
+                    advanced,
+                    vec![token_help(cx).into_any_element()],
+                    cx,
+                ))
+            }
+            SettingsPage::Privacy => d
+                .child(section_heading(t!("settings.history")))
+                .child(setting_row(
+                    "save-recent",
+                    t!("settings.save_recent"),
+                    t!("settings.save_recent_info"),
+                    switch(
+                        "save-recent-switch",
+                        config.privacy.save_recent,
+                        |view, on, cx| view.set_save_recent(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "remember-position",
+                    t!("settings.remember_position"),
+                    t!("settings.remember_position_info"),
+                    switch(
+                        "remember-position-switch",
+                        config.privacy.remember_position,
+                        |view, on, cx| view.set_remember_position(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(never_remember(
+                    config,
+                    privacy,
+                    privacy_focused,
+                    open_select == Some(EXCLUSION_KIND),
+                    cx,
+                ))
+                .child(setting_row_with_detail(
+                    "clear-history",
+                    t!("settings.clear_history"),
+                    t!("settings.clear_history_info"),
+                    privacy.cleared.then(|| {
+                        div()
+                            .text_color(colors().success)
+                            .child(t!("settings.history_cleared"))
+                            .into_any_element()
+                    }),
+                    danger_button("clear-history-button", t!("settings.clear"))
+                        .on_click(cx.listener(|view, _, _, cx| view.clear_history(cx))),
+                )),
             SettingsPage::Interface => {
                 let ui = &config.interface;
                 d.child(section_heading(t!("settings.window")))
@@ -437,6 +787,41 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         config.general.restart_playback,
                         open_select == Some(RESTART_PLAYBACK),
                         |view, value, cx| view.set_restart_playback(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "play-on-insert",
+                    t!("settings.play_on_insert"),
+                    t!("settings.play_on_insert_info"),
+                    select(
+                        PLAY_ON_INSERT,
+                        &PlayOnInsert::ALL.map(|v| (play_on_insert_label(v), v)),
+                        config.general.play_on_insert,
+                        open_select == Some(PLAY_ON_INSERT),
+                        |view, value, cx| view.set_play_on_insert(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "skip-menus-bluray",
+                    t!("settings.skip_menus_bluray"),
+                    t!("settings.skip_menus_bluray_info"),
+                    switch(
+                        "skip-menus-bluray-switch",
+                        config.player.skip_menus_bluray,
+                        |view, on, cx| view.set_skip_menus_bluray(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "skip-menus-uhd",
+                    t!("settings.skip_menus_uhd"),
+                    t!("settings.skip_menus_uhd_info"),
+                    switch(
+                        "skip-menus-uhd-switch",
+                        config.player.skip_menus_uhd,
+                        |view, on, cx| view.set_skip_menus_uhd(on, cx),
                         cx,
                     ),
                 ))
@@ -659,6 +1044,441 @@ fn screenshot_row(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoEle
     )
 }
 
+/// Fits "Toggle Fullscreen".
+const MOUSE_SELECT_W: f32 = 180.;
+
+/// A skip length: digits with an "s" after them, and up / down arrows.
+/// Typing, the arrow keys and the arrows all change it.
+fn skip_field(
+    index: usize,
+    text: SharedString,
+    focus: &FocusHandle,
+    focused: bool,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let field = div()
+        .id(("skip-field", index))
+        .key_context("TextInput")
+        .track_focus(focus)
+        .w(px(84.))
+        .h(px(30.))
+        .px_3()
+        .flex()
+        .items_center()
+        .justify_end()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(if focused {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .hover(|s| s.border_color(colors().highlight))
+        .cursor_text()
+        .on_click(cx.listener(move |view, _, window, cx| view.focus_skip_field(index, window, cx)))
+        .on_key_down(
+            cx.listener(move |view, ev: &KeyDownEvent, _, cx| view.skip_field_key(index, ev, cx)),
+        )
+        .child(text)
+        .when(focused, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .ml(px(1.))
+                    .w(px(2.))
+                    .h(px(16.))
+                    .bg(colors().text),
+            )
+        })
+        .child(
+            div()
+                .ml_1()
+                .text_color(colors().muted)
+                .child(t!("settings.seconds_suffix")),
+        );
+    let arrow = |id: &'static str, up: bool| {
+        div()
+            .id((id, index))
+            .w(px(20.))
+            .h(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(colors().hover))
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .size(px(12.))
+                    .text_color(colors().muted)
+                    .when(up, |s| {
+                        s.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
+                    }),
+            )
+            .on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.step_skip(index, if up { 1 } else { -1 }, cx)
+                }),
+            )
+    };
+    div().flex().items_center().gap_1().child(field).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(arrow("skip-up", true))
+            .child(arrow("skip-down", false)),
+    )
+}
+
+/// Shown name of a single-click choice.
+fn click_label(value: ClickAction) -> Cow<'static, str> {
+    match value {
+        ClickAction::PlayPause => t!("settings.mouse.play_pause"),
+        ClickAction::Nothing => t!("settings.mouse.nothing"),
+    }
+}
+
+/// Shown name of a double-click choice.
+fn double_click_label(value: DoubleClickAction) -> Cow<'static, str> {
+    match value {
+        DoubleClickAction::Fullscreen => t!("settings.mouse.fullscreen"),
+        DoubleClickAction::Nothing => t!("settings.mouse.nothing"),
+    }
+}
+
+/// Shown name of a scroll wheel choice.
+fn scroll_label(value: ScrollAction) -> Cow<'static, str> {
+    match value {
+        ScrollAction::Volume => t!("settings.mouse.volume"),
+        ScrollAction::Nothing => t!("settings.mouse.nothing"),
+    }
+}
+
+/// Shown name of a horizontal scroll choice.
+fn horizontal_scroll_label(value: HorizontalScrollAction) -> Cow<'static, str> {
+    match value {
+        HorizontalScrollAction::Seek => t!("settings.mouse.seek"),
+        HorizontalScrollAction::Nothing => t!("settings.mouse.nothing"),
+    }
+}
+
+/// Width of the ListenBrainz token field (a token is 36 characters).
+const TOKEN_FIELD_W: f32 = 260.;
+
+/// Settings → Integrations → ListenBrainz "User token": a password field
+/// with a button that shows or hides what's in it.
+fn token_field(
+    token: &str,
+    state: &IntegrationsState,
+    focused: bool,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let focus = state.token_focus.clone();
+    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+    let shown: SharedString = if state.show_token {
+        token.to_string().into()
+    } else {
+        "•".repeat(token.chars().count()).into()
+    };
+    let toggle = div()
+        .id("listenbrainz-token-toggle")
+        .flex_none()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().hover))
+        .tooltip(tooltip(if state.show_token {
+            t!("settings.hide_token")
+        } else {
+            t!("settings.show_token")
+        }))
+        .child(
+            svg()
+                .path(if state.show_token {
+                    "icons/eye-off.svg"
+                } else {
+                    "icons/eye.svg"
+                })
+                .size(px(16.))
+                .text_color(colors().muted),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.toggle_token_visible(cx)));
+    div()
+        .id("listenbrainz-token-field")
+        .key_context("TextInput")
+        .track_focus(&state.token_focus)
+        .w(px(TOKEN_FIELD_W))
+        .h(px(30.))
+        .pl_3()
+        .pr_1()
+        .flex()
+        .items_center()
+        .gap_1()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(if focused {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .hover(|s| s.border_color(colors().highlight))
+        .cursor_text()
+        .on_click(move |_, window, cx| window.focus(&focus, cx))
+        .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.token_key(ev, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .map(|d| {
+                    if token.is_empty() {
+                        d.when(focused, |d| d.child(caret())).child(
+                            div()
+                                .truncate()
+                                .text_color(colors().muted)
+                                .child(t!("settings.user_token_hint")),
+                        )
+                    } else {
+                        d.child(div().min_w(px(0.)).truncate().child(shown))
+                            .when(focused, |d| d.child(caret().ml(px(1.))))
+                    }
+                }),
+        )
+        .child(toggle)
+}
+
+/// How to get a ListenBrainz user token (from the ListenBrainz API docs),
+/// with links to the pages it mentions.
+fn token_help(cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let link = |id: &'static str, url: &'static str| {
+        div()
+            .id(id)
+            .text_color(colors().highlight)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(url.trim_start_matches("https://").trim_end_matches('/'))
+            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)))
+    };
+    let step = |n: usize, text: Cow<'static, str>, link: Option<Stateful<Div>>| {
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(16.))
+                    .text_color(colors().muted)
+                    .child(format!("{n}.")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(text)
+                    .children(link),
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_3()
+        .text_sm()
+        .child(step(
+            1,
+            t!("settings.token_help.sign_in"),
+            Some(link("listenbrainz-login", LISTENBRAINZ_LOGIN)),
+        ))
+        .child(step(
+            2,
+            t!("settings.token_help.settings"),
+            Some(link("listenbrainz-settings", LISTENBRAINZ_SETTINGS)),
+        ))
+        .child(step(3, t!("settings.token_help.copy"), None))
+        .child(
+            div()
+                .text_xs()
+                .text_color(colors().muted)
+                .child(t!("settings.token_help.reset")),
+        )
+}
+
+const LISTENBRAINZ_LOGIN: &str = "https://listenbrainz.org/login/";
+const LISTENBRAINZ_SETTINGS: &str = "https://listenbrainz.org/settings/";
+
+/// Settings → Privacy → "Never remember items matching": a field for a
+/// pattern, whether it's text or a regular expression, and the patterns so
+/// far.
+fn never_remember(
+    config: &Config,
+    state: &PrivacyState,
+    focused: bool,
+    kind_open: bool,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let focus = state.focus.clone();
+    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+    let field = div()
+        .id("never-remember-field")
+        .key_context("TextInput")
+        .track_focus(&state.focus)
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(30.))
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(if focused {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .hover(|s| s.border_color(colors().highlight))
+        .cursor_text()
+        .on_click(move |_, window, cx| window.focus(&focus, cx))
+        .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.exclusion_key(ev, cx)))
+        .map(|d| {
+            if state.text.is_empty() {
+                d.when(focused, |d| d.child(caret())).child(
+                    div()
+                        .truncate()
+                        .text_color(colors().muted)
+                        .child(if state.regex {
+                            t!("settings.never_remember_regex_hint")
+                        } else {
+                            t!("settings.never_remember_text_hint")
+                        }),
+                )
+            } else {
+                d.child(div().min_w(px(0.)).truncate().child(state.text.clone()))
+                    .when(focused, |d| d.child(caret().ml(px(1.))))
+            }
+        });
+    let add = div()
+        .id("never-remember-add")
+        .flex_none()
+        .h(px(30.))
+        .px_4()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(colors().accent)
+        .text_color(colors().on_accent)
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().accent_hover))
+        .child(t!("settings.add"))
+        .on_click(cx.listener(|view, _, _, cx| view.add_exclusion(cx)));
+    let input = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(field)
+        .child(select_sized(
+            EXCLUSION_KIND,
+            EXCLUSION_KIND_W,
+            &[
+                (t!("settings.match.text"), false),
+                (t!("settings.match.regex"), true),
+            ],
+            state.regex,
+            kind_open,
+            |view, regex, cx| view.set_exclusion_regex(regex, cx),
+            cx,
+        ))
+        .child(add);
+
+    let patterns = &config.privacy.never_remember;
+    let list = div()
+        .flex()
+        .flex_col()
+        .rounded_md()
+        .border_1()
+        .border_color(colors().border)
+        .map(|d| {
+            if patterns.is_empty() {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(t!("settings.never_remember_none")),
+                )
+            } else {
+                d.children(patterns.iter().enumerate().map(|(i, p)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_1()
+                        .when(i > 0, |d| d.border_t_1().border_color(colors().border))
+                        .child(
+                            div()
+                                .w(px(48.))
+                                .flex_none()
+                                .text_xs()
+                                .text_color(colors().muted)
+                                .child(if p.regex {
+                                    t!("settings.match.regex")
+                                } else {
+                                    t!("settings.match.text")
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_sm()
+                                .child(p.pattern.clone()),
+                        )
+                        .child(
+                            text_button(("never-remember-remove", i), t!("common.remove"))
+                                .text_sm()
+                                .on_click(
+                                    cx.listener(move |view, _, _, cx| view.remove_exclusion(i, cx)),
+                                ),
+                        )
+                }))
+            }
+        });
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .child(title_with_info(
+            "never-remember",
+            t!("settings.never_remember"),
+            t!("settings.never_remember_info"),
+        ))
+        .child(input)
+        .children(
+            state
+                .error
+                .clone()
+                .map(|e| div().text_sm().text_color(colors().error).child(e)),
+        )
+        .child(list)
+}
+
 /// A setting with its title (and an "i" explaining it) on the left and its
 /// control on the right.
 /// `id` is a stable name for the row's elements; `title` and `info` are
@@ -708,6 +1528,8 @@ const WIDE_SELECT_W: f32 = 260.;
 const LANGUAGE_SELECT_W: f32 = 200.;
 /// Fits "In Fullscreen Only".
 const AUTO_HIDE_SELECT_W: f32 = 190.;
+/// Fits "Text" / "Regex".
+const EXCLUSION_KIND_W: f32 = 100.;
 
 /// Settings → Audio: "System default" plus each output device. A chosen
 /// device that's unplugged stays listed (and selected) by name.
@@ -927,6 +1749,14 @@ fn section_heading(title: Cow<'static, str>) -> impl IntoElement {
 }
 
 /// Shown name of a "Restart playback" choice.
+fn play_on_insert_label(value: PlayOnInsert) -> Cow<'static, str> {
+    match value {
+        PlayOnInsert::Never => t!("settings.restart.never"),
+        PlayOnInsert::Ask => t!("settings.restart.ask"),
+        PlayOnInsert::Always => t!("settings.restart.always"),
+    }
+}
+
 fn restart_label(value: RestartPlayback) -> Cow<'static, str> {
     match value {
         RestartPlayback::Always => t!("settings.restart.always"),
@@ -1004,8 +1834,22 @@ pub(super) struct Advanced {
 
 /// Full-width "Advanced Options" section at the bottom of a page: a header
 /// with a chevron that expands to show `rows`, fading and sliding in.
+/// See [`expansion_panel`].
 fn advanced_panel(
     id: &'static str,
+    state: Advanced,
+    rows: Vec<AnyElement>,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    expansion_panel(id, t!("settings.advanced"), state, rows, cx)
+}
+
+/// A full-width section that expands to show `rows` when its header
+/// (`title` and a chevron) is clicked. Each page has one, its state being
+/// [`Advanced`].
+fn expansion_panel(
+    id: &'static str,
+    title: Cow<'static, str>,
     state: Advanced,
     rows: Vec<AnyElement>,
     cx: &mut Context<PlayerView>,
@@ -1058,7 +1902,7 @@ fn advanced_panel(
             div()
                 .flex_1()
                 .group_hover(group.clone(), |s| s.text_color(colors().highlight))
-                .child(t!("settings.advanced")),
+                .child(title),
         )
         .child(chevron)
         .on_click(cx.listener(|view, _, _, cx| view.toggle_advanced(cx)));

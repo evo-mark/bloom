@@ -53,7 +53,8 @@ pub struct DiscInfo {
     pub libjvm_detected: bool,
     /// A Java VM and `libbluray-j2se-*.jar` were found; BD-J menus will work.
     pub bdj_handled: bool,
-    /// Disc is a UHD (2160p) disc.
+    /// The disc's index declares 2160p video. Some UHD discs declare their
+    /// (1080p) menus' format instead: check the main title's video too.
     pub uhd: bool,
     pub content_3d: bool,
     pub aacs: EncryptionStatus,
@@ -157,6 +158,11 @@ pub struct VideoTrack {
 }
 
 impl VideoTrack {
+    /// 2160p video, i.e. a 4K UHD title.
+    pub fn is_uhd(&self) -> bool {
+        self.format == VIDEO_FORMAT_2160P
+    }
+
     pub fn codec(&self) -> &'static str {
         match self.coding_type {
             0x02 => "MPEG-2",
@@ -250,6 +256,29 @@ pub struct TitleInfo {
     pub duration: Duration,
     pub chapters: Vec<Duration>,
     pub angle_count: u8,
+}
+
+/// The disc library metadata (`BDMV/META/DL`): the disc's own title and
+/// artwork, in the menu language.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscMeta {
+    pub name: Option<String>,
+    pub alternative: Option<String>,
+    /// Discs in the set (0 if not given).
+    pub num_sets: u8,
+    /// This disc's place in the set, 1-based (0 if not given).
+    pub set_number: u8,
+    pub thumbnails: Vec<MetaThumbnail>,
+}
+
+/// Artwork listed in [`DiscMeta`]; read it with [`Disc::meta_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaThumbnail {
+    /// File name in `BDMV/META/DL`.
+    pub path: String,
+    /// Declared size; often missing (`u32::MAX`) or wrong.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Which playlists [`Disc::titles`] returns.
@@ -509,6 +538,71 @@ impl Disc {
                 Some(title)
             })
             .collect()
+    }
+
+    /// The disc library metadata, if the disc has any.
+    pub fn meta(&mut self) -> Option<DiscMeta> {
+        // SAFETY: valid handle; libbluray owns the result until the handle
+        // is closed (or the menu language changes).
+        let raw = unsafe { ffi::bd_get_meta(self.bd.as_ptr()).as_ref() }?;
+        let thumbnails = if raw.thumbnails.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: libbluray guarantees `thumb_count` entries.
+            unsafe { std::slice::from_raw_parts(raw.thumbnails, usize::from(raw.thumb_count)) }
+                .iter()
+                .filter_map(|t| {
+                    Some(MetaThumbnail {
+                        path: unsafe { opt_string(t.path) }?,
+                        width: t.xres,
+                        height: t.yres,
+                    })
+                })
+                .collect()
+        };
+        Some(DiscMeta {
+            name: unsafe { opt_string(raw.di_name) }.filter(|n| !n.trim().is_empty()),
+            alternative: unsafe { opt_string(raw.di_alternative) }.filter(|n| !n.trim().is_empty()),
+            num_sets: raw.di_num_sets,
+            set_number: raw.di_set_number,
+            thumbnails,
+        })
+    }
+
+    /// Read a file from `BDMV/META/DL` (e.g. a [`MetaThumbnail`]'s
+    /// artwork). Works on unmounted discs too.
+    pub fn meta_file(&mut self, name: &str) -> Option<Vec<u8>> {
+        unsafe extern "C" {
+            fn free(p: *mut c_void);
+        }
+        let name = CString::new(name).ok()?;
+        let mut data: *mut c_void = std::ptr::null_mut();
+        let mut size: i64 = 0;
+        // SAFETY: valid handle and C string; on success `data` is a malloc'd
+        // buffer of `size` bytes that we own.
+        let ok =
+            unsafe { ffi::bd_get_meta_file(self.bd.as_ptr(), name.as_ptr(), &mut data, &mut size) };
+        if ok == 0 || data.is_null() {
+            return None;
+        }
+        let bytes = usize::try_from(size)
+            .ok()
+            // SAFETY: `size` bytes at `data`, freed right after copying.
+            .map(|n| unsafe { std::slice::from_raw_parts(data.cast::<u8>(), n) }.to_vec());
+        unsafe { free(data) };
+        bytes
+    }
+
+    /// The main feature, by libbluray's heuristic (`bd_get_main_title`:
+    /// longest, then most chapters / angles among relevant playlists), for
+    /// playing without menus.
+    pub fn main_title(&mut self) -> Option<TitleInfo> {
+        // `bd_get_main_title` indexes the list from the last `bd_get_titles`.
+        let titles = self.titles(TitleFilter::Relevant, Duration::ZERO);
+        // SAFETY: valid handle; titles were just listed.
+        let main = unsafe { ffi::bd_get_main_title(self.bd.as_ptr()) };
+        let main = u32::try_from(main).ok()?;
+        titles.into_iter().find(|t| t.index == main)
     }
 
     /// Apply player settings. Must be called before [`Disc::play`].

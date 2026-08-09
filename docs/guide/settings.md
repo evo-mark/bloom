@@ -1,0 +1,71 @@
+# Settings
+
+Open Settings from the **⋯** menu at the top left, or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. Settings are grouped into pages down the left. Point at the **ⓘ** beside a setting to see what it does.
+
+Changes take effect straight away and are saved automatically.
+
+## App
+
+### General
+
+| Setting | What it does |
+|---|---|
+| **Language** | The language Bloom's menus are shown in: English (British) or English (US). |
+| **Theme** | **Dark**, **Light**, or **System** to follow your desktop's light or dark setting. |
+
+Under **Advanced Options** at the bottom of the page, **Reset all settings** puts every setting back to how it was when you first installed Bloom. Your keys, your history and your OpenSubtitles key are kept.
+
+### Interface
+
+| Setting | What it does |
+|---|---|
+| **Auto-hide controls** | When the playback controls hide by themselves after the pointer stops moving: **Always**, **In Fullscreen Only** or **Never**. |
+| **Hide after** | How many seconds the pointer must stay still before the controls hide. At 0 seconds they hide as soon as it stops. |
+| **Pause video when minimised** | Under **Advanced Options**. Pauses the film while Bloom's window is minimised and carries on when you bring it back. It does nothing while the mini-player is open, so the film you're watching there keeps playing. |
+
+::: info Coming soon
+The **Window** settings (keep on top, filename in title, remember size and position, resize to fit video), **Start in compact mode** and **Check for updates automatically** can already be set, but don't do anything yet.
+:::
+
+## Media
+
+### Playback
+
+| Setting | What it does |
+|---|---|
+| **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. |
+| **AACS key file** and **BD+ files** | Your decryption keys. See [Adding your keys](./keys). |
+
+### Video
+
+| Setting | What it does |
+|---|---|
+| **Smooth motion** | Makes movement look smoother, especially when the camera pans across a scene. Turn it off if the picture looks blurry to you. |
+
+### Audio
+
+| Setting | What it does |
+|---|---|
+| **Sound output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
+
+## System
+
+### Recording
+
+| Setting | What it does |
+|---|---|
+| **Screenshot folder** | Where screenshots are saved. Click **Use Default** to go back to the Bloom folder in your Pictures. |
+
+## The settings file
+
+Bloom saves your settings in `~/.config/bloom/config.toml`. You don't normally need to edit it, but a few things can only be set there, such as your [OpenSubtitles API key](./audio-and-subtitles#searching-opensubtitles) and your preferred disc languages and region:
+
+```toml
+[player]
+region = "B"              # your Blu-ray region: A, B or C
+audio_language = "eng"    # preferred soundtrack language
+subtitle_language = "eng" # preferred subtitle language
+menu_language = "eng"     # preferred menu language
+```
+
+Languages use three-letter codes, such as `eng` (English), `fra` (French), `deu` (German) or `spa` (Spanish). Restart Bloom after editing the file.

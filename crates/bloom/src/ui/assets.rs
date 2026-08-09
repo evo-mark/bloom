@@ -9,6 +9,27 @@ pub struct Assets;
 const FILES: &[(&str, &[u8])] = &[
     // The app logo (also the desktop icon).
     ("logo.svg", include_bytes!("../../../../logo.svg")),
+    // ListenBrainz's own logo (Settings → Integrations), in its colours.
+    (
+        "logos/listenbrainz.svg",
+        include_bytes!("../../assets/logos/listenbrainz.svg"),
+    ),
+    (
+        "icons/eject.svg",
+        include_bytes!("../../assets/icons/eject.svg"),
+    ),
+    (
+        "icons/plug.svg",
+        include_bytes!("../../assets/icons/plug.svg"),
+    ),
+    (
+        "icons/eye.svg",
+        include_bytes!("../../assets/icons/eye.svg"),
+    ),
+    (
+        "icons/eye-off.svg",
+        include_bytes!("../../assets/icons/eye-off.svg"),
+    ),
     (
         "icons/chevron-down.svg",
         include_bytes!("../../assets/icons/chevron-down.svg"),

@@ -3,8 +3,10 @@
 mod app_menu;
 mod assets;
 mod controls;
+mod disc_picker;
 mod frames;
 mod hover;
+mod insert_prompt;
 mod media_menu;
 mod opensubtitles_dialog;
 mod overlay;
@@ -15,14 +17,13 @@ mod previews;
 mod quick_menu;
 mod resume_prompt;
 mod settings;
+mod shortcut_editor;
+mod shortcuts;
 mod sidebar;
 mod theme;
 mod title_bar;
 
-use gpui::{
-    App, Application, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px,
-    size,
-};
+use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 
 use bloom_engine::StartMode;
 
@@ -35,7 +36,9 @@ actions!(
     bloom,
     [
         OpenFolder,
+        OpenDisc,
         OpenSettings,
+        EditShortcuts,
         TogglePause,
         TakeScreenshot,
         ToggleFullscreen,
@@ -54,40 +57,19 @@ actions!(
         ColorGreen,
         ColorYellow,
         ColorBlue,
+        SkipBackMicro,
+        SkipForwardMicro,
+        SkipBackShort,
+        SkipForwardShort,
+        SkipBackMedium,
+        SkipForwardMedium,
+        SkipBackLong,
+        SkipForwardLong,
+        /// Close the topmost dialog or popover (Escape, when Stop has
+        /// another key).
+        Dismiss,
     ]
 );
-
-/// Playback shortcuts only apply while no text field has focus, so typing
-/// (e.g. a subtitle search) doesn't pause the film or open the menu.
-const PLAYER_KEYS: &str = "Player && !TextInput";
-
-fn key_bindings() -> Vec<KeyBinding> {
-    let ctx = Some(PLAYER_KEYS);
-    vec![
-        // Global.
-        KeyBinding::new("ctrl-f", OpenFolder, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("escape", StopPlayback, None),
-        KeyBinding::new("f11", ToggleFullscreen, None),
-        // Playback / disc menus.
-        KeyBinding::new("space", TogglePause, ctx),
-        KeyBinding::new("pagedown", NextChapter, ctx),
-        KeyBinding::new("pageup", PreviousChapter, ctx),
-        KeyBinding::new("up", MenuUp, ctx),
-        KeyBinding::new("down", MenuDown, ctx),
-        KeyBinding::new("left", MenuLeft, ctx),
-        KeyBinding::new("right", MenuRight, ctx),
-        KeyBinding::new("enter", MenuEnter, ctx),
-        KeyBinding::new("m", TopMenu, ctx),
-        KeyBinding::new("s", TakeScreenshot, ctx),
-        KeyBinding::new("p", PopupMenu, ctx),
-        KeyBinding::new("f1", ColorRed, ctx),
-        KeyBinding::new("f2", ColorGreen, ctx),
-        KeyBinding::new("f3", ColorYellow, ctx),
-        KeyBinding::new("f4", ColorBlue, ctx),
-    ]
-}
 
 thread_local! {
     /// The platform Bloom runs on (for calls gpui doesn't wrap, such as
@@ -152,7 +134,7 @@ pub fn run(config: Config, cli: Cli) {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             choose_ui_font(cx);
-            cx.bind_keys(key_bindings());
+            shortcuts::apply(&config.controls.shortcuts, cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             // Closing the main window quits, even with the mini-player open.
             let main_window = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -171,6 +153,7 @@ pub fn run(config: Config, cli: Cli) {
             let session_path = Session::default_path();
             let initial = initial_source(&config, &cli, session_path.as_deref());
             let config_path = cli.config.clone().or_else(Config::default_path);
+            let open_disc = cli.open_disc;
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -189,6 +172,9 @@ pub fn run(config: Config, cli: Cli) {
                             Launch::Open(source, start) => view.open(source, start, cx),
                             Launch::Ask(session) => view.ask_resume(session, cx),
                             Launch::Idle => {}
+                        }
+                        if open_disc {
+                            view.open_disc_picker(cx);
                         }
                         view
                     })
@@ -219,6 +205,9 @@ enum Launch {
 /// The command line wins, then the last session (Settings → General →
 /// Restart playback), then `default_source`.
 fn initial_source(config: &Config, cli: &Cli, session: Option<&std::path::Path>) -> Launch {
+    if cli.open_disc {
+        return Launch::Idle; // the disc list instead
+    }
     if let Some(source) = &cli.source {
         let start = match cli.title {
             None => StartMode::FirstPlay,
@@ -229,7 +218,12 @@ fn initial_source(config: &Config, cli: &Cli, session: Option<&std::path::Path>)
     }
     let restart = config.general.restart_playback;
     if restart != RestartPlayback::Never {
-        if let Some(session) = session.and_then(Session::load) {
+        if let Some(mut session) = session.and_then(Session::load) {
+            // Settings → Privacy → "Remember playback position" off: start
+            // the disc afresh.
+            if !config.privacy.remember_position {
+                session.position = None;
+            }
             tracing::info!(?restart, source = %session.source.display(), position = ?session.position, "previous session");
             if restart == RestartPlayback::Ask {
                 return Launch::Ask(session);

@@ -1,0 +1,68 @@
+# Playing a disc
+
+## Opening a disc
+
+Click **Open Folder** on the start screen, or choose **Open Folder** from the **⋯** menu at the top left (<kbd>Ctrl</kbd>+<kbd>F</kbd>). What you choose depends on what you're playing:
+
+| To play… | Choose… |
+|---|---|
+| A disc in your drive | The disc's folder once your desktop has mounted it (usually under `/media/` with your user name) |
+| A copy of a disc saved on your computer | The folder that contains the `BDMV` folder, or the `BDMV` folder itself |
+| A disc image (`.iso`) | Open the `.iso` with your file manager first (most mount it when you double-click), then choose the mounted folder |
+| A box set saved as several discs | The folder that holds them. Bloom lists the discs it finds so you can pick one |
+
+Bloom looks up to two folders deep for a disc, so you don't need to point at the exact folder.
+
+### Opening from a terminal
+
+You can also give Bloom a drive, a disc image or a folder when you start it:
+
+```sh
+./Bloom-*.AppImage /dev/sr0              # the disc in your drive
+./Bloom-*.AppImage ~/Films/Heat.iso      # a disc image
+./Bloom-*.AppImage ~/Films/Heat          # a folder
+```
+
+## Disc menus
+
+Discs start the way they would in a living-room player: usually with trailers or logos, then the main menu.
+
+- **Mouse:** point at a menu button to select it and click to press it.
+- **Keyboard:** use the arrow keys to move and <kbd>Enter</kbd> to press.
+- **Main menu:** press <kbd>M</kbd> at any time to go to the disc's main (top) menu.
+- **Pop-up menu:** press <kbd>P</kbd> during the film to open the disc's pop-up menu, if it has one.
+- **Coloured buttons:** some discs ask you to press red, green, yellow or blue. Use <kbd>F1</kbd>, <kbd>F2</kbd>, <kbd>F3</kbd> and <kbd>F4</kbd>.
+
+## The playback controls
+
+Move the mouse over the video to show the control bar along the bottom of the window. From left to right:
+
+- **Previous chapter, Play/Pause, Next chapter.**
+- **Elapsed time.**
+- **Seek bar.** Click anywhere on it to jump there. The gaps in the bar mark the disc's chapters. Point at the bar to see a preview picture of that moment.
+- **Length.** Click it to switch between the film's length and the time remaining.
+- **Volume.** Click the speaker to mute, or drag the slider.
+- **Audio and Subtitles.** See [Audio and subtitles](./audio-and-subtitles).
+
+You can also **click the picture itself to pause or play**, except when a disc menu is showing, where clicks go to the menu.
+
+The controls hide when you stop moving the mouse, and the pointer hides with them. You can change when and how quickly this happens in [Settings](./settings#interface).
+
+The **Playback** menu at the top of the window has the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
+
+## Fullscreen
+
+Click the fullscreen button at the top right, or press <kbd>F11</kbd>. In fullscreen, move the pointer to the top of the screen to bring back the top bar.
+
+## Stopping
+
+Press <kbd>Esc</kbd> to stop playback. If a menu or dialog is open, <kbd>Esc</kbd> closes that first.
+
+## Carrying on where you left off
+
+Bloom remembers where you stopped each disc.
+
+- **Open Recent** in the **⋯** menu lists your last few discs with the time you stopped at. Choosing one carries on from that point.
+- To have Bloom offer to carry on as soon as it opens, set **Restart playback** to **Always** or **Ask** in **Settings → Media → Playback**.
+
+When Bloom carries on from where you stopped, it goes straight to the film and skips the disc's menus, because many discs don't allow jumping into the middle otherwise. Press <kbd>M</kbd> if you want the menus.

@@ -2,7 +2,7 @@
 //! timed against the playlist clock.
 
 use rust_i18n::t;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,9 +38,7 @@ impl ExternalSubtitles {
     /// Keep a downloaded subtitle file in the cache so a resumed session can
     /// reload it without downloading again; returns the parsed file.
     pub fn save_to_cache(name: &str, bytes: &[u8]) -> Result<Self, String> {
-        let dir = crate::config::project_dirs()
-            .map(|d| d.cache_dir().join("subtitles"))
-            .ok_or_else(|| t!("subfile.err.no_cache").into_owned())?;
+        let dir = cache_dir().ok_or_else(|| t!("subfile.err.no_cache").into_owned())?;
         std::fs::create_dir_all(&dir)
             .map_err(|e| t!("subfile.err.create", path = dir.display(), error = e).into_owned())?;
         // Only the file name: never let a server-supplied name escape the dir.
@@ -110,6 +108,22 @@ impl ExternalSubtitles {
 }
 
 /// Strip markup (`<i>`, `{\an8}`, …) and normalise line breaks.
+/// Where downloaded subtitles are kept.
+fn cache_dir() -> Option<PathBuf> {
+    crate::config::project_dirs().map(|d| d.cache_dir().join("subtitles"))
+}
+
+/// Delete every downloaded subtitle file (Settings → Privacy → "Clear
+/// history now").
+pub fn clear_cache() {
+    let Some(dir) = cache_dir() else { return };
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, "could not clear subtitle cache"),
+    }
+}
+
 fn clean(raw: &str) -> String {
     let raw = raw
         .replace("\\N", "\n")

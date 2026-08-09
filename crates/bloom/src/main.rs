@@ -1,5 +1,7 @@
 mod bdplus;
 mod config;
+mod disc_probe;
+mod drives;
 mod history;
 mod keys;
 mod opensubtitles;
@@ -39,6 +41,10 @@ pub struct Cli {
     /// Alternative config file.
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
+
+    /// Start with "Open Disc": the discs in this computer's drives.
+    #[arg(long, conflicts_with = "source")]
+    pub open_disc: bool,
 }
 
 fn main() -> Result<()> {
