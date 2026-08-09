@@ -12,8 +12,12 @@ mod pip;
 mod playback_menu;
 mod player;
 mod previews;
+mod quick_menu;
 mod resume_prompt;
 mod settings;
+mod sidebar;
+mod theme;
+mod title_bar;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -61,7 +65,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let ctx = Some(PLAYER_KEYS);
     vec![
         // Global.
-        KeyBinding::new("ctrl-o", OpenFolder, None),
+        KeyBinding::new("ctrl-f", OpenFolder, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("escape", StopPlayback, None),

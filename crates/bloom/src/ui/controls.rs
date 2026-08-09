@@ -1,7 +1,8 @@
-//! On-screen playback controller: fades in on mouse movement, out after
-//! 3 s idle. Shows the source, a seek bar with chapter marks, and
-//! previous-chapter / play-pause / stop / next-chapter buttons.
+//! On-screen playback controller: slides up from the bottom edge on mouse
+//! movement, back down after 3 s idle. One row: step back / play-pause / step forward, elapsed time,
+//! seek bar, total (or remaining) time, then volume and media buttons.
 
+use rust_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,34 +10,34 @@ use std::time::{Duration, Instant};
 
 use bloom_engine::PlaylistInfo;
 use gpui::{
-    Animation, AnimationExt, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, Point,
-    RenderImage, SharedString, Stateful, Window, canvas, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, rgb, rgba, svg,
+    Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, SharedString,
+    Stateful, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, svg,
 };
 
 use super::PlayerView;
 use super::media_menu::{self, MediaAnchor, MediaMenuModel, MediaTab};
-use super::overlay::{MUTED, TEAL, TEXT};
 use super::player::format_time;
+use super::theme::colors;
 
-/// Idle time before the controller hides.
-pub(super) const HIDE_AFTER: Duration = Duration::from_secs(3);
+/// Shortest idle time before hiding: tells "the pointer stopped" apart
+/// from the gaps between its movement events (a 0 s setting uses this).
+pub(super) const MIN_HIDE_AFTER: Duration = Duration::from_millis(250);
 /// Pointer travel (px) that counts as "the mouse moved".
-const MOVE_THRESHOLD: f32 = 6.0;
-const FADE_IN: Duration = Duration::from_millis(150);
-const FADE_OUT: Duration = Duration::from_millis(300);
-/// Approximate height of the controller (subtitles are raised by this much
-/// while it's visible).
-pub(super) const HEIGHT: f32 = 160.0;
+pub(super) const MOVE_THRESHOLD: f32 = 6.0;
+const SLIDE_IN: Duration = Duration::from_millis(200);
+const SLIDE_OUT: Duration = Duration::from_millis(250);
+/// Height of the controller: the distance it slides, and how far subtitles
+/// are raised while it's up.
+pub(super) const HEIGHT: f32 = 60.0;
 /// Horizontal padding of the controller inside the video frame.
 pub(super) const PAD_X: f32 = 16.0;
 
 /// Visibility state machine for the controller.
 #[derive(Debug, Default)]
 pub(super) struct ControlsState {
-    /// Set while shown (fading in or fully visible).
+    /// Set while shown (sliding up or fully visible).
     shown_at: Option<Instant>,
-    /// Set while fading out.
+    /// Set while sliding out.
     hiding_at: Option<Instant>,
     last_activity: Option<Instant>,
     /// Pointer position at the last counted movement.
@@ -45,6 +46,8 @@ pub(super) struct ControlsState {
     pub(super) hovered: bool,
     /// A popover of the controller is open (keeps it visible).
     pub(super) pinned: bool,
+    /// Show time remaining instead of the total duration.
+    pub(super) remaining: bool,
 }
 
 impl ControlsState {
@@ -64,25 +67,27 @@ impl ControlsState {
     pub(super) fn activity(&mut self) {
         let now = Instant::now();
         if self.shown_at.is_none() || self.hiding_at.is_some() {
-            // Fade in from the current opacity when interrupting a fade-out.
-            let start = self.opacity_at(now);
-            self.shown_at = Some(now - FADE_IN.mul_f32(start));
+            // Slide up from the current position when interrupting a slide-out.
+            let start = self.visibility_at(now);
+            self.shown_at = Some(now - SLIDE_IN.mul_f32(start));
             self.hiding_at = None;
         }
         self.last_activity = Some(now);
     }
 
-    /// Time until the controller should start hiding, or `None` if hidden.
-    pub(super) fn hide_in(&self) -> Option<Duration> {
+    /// Time until the controller should start hiding after `hide_after`
+    /// idle, or `None` if it's hidden or doesn't hide (`hide_after` `None`).
+    pub(super) fn hide_in(&self, hide_after: Option<Duration>) -> Option<Duration> {
         self.shown_at?;
         if self.hiding_at.is_some() {
             return None;
         }
+        let hide_after = hide_after?.max(MIN_HIDE_AFTER);
         if self.hovered || self.pinned {
             return Some(Duration::from_millis(500)); // recheck later
         }
-        let idle = self.last_activity.map_or(HIDE_AFTER, |t| t.elapsed());
-        Some(HIDE_AFTER.saturating_sub(idle))
+        let idle = self.last_activity.map_or(hide_after, |t| t.elapsed());
+        Some(hide_after.saturating_sub(idle))
     }
 
     pub(super) fn start_hiding(&mut self) {
@@ -97,51 +102,59 @@ impl ControlsState {
         self.hovered = false;
     }
 
-    /// Fully hidden (not showing or fading).
+    /// Fully hidden (not showing or sliding).
     pub(super) fn hidden(&self) -> bool {
         self.shown_at.is_none()
     }
 
-    /// Current opacity (0 = hidden).
-    pub(super) fn opacity_at(&self, now: Instant) -> f32 {
+    /// How far the controller is shown, linearly: 0 = hidden (off screen),
+    /// 1 = fully up. See [`ease`] for the slide's position.
+    pub(super) fn visibility_at(&self, now: Instant) -> f32 {
         let Some(shown) = self.shown_at else {
             return 0.0;
         };
-        let fade_in =
-            (now.saturating_duration_since(shown).as_secs_f32() / FADE_IN.as_secs_f32()).min(1.0);
+        let rise =
+            (now.saturating_duration_since(shown).as_secs_f32() / SLIDE_IN.as_secs_f32()).min(1.0);
         match self.hiding_at {
             Some(h) => {
-                let out = now.saturating_duration_since(h).as_secs_f32() / FADE_OUT.as_secs_f32();
-                (fade_in * (1.0 - out)).max(0.0)
+                let out = now.saturating_duration_since(h).as_secs_f32() / SLIDE_OUT.as_secs_f32();
+                (rise * (1.0 - out)).max(0.0)
             }
-            None => fade_in,
+            None => rise,
         }
     }
 
-    /// `true` while an opacity transition is running (needs repaints).
+    /// `true` while a slide is running (needs repaints).
     pub(super) fn animating(&self, now: Instant) -> bool {
         match (self.shown_at, self.hiding_at) {
             (Some(_), Some(_)) => true,
-            (Some(s), None) => now.saturating_duration_since(s) < FADE_IN,
+            (Some(s), None) => now.saturating_duration_since(s) < SLIDE_IN,
             _ => false,
         }
     }
 
-    /// Finish a completed fade-out.
+    /// Finish a completed slide-out.
     pub(super) fn settle(&mut self, now: Instant) {
-        if self.hiding_at.is_some() && self.opacity_at(now) <= 0.0 {
+        if self.hiding_at.is_some() && self.visibility_at(now) <= 0.0 {
             self.hide_now();
         }
     }
 }
 
+/// Ease-out cubic: maps [`ControlsState::visibility_at`] to how far up the
+/// controller has slid.
+pub(super) fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
 /// What the controller displays.
 pub(super) struct ControlsModel<'a> {
-    pub title: SharedString,
     pub paused: bool,
     /// Presented playlist time.
     pub time: Option<Duration>,
     pub playlist: Option<&'a PlaylistInfo>,
+    /// Show time remaining instead of the total duration.
+    pub remaining: bool,
     /// Pointer position over the seek bar (0..=1), if hovering it.
     pub hover: Option<f32>,
     /// Preview thumbnails: `None` if unavailable, else the image for the
@@ -149,12 +162,11 @@ pub(super) struct ControlsModel<'a> {
     pub preview: Option<Option<Arc<RenderImage>>>,
     /// Seek bar width in pixels (for placing the hover bubble).
     pub bar_width: f32,
+    /// Receives the seek bar's on-screen bounds each frame (for clicks).
+    pub seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Volume slider position 0..=1, and mute.
     pub volume: f32,
     pub muted: bool,
-    pub fullscreen: bool,
-    /// Picture-in-picture is available (shows its button).
-    pub pip: bool,
     /// Receives the slider's on-screen bounds each frame (for dragging).
     pub volume_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Some subtitle track (disc or external) is showing.
@@ -165,49 +177,133 @@ pub(super) struct ControlsModel<'a> {
     pub media_menu: Option<(MediaAnchor, MediaMenuModel)>,
 }
 
+/// Height of every control in the bar (buttons, seek bar).
+const ROW_H: f32 = 36.0;
+
+/// The controller: one row of transport, time + seek bar, and media
+/// buttons.
 pub(super) fn controller(
     model: ControlsModel<'_>,
-    opacity: f32,
+    visibility: f32,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
     let duration = model.playlist.map(|p| p.duration).filter(|d| !d.is_zero());
-    let time_label: SharedString = match (model.time, duration) {
-        (Some(t), Some(d)) => format!("{} / {}", format_time(t), format_time(d)).into(),
-        (Some(t), None) => format_time(t).into(),
-        _ => "".into(),
+    let time = model.time.unwrap_or_default();
+    let elapsed: SharedString = model.time.map(format_time).unwrap_or_default().into();
+    let total: SharedString = match duration {
+        Some(d) if model.remaining => format!("-{}", format_time(d.saturating_sub(time))).into(),
+        Some(d) => format_time(d).into(),
+        None => "".into(),
     };
+    let track = SeekTrack::for_playlist(model.playlist, duration);
     let mut menu = model.media_menu;
-    let bar = duration.map(|d| {
-        seek_bar(
-            model.time.unwrap_or_default(),
-            d,
+
+    let transport = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            icon_button("step-back", "icons/skip-back.svg", 20.)
+                .on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx))),
+        )
+        .child(play_button(
+            model.paused,
+            cx.listener(|view, _, _, cx| view.toggle_pause(cx)),
+        ))
+        .child(
+            icon_button("step-forward", "icons/skip-forward.svg", 20.)
+                .on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx))),
+        );
+
+    let timeline = div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(time_label(elapsed).justify_end())
+        .child(seek_bar(
+            time,
+            duration,
+            track,
             model.playlist,
             model.hover,
             model.preview,
             model.bar_width,
+            model.seek_bounds,
             cx,
+        ))
+        .child(
+            time_label(total)
+                .id("time-total")
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(colors().overlay_hover))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.controls.remaining = !view.controls.remaining;
+                    cx.notify();
+                })),
+        );
+
+    let media = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            icon_button(
+                "mute",
+                if model.muted || model.volume <= 0.0 {
+                    "icons/volume-mute.svg"
+                } else {
+                    "icons/volume.svg"
+                },
+                20.,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.toggle_mute(cx))),
         )
-    });
+        .child(volume_slider(
+            if model.muted { 0.0 } else { model.volume },
+            model.volume_bounds,
+            cx,
+        ))
+        .child(div().w(px(4.)))
+        // Columns so the popover opens just above its button.
+        .child(media_button(
+            MediaAnchor::Audio,
+            "icons/audio.svg",
+            model.secondary_on,
+            &mut menu,
+            cx,
+        ))
+        .child(media_button(
+            MediaAnchor::Subtitles,
+            "icons/subtitles.svg",
+            model.subtitles_on,
+            &mut menu,
+            cx,
+        ))
+        // Not wired up yet.
+        .child(icon_button("playback-settings", "icons/settings.svg", 20.))
+        .child(icon_button("queue", "icons/queue.svg", 20.));
 
     div()
         .id("controls")
         .absolute()
         .left_0()
         .right_0()
-        .bottom_0()
+        // Slides up from just below the window's bottom edge.
+        .bottom(px(-HEIGHT * (1.0 - ease(visibility))))
+        .h(px(HEIGHT))
         .flex()
-        .flex_col()
-        .gap_2()
+        .items_center()
+        .gap_4()
         .px(px(PAD_X))
-        .pt_8()
-        .pb_3()
-        .opacity(opacity)
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(rgba(0x00000000), 0.),
-            linear_color_stop(rgba(0x000000d8), 0.6),
-        ))
-        .text_color(rgb(TEXT))
+        // Same as the header and the sidebar rail.
+        .bg(colors().header)
+        .text_color(colors().overlay_text)
         // Clicks on the controller must not reach the disc's menu.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
@@ -216,143 +312,30 @@ pub(super) fn controller(
                 view.controls_activity(cx);
             }
         }))
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(div().flex_1().min_w(px(0.)).truncate().child(model.title))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(time_label),
-                ),
-        )
-        .children(bar)
-        .child(
-            // Three zones so the play button sits exactly in the middle:
-            // stop on the left, transport in the centre, chapter on the right.
-            div()
-                .flex()
-                .items_center()
-                .child(
-                    div().flex_1().flex().child(
-                        icon_button("stop", "icons/stop.svg", 18.)
-                            .on_click(cx.listener(|view, _, _, cx| view.stop_from_controls(cx))),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            icon_button("prev-chapter", "icons/skip-back.svg", 20.)
-                                .on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx))),
-                        )
-                        .child(
-                            skip_button("skip-back", "icons/rewind-10.svg")
-                                .on_click(cx.listener(|view, _, _, cx| view.skip(-SKIP_SECS, cx))),
-                        )
-                        .child(play_button(
-                            model.paused,
-                            cx.listener(|view, _, _, cx| view.toggle_pause(cx)),
-                        ))
-                        .child(
-                            skip_button("skip-forward", "icons/forward-10.svg")
-                                .on_click(cx.listener(|view, _, _, cx| view.skip(SKIP_SECS, cx))),
-                        )
-                        .child(
-                            icon_button("next-chapter", "icons/skip-forward.svg", 20.)
-                                .on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_end()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            icon_button(
-                                "mute",
-                                if model.muted || model.volume <= 0.0 {
-                                    "icons/volume-mute.svg"
-                                } else {
-                                    "icons/volume.svg"
-                                },
-                                20.,
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_mute(cx))),
-                        )
-                        .child(volume_slider(
-                            if model.muted { 0.0 } else { model.volume },
-                            model.volume_bounds.clone(),
-                            cx,
-                        ))
-                        .child(div().w(px(4.)))
-                        .child(
-                            // Columns so the popover opens just above its button.
-                            media_button(
-                                MediaAnchor::Audio,
-                                "icons/audio.svg",
-                                model.secondary_on,
-                                &mut menu,
-                                cx,
-                            ),
-                        )
-                        .child(media_button(
-                            MediaAnchor::Subtitles,
-                            "icons/subtitles.svg",
-                            model.subtitles_on,
-                            &mut menu,
-                            cx,
-                        ))
-                        .when(model.pip, |d| {
-                            d.child(icon_button("pip", "icons/pip.svg", 18.).on_click(
-                                cx.listener(|view, _, window, cx| view.toggle_pip(window, cx)),
-                            ))
-                        })
-                        .child(
-                            icon_button(
-                                "fullscreen",
-                                if model.fullscreen {
-                                    "icons/minimize.svg"
-                                } else {
-                                    "icons/maximize.svg"
-                                },
-                                18.,
-                            )
-                            .on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    view.toggle_fullscreen(window, cx)
-                                }),
-                            ),
-                        ),
-                ),
-        )
+        .child(transport)
+        .child(timeline)
+        .child(media)
 }
 
-/// Diameter of the play/pause button, and the width of its gradient ring.
-const PLAY_SIZE: f32 = 56.0;
-const RING: f32 = 3.0;
-/// Play button colours: teal face.
-const PLAY_FACE: u32 = 0x0f9b8e;
-const PLAY_FACE_HOVER: u32 = TEAL;
-// Ring: split-complementary to the teal face (hue ~174°): hues 24° and 324°,
-// either side of its complement (354°), which the gradient passes through.
-// Lighter than the face so the ring reads as a highlight.
-const RING_FROM: u32 = 0xf68f4c; // hsl(24°, 90%, 63%)
-const RING_TO: u32 = 0xec55b0; // hsl(324°, 80%, 63%)
-/// One full turn of the ring's gradient.
-const RING_PERIOD: Duration = Duration::from_secs(4);
+/// Width of the time labels either side of the seek bar (fits `-1:23:45`).
+const TIME_W: f32 = 64.0;
 
-/// The prominent centre play/pause button: a solid disc inside a ring whose
-/// gradient slowly rotates.
+fn time_label(text: SharedString) -> Div {
+    div()
+        .flex_none()
+        .w(px(TIME_W))
+        .h(px(ROW_H))
+        .flex()
+        .items_center()
+        .text_sm()
+        .text_color(colors().overlay_muted)
+        .child(text)
+}
+
+/// Width of the play/pause button.
+const PLAY_W: f32 = 52.0;
+
+/// The play/pause button: a filled teal rectangle, row height.
 fn play_button(
     paused: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -362,45 +345,26 @@ fn play_button(
     } else {
         "icons/pause.svg"
     };
-    let ring = |angle: f32| {
-        linear_gradient(
-            angle,
-            linear_color_stop(rgb(RING_FROM), 0.),
-            linear_color_stop(rgb(RING_TO), 1.),
-        )
-    };
     div()
         .id("play-pause")
-        .size(px(PLAY_SIZE + 2. * RING))
+        .w(px(PLAY_W))
+        .h(px(ROW_H))
         .flex_none()
-        .rounded_full()
-        .p(px(RING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
         .cursor_pointer()
-        .bg(ring(0.))
+        .bg(colors().play)
+        .hover(|s| s.bg(colors().play_hover))
         .on_click(on_click)
         .child(
-            div()
-                .id("play-pause-face")
-                .size_full()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(PLAY_FACE))
-                .hover(|s| s.bg(rgb(PLAY_FACE_HOVER)))
-                .child(
-                    svg()
-                        .path(icon)
-                        .size(px(24.))
-                        // The triangle's visual centre sits left of its box.
-                        .when(paused, |s| s.ml(px(3.)))
-                        .text_color(rgb(0xffffff)),
-                ),
-        )
-        .with_animation(
-            "play-ring",
-            Animation::new(RING_PERIOD).repeat(),
-            move |el, t| el.bg(ring(t * 360.)),
+            svg()
+                .path(icon)
+                .size(px(20.))
+                // The triangle's visual centre sits left of its box.
+                .when(paused, |s| s.ml(px(2.)))
+                .text_color(colors().play_icon),
         )
 }
 
@@ -415,37 +379,28 @@ fn media_button(
 ) -> Div {
     let popover = menu
         .take_if(|(a, _)| *a == anchor)
-        .map(|(_, model)| media_menu::popover(model, 36., cx));
+        .map(|(_, model)| media_menu::popover(model, ROW_H, cx));
     let (id, tab) = match anchor {
         MediaAnchor::Audio => ("audio-button", MediaTab::Audio),
         MediaAnchor::Subtitles => ("subtitles-button", MediaTab::Subtitles),
     };
     div().flex().flex_col().children(popover).child(
-        icon_button_tinted(id, icon, 20., if active { PLAY_FACE_HOVER } else { TEXT })
-            .on_click(cx.listener(move |view, _, _, cx| view.toggle_media_menu(anchor, tab, cx))),
-    )
-}
-
-/// How far the skip buttons jump.
-pub(super) const SKIP_SECS: i64 = 10;
-
-/// A circular-arrow button with the skip distance written inside it.
-fn skip_button(id: &'static str, icon: &'static str) -> Stateful<Div> {
-    icon_button(id, icon, 26.).child(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(9.))
-            .font_weight(gpui::FontWeight::BOLD)
-            .child(SKIP_SECS.to_string()),
+        icon_button_tinted(
+            id,
+            icon,
+            20.,
+            if active {
+                colors().highlight
+            } else {
+                colors().overlay_text
+            },
+        )
+        .on_click(cx.listener(move |view, _, _, cx| view.toggle_media_menu(anchor, tab, cx))),
     )
 }
 
 fn icon_button(id: &'static str, icon: &'static str, size: f32) -> Stateful<Div> {
-    icon_button_tinted(id, icon, size, TEXT)
+    icon_button_tinted(id, icon, size, colors().overlay_text)
 }
 
 /// Icon button with a custom icon colour (e.g. teal when a feature is on).
@@ -453,28 +408,27 @@ fn icon_button_tinted(
     id: &'static str,
     icon: &'static str,
     size: f32,
-    color: u32,
+    color: gpui::Rgba,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .size(px(36.))
+        .flex_none()
+        .size(px(ROW_H))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
         .cursor_pointer()
-        .text_color(rgb(TEXT))
-        .hover(|s| s.bg(rgba(0xffffff1a)))
-        .child(svg().path(icon).size(px(size)).text_color(rgb(color)))
+        .hover(|s| s.bg(colors().overlay_hover))
+        .child(svg().path(icon).size(px(size)).text_color(color))
 }
 
-/// Track with progress, chapter ticks and a knob. Clicking seeks.
 const VOLUME_W: f32 = 96.0;
 const THUMB: f32 = 12.0;
 
-/// Volume slider: gradient fill matching the play ring, white thumb that
-/// gains a ring on hover. Press and drag anywhere on it.
+/// Volume slider: gradient fill, white thumb that gains a ring on hover.
+/// Press and drag anywhere on it.
 fn volume_slider(
     level: f32,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -510,7 +464,7 @@ fn volume_slider(
                 .top(px(8.))
                 .h(px(4.))
                 .rounded_full()
-                .bg(rgba(0xffffff33)),
+                .bg(colors().volume_track),
         )
         .child(
             div()
@@ -522,8 +476,8 @@ fn volume_slider(
                 .rounded_full()
                 .bg(linear_gradient(
                     90.,
-                    linear_color_stop(rgb(RING_FROM), 0.),
-                    linear_color_stop(rgb(RING_TO), 1.),
+                    linear_color_stop(colors().volume_from, 0.),
+                    linear_color_stop(colors().volume_to, 1.),
                 )),
         )
         .child(
@@ -534,10 +488,40 @@ fn volume_slider(
                 .ml(px(-THUMB / 2.))
                 .size(px(THUMB))
                 .rounded_full()
-                .bg(rgb(0xffffff))
+                .bg(colors().knob)
                 .shadow_md()
-                .group_hover("volume", |s| s.border_2().border_color(rgb(RING_TO))),
+                .group_hover("volume", |s| s.border_2().border_color(colors().volume_to)),
         )
+}
+
+/// What the seek bar draws behind the playhead, by kind of media.
+pub(super) enum SeekTrack {
+    /// A plain progress bar.
+    Plain,
+    /// Blu-ray: one segment per chapter; holds each chapter boundary after
+    /// the first as a fraction (0..=1) of the duration.
+    Chapters(Vec<f32>),
+    /// Audio: peak level (0..=1) per equal slice of the duration.
+    #[allow(dead_code)] // TODO: audio files
+    Waveform(Arc<[f32]>),
+}
+
+impl SeekTrack {
+    fn for_playlist(playlist: Option<&PlaylistInfo>, duration: Option<Duration>) -> Self {
+        let (Some(p), Some(d)) = (playlist, duration) else {
+            return Self::Plain;
+        };
+        if p.chapters.len() < 2 {
+            return Self::Plain;
+        }
+        Self::Chapters(
+            p.chapters
+                .iter()
+                .skip(1) // chapter 1 starts at 0
+                .map(|c| (c.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0))
+                .collect(),
+        )
+    }
 }
 
 /// Width of the hover bubble above the seek bar.
@@ -574,7 +558,7 @@ fn hover_bubble(
     let left = (fraction * bar_width - bubble_w / 2.).clamp(0., (bar_width - bubble_w).max(0.));
     div()
         .absolute()
-        .bottom(px(22.))
+        .bottom(px(ROW_H + 8.))
         .left(px(left))
         .w(px(bubble_w))
         .flex()
@@ -591,44 +575,136 @@ fn hover_bubble(
                 .h(px(THUMB_H))
                 .rounded_sm()
                 .overflow_hidden()
-                .bg(rgb(0x000000))
+                .bg(colors().video)
                 .children(image.map(|i| img(i).size_full()))
         }))
         .rounded_md()
-        .bg(rgba(0x16161ae8))
+        .bg(colors().popover)
         .border_1()
-        .border_color(rgba(0xffffff26))
+        .border_color(colors().popover_border)
         .shadow_lg()
-        .children(chapter.map(|c| div().text_sm().child(format!("Chapter {c}"))))
-        .child(div().text_xs().text_color(rgb(MUTED)).child(format_time(t)))
+        .children(chapter.map(|c| div().text_sm().child(t!("controls.chapter", chapter = c))))
+        .child(
+            div()
+                .text_xs()
+                .text_color(colors().overlay_muted)
+                .child(format_time(t)),
+        )
 }
 
+/// Width of the gaps between chapter segments.
+const SEGMENT_GAP: f32 = 2.0;
+
+/// Seek bar: a row-height block filled up to the playhead, drawn over its
+/// [`SeekTrack`]. Clicking seeks; hovering shows a bubble. Inert (empty)
+/// when there's no duration.
+#[allow(clippy::too_many_arguments)]
 fn seek_bar(
     time: Duration,
-    duration: Duration,
+    duration: Option<Duration>,
+    track: SeekTrack,
     playlist: Option<&PlaylistInfo>,
     hover: Option<f32>,
     preview: Option<Option<Arc<RenderImage>>>,
     bar_width: f32,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
-    let fraction = (time.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-    let ticks: Vec<f32> = playlist
-        .map(|p| {
-            p.chapters
-                .iter()
-                .skip(1) // chapter 1 starts at 0
-                .map(|c| (c.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0))
-                .collect()
-        })
-        .unwrap_or_default();
+    let fraction = duration.map_or(0.0, |d| {
+        (time.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
+    });
+    // Segment edges (0..=1): one segment per chapter, separated by gaps
+    // that show the overlay behind.
+    let mut edges = vec![0.0];
+    match track {
+        SeekTrack::Chapters(starts) => edges.extend(starts),
+        // TODO: draw the waveform's peaks as bars.
+        SeekTrack::Waveform(_) | SeekTrack::Plain => {}
+    }
+    edges.push(1.0);
+    let last = edges.len() - 2;
+    let segments = edges.windows(2).enumerate().map(move |(i, w)| {
+        let (start, end) = (w[0], w[1]);
+        let width = end - start;
+        // Share of this segment that has been played.
+        let played = if width > 0.0 {
+            ((fraction - start) / width).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(gpui::relative(start))
+            .w(gpui::relative(width))
+            .when(i > 0, |d| d.pl(px(SEGMENT_GAP / 2.)))
+            .when(i < last, |d| d.pr(px(SEGMENT_GAP / 2.)))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .bg(colors().seek_track)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(gpui::relative(played))
+                            .bg(colors().seek_fill),
+                    ),
+            )
+    });
 
-    div()
+    let bar = div()
         .id("seek-bar")
         .relative()
-        .w_full()
-        .h(px(16.))
-        .cursor_pointer()
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(ROW_H))
+        // Records where the bar is on screen, for mapping clicks.
+        .child(
+            canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_md()
+                .overflow_hidden()
+                .children(segments)
+                // Hover position.
+                .children(hover.map(|f| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(gpui::relative(f))
+                        .w(px(1.))
+                        .bg(colors().seek_hover_line)
+                }))
+                // Playhead.
+                .when(duration.is_some(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(gpui::relative(fraction))
+                            .ml(px(-1.))
+                            .w(px(2.))
+                            .bg(colors().playhead),
+                    )
+                }),
+        );
+    let Some(duration) = duration else {
+        return bar;
+    };
+    bar.cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, ev: &MouseDownEvent, window: &mut Window, cx| {
@@ -645,48 +721,6 @@ fn seek_bar(
             }
         }))
         .children(hover.map(|f| hover_bubble(f, duration, playlist, preview, bar_width)))
-        // Track.
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(6.))
-                .h(px(4.))
-                .rounded_full()
-                .bg(rgba(0xffffff40)),
-        )
-        // Progress.
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(6.))
-                .h(px(4.))
-                .w(gpui::relative(fraction))
-                .rounded_full()
-                .bg(rgb(TEAL)),
-        )
-        .children(ticks.into_iter().map(|t| {
-            div()
-                .absolute()
-                .left(gpui::relative(t))
-                .top(px(5.))
-                .w(px(2.))
-                .h(px(6.))
-                .bg(rgba(0xffffffb0))
-        }))
-        // Knob.
-        .child(
-            div()
-                .absolute()
-                .left(gpui::relative(fraction))
-                .top(px(2.))
-                .ml(px(-6.))
-                .size(px(12.))
-                .rounded_full()
-                .bg(rgb(0xffffff)),
-        )
 }
 
 #[cfg(test)]
@@ -694,29 +728,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fades_in_then_out() {
+    fn slides_in_then_out() {
         let mut c = ControlsState::default();
         let t0 = Instant::now();
-        assert_eq!(c.opacity_at(t0), 0.0);
-        assert_eq!(c.hide_in(), None, "hidden: no timer");
+        assert_eq!(c.visibility_at(t0), 0.0);
+        let after = Some(Duration::from_secs(3));
+        assert_eq!(c.hide_in(after), None, "hidden: no timer");
 
         c.activity();
-        assert!(c.opacity_at(Instant::now() + FADE_IN) >= 1.0);
-        assert!(c.hide_in().unwrap() > Duration::from_secs(2));
+        assert!(c.visibility_at(Instant::now() + SLIDE_IN) >= 1.0);
+        assert!(c.hide_in(after).unwrap() > Duration::from_secs(2));
+        assert_eq!(c.hide_in(None), None, "auto-hide off: no timer");
+        assert!(
+            c.hide_in(Some(Duration::ZERO)).unwrap() > Duration::from_millis(200),
+            "0 s still waits for the pointer to stop"
+        );
 
         c.hovered = true;
         assert_eq!(
-            c.hide_in(),
+            c.hide_in(after),
             Some(Duration::from_millis(500)),
             "stays up while hovered"
         );
         c.hovered = false;
 
         c.start_hiding();
-        let later = Instant::now() + FADE_IN + FADE_OUT;
-        assert_eq!(c.opacity_at(later), 0.0);
+        let later = Instant::now() + SLIDE_IN + SLIDE_OUT;
+        assert_eq!(c.visibility_at(later), 0.0);
         c.settle(later);
-        assert_eq!(c.opacity_at(later), 0.0);
+        assert_eq!(c.visibility_at(later), 0.0);
         assert!(!c.animating(later));
     }
 

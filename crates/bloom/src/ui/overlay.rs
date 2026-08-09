@@ -1,20 +1,14 @@
 //! Shared pieces for popovers and modal dialogs.
 
 use gpui::{
-    App, Context, Div, ElementId, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    App, Context, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
+    svg,
 };
 
 use super::PlayerView;
+use super::theme::colors;
 
-pub(super) const TEXT: u32 = 0xf0f0f5;
-pub(super) const MUTED: u32 = 0xa0a0b0;
-/// Darker teal for filled buttons and selections (keeps white text legible).
-pub(super) const ACCENT: u32 = 0x0d9488;
-/// Brand teal: play button, seek progress, active tab.
-pub(super) const TEAL: u32 = 0x14b8a6;
-pub(super) const SURFACE: u32 = 0x1b1b21;
-pub(super) const BORDER: u32 = 0x2a2a33;
-pub(super) const HOVER: u32 = 0x24242c;
+// Colours come from the active theme: see `theme.rs`.
 
 /// Full-window layer that blocks the player and calls `on_close` when
 /// clicked outside its content. `dim` darkens the player (modal dialogs).
@@ -29,7 +23,7 @@ pub(super) fn backdrop(
         .absolute()
         .inset_0()
         .occlude()
-        .when(dim, |d| d.bg(rgba(0x000000a0)))
+        .when(dim, |d| d.bg(colors().backdrop))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, _, _, cx| {
@@ -47,9 +41,9 @@ pub(super) fn card(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .rounded_lg()
         .overflow_hidden()
-        .bg(rgb(SURFACE))
+        .bg(colors().surface)
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(colors().border)
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _: &mut Window, cx: &mut App| {
             cx.stop_propagation()
@@ -64,7 +58,86 @@ pub(super) fn text_button(id: impl Into<ElementId>, label: impl IntoElement) -> 
         .py(px(2.))
         .rounded_md()
         .cursor_pointer()
-        .text_color(rgb(MUTED))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .text_color(colors().muted)
+        .hover(|s| s.bg(colors().hover).text_color(colors().text))
+        .child(label)
+}
+
+/// Width of [`info_icon`] tooltips (fixed, so longer text wraps).
+const TOOLTIP_W: f32 = 280.0;
+
+/// Hover tooltip: a small card of wrapping text.
+pub(super) struct Tooltip(SharedString);
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(TOOLTIP_W))
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(colors().surface)
+            .border_1()
+            .border_color(colors().border)
+            .shadow_lg()
+            .text_sm()
+            .text_color(colors().text)
+            .child(self.0.clone())
+    }
+}
+
+/// A small "i" that explains something in a tooltip on hover.
+pub(super) fn info_icon(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .hover(|s| s.bg(colors().hover))
+        .child(
+            svg()
+                .path("icons/info.svg")
+                .size(px(14.))
+                .text_color(colors().muted),
+        )
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(text.clone())).into())
+}
+
+/// Square "X" button that closes a dialog (Esc does the same).
+pub(super) fn close_button(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().hover))
+        .child(
+            svg()
+                .path("icons/x.svg")
+                .size(px(16.))
+                .text_color(colors().muted),
+        )
+}
+
+/// Filled red button for a destructive action (e.g. Reset).
+pub(super) fn danger_button(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px_4()
+        .py_1p5()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(colors().danger)
+        .text_color(colors().on_danger)
+        .hover(|s| s.bg(colors().danger_hover))
         .child(label)
 }

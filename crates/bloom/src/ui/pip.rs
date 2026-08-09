@@ -11,21 +11,24 @@
 //! land; on release the mini-player reopens there. The spot and monitor are
 //! saved and used next time.
 
+use rust_i18n::t;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{
     App, Bounds, Context, DisplayId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Render, Size, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size, svg,
+    WindowKind, WindowOptions, canvas, div, point, prelude::*, px, size, svg,
 };
 use serde::{Deserialize, Serialize};
 
 use super::PlayerView;
-use super::overlay::{TEAL, TEXT};
+use super::controls::{MIN_HIDE_AFTER, MOVE_THRESHOLD};
+use super::theme::colors;
 use crate::config::project_dirs;
 
 /// Mini-player size (16:9).
@@ -218,6 +221,7 @@ pub(super) fn open(
             press: None,
             dragging: None,
             hovered: false,
+            idle: Idle::default(),
             target: None,
             area: Rc::new(Cell::new(None)),
         })
@@ -235,10 +239,27 @@ pub(super) struct MiniPlayer {
     /// Pointer offset from `press` once it's a drag.
     dragging: Option<Point<Pixels>>,
     hovered: bool,
+    /// Hides the buttons when the pointer rests (Settings → Interface →
+    /// Auto-hide controls).
+    idle: Idle,
     /// The drag overlay, once open.
     target: Option<Target>,
     /// The monitor's usable size, as the overlay measured it.
     area: Rc<Cell<Option<Size<Pixels>>>>,
+}
+
+/// Pointer activity over the mini-player.
+#[derive(Default)]
+struct Idle {
+    /// Where the pointer last counted as moving (small nudges don't).
+    anchor: Option<Point<Pixels>>,
+    last_activity: Option<Instant>,
+    /// The buttons have hidden for lack of movement.
+    hidden: bool,
+    /// The pointer is on a button (keeps them up).
+    over_button: bool,
+    /// Wakes up to hide the buttons.
+    timer: Option<Task<()>>,
 }
 
 enum Target {
@@ -261,6 +282,89 @@ impl MiniPlayer {
             self.placement.y + f32::from(offset.y),
             self.area(),
         )
+    }
+
+    /// The pointer entered or left the mini-player.
+    fn hover_changed(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.hovered = hovered;
+        if hovered {
+            self.activity(cx);
+        } else {
+            // Shown again next time the pointer comes in.
+            self.idle = Idle::default();
+        }
+        cx.notify();
+    }
+
+    /// The pointer moved over the mini-player (not dragging it).
+    fn pointer_moved_over(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let moved = self.idle.anchor.is_none_or(|a| {
+            let (dx, dy) = (f32::from(pos.x - a.x), f32::from(pos.y - a.y));
+            dx.hypot(dy) >= MOVE_THRESHOLD
+        });
+        if moved {
+            self.idle.anchor = Some(pos);
+            self.activity(cx);
+        } else if self.idle.hidden {
+            // A nudge too small to bring the buttons back keeps the pointer
+            // hidden too.
+            super::hide_pointer();
+        }
+    }
+
+    /// Show the buttons and (re)start the countdown to hiding them.
+    fn activity(&mut self, cx: &mut Context<Self>) {
+        self.idle.last_activity = Some(Instant::now());
+        if std::mem::take(&mut self.idle.hidden) {
+            cx.notify();
+        }
+        if self.idle.timer.is_some() {
+            return;
+        }
+        self.idle.timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(wait) = this.update(cx, |view, cx| view.hide_in(cx)) else {
+                    return;
+                };
+                match wait {
+                    Some(d) if !d.is_zero() => cx.background_executor().timer(d).await,
+                    Some(_) => {
+                        let _ = this.update(cx, |view, cx| {
+                            view.idle.hidden = true;
+                            view.idle.timer = None;
+                            super::hide_pointer();
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    None => {
+                        let _ = this.update(cx, |view, _| view.idle.timer = None);
+                        return;
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Time until the buttons should hide (zero: now), or `None` if they
+    /// shouldn't by themselves: "Auto-hide controls" is Never or In
+    /// Fullscreen Only (the mini-player is never fullscreen), or the pointer
+    /// isn't over it.
+    fn hide_in(&self, cx: &App) -> Option<Duration> {
+        if !self.hovered || self.idle.hidden {
+            return None;
+        }
+        let after = self
+            .player
+            .upgrade()?
+            .read(cx)
+            .auto_hide_after(false)?
+            .max(MIN_HIDE_AFTER);
+        if self.idle.over_button || self.press.is_some() {
+            return Some(Duration::from_millis(500));
+        }
+        let idle = self.idle.last_activity.map_or(after, |t| t.elapsed());
+        Some(after.saturating_sub(idle))
     }
 
     fn pointer_moved(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -398,12 +502,16 @@ impl Render for MiniPlayer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(0x000000))
+            .bg(colors().video)
             .font_family(super::ui_font())
-            .text_color(rgb(TEXT))
+            .text_color(colors().on_video)
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                view.hovered = *hovered;
-                cx.notify();
+                view.hover_changed(*hovered, cx);
+            }))
+            .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, _, cx| {
+                if view.press.is_none() {
+                    view.pointer_moved_over(ev.position, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -438,8 +546,8 @@ impl Render for MiniPlayer {
             })
             .map(|d| match self.dragging {
                 // The overlay shows where it's going; dim the original.
-                Some(_) => d.child(div().absolute().inset_0().bg(rgba(0x000000a0))),
-                None if self.hovered => d.child(hover_controls(paused, cx)),
+                Some(_) => d.child(div().absolute().inset_0().bg(colors().video_scrim)),
+                None if self.hovered && !self.idle.hidden => d.child(hover_controls(paused, cx)),
                 None => d,
             })
     }
@@ -480,21 +588,21 @@ impl Render for DragTarget {
                     .h(px(HEIGHT))
                     .rounded_lg()
                     .border_2()
-                    .border_color(rgb(TEAL))
-                    .bg(rgba(0x14b8a633))
+                    .border_color(colors().highlight)
+                    .bg(colors().highlight_tint)
                     .flex()
                     .items_center()
                     .justify_center()
                     .font_family(super::ui_font())
                     .text_sm()
-                    .text_color(rgb(0xffffff))
+                    .text_color(colors().on_video)
                     .child(
                         div()
                             .px_3()
                             .py_1()
                             .rounded_md()
-                            .bg(rgba(0x000000a0))
-                            .child("Release to move here"),
+                            .bg(colors().video_scrim)
+                            .child(t!("pip.release_here")),
                     ),
             )
     }
@@ -505,14 +613,23 @@ fn hover_controls(paused: bool, cx: &mut Context<MiniPlayer>) -> impl IntoElemen
     let button = |id: &'static str, icon: &'static str, size: f32| {
         div()
             .id(id)
+            // Pointing at a button keeps them all up.
+            .on_hover(cx.listener(|view, hovered: &bool, _, _| {
+                view.idle.over_button = *hovered;
+            }))
             .p_2()
             .rounded_full()
             .cursor_pointer()
-            .bg(rgba(0x00000080))
-            .hover(|s| s.bg(rgba(0x14b8a6cc)))
+            .bg(colors().video_button)
+            .hover(|s| s.bg(colors().video_button_hover))
             // A press on a button isn't the start of a drag.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(svg().path(icon).size(px(size)).text_color(rgb(0xffffff)))
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(size))
+                    .text_color(colors().on_video),
+            )
     };
     let back =
         button("pip-back", "icons/maximize.svg", 16.).on_click(cx.listener(|view, _, _, cx| {
@@ -536,7 +653,7 @@ fn hover_controls(paused: bool, cx: &mut Context<MiniPlayer>) -> impl IntoElemen
     div()
         .absolute()
         .inset_0()
-        .bg(rgba(0x00000040))
+        .bg(colors().video_shade)
         .child(div().absolute().top_2().right_2().child(back))
         .child(
             div()

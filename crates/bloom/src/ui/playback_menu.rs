@@ -1,11 +1,12 @@
 //! The "Playback" header menu: transport controls, Top Menu and fullscreen.
 
-use gpui::{
-    Context, Div, SharedString, Stateful, anchored, deferred, div, point, prelude::*, px, rgb,
-};
+use gpui::{Context, Div, SharedString, Stateful, anchored, deferred, div, point, prelude::*, px};
+use rust_i18n::t;
+use std::borrow::Cow;
 
 use super::PlayerView;
-use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, card};
+use super::overlay::card;
+use super::theme::colors;
 
 /// State the menu reflects.
 pub(super) struct PlaybackMenuModel {
@@ -23,7 +24,7 @@ type Action = fn(&mut PlayerView, &mut gpui::Window, &mut Context<PlayerView>);
 struct Entry {
     id: &'static str,
     label: SharedString,
-    shortcut: &'static str,
+    shortcut: SharedString,
     enabled: bool,
     checked: bool,
     action: Action,
@@ -32,46 +33,71 @@ struct Entry {
 /// Drop-down anchored below the "Playback" button (drawn above the backdrop).
 pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> impl IntoElement {
     let p = model.playing;
-    let entry = |id, label: &'static str, shortcut, enabled, action: Action| {
-        Some(Entry {
-            id,
-            label: label.into(),
-            shortcut,
-            enabled,
-            checked: false,
-            action,
-        })
-    };
+    let entry =
+        |id, label: Cow<'static, str>, shortcut: Cow<'static, str>, enabled, action: Action| {
+            Some(Entry {
+                id,
+                label: label.into(),
+                shortcut: shortcut.into(),
+                enabled,
+                checked: false,
+                action,
+            })
+        };
     let entries = [
         entry(
             "pb-play-pause",
-            if model.paused { "Play" } else { "Pause" },
-            "Space",
+            if model.paused {
+                t!("playback.play")
+            } else {
+                t!("playback.pause")
+            },
+            t!("keys.space"),
             p,
             |v, _, cx| v.toggle_pause(cx),
         ),
-        entry("pb-stop", "Stop", "Esc", p, |v, _, cx| v.stop_by_user(cx)),
+        entry(
+            "pb-stop",
+            t!("playback.stop"),
+            t!("keys.esc"),
+            p,
+            |v, _, cx| v.stop_by_user(cx),
+        ),
         None,
-        entry("pb-prev", "Previous Chapter", "Page Up", p, |v, _, cx| {
-            v.previous_chapter(cx)
-        }),
-        entry("pb-next", "Next Chapter", "Page Down", p, |v, _, cx| {
-            v.next_chapter(cx)
-        }),
+        entry(
+            "pb-prev",
+            t!("playback.previous_chapter"),
+            t!("keys.page_up"),
+            p,
+            |v, _, cx| v.previous_chapter(cx),
+        ),
+        entry(
+            "pb-next",
+            t!("playback.next_chapter"),
+            t!("keys.page_down"),
+            p,
+            |v, _, cx| v.next_chapter(cx),
+        ),
         None,
         entry(
             "pb-screenshot",
-            "Take Screenshot",
-            "S",
+            t!("playback.screenshot"),
+            "S".into(),
             model.can_screenshot,
             |v, _, cx| v.take_screenshot(cx),
         ),
         None,
-        entry("pb-top-menu", "Top Menu", "M", p, |v, _, cx| v.top_menu(cx)),
+        entry(
+            "pb-top-menu",
+            t!("playback.top_menu"),
+            "M".into(),
+            p,
+            |v, _, cx| v.top_menu(cx),
+        ),
         Some(Entry {
             id: "pb-fullscreen",
-            label: "Fullscreen".into(),
-            shortcut: "F11",
+            label: t!("playback.fullscreen").into(),
+            shortcut: "F11".into(),
             enabled: true,
             checked: model.fullscreen,
             action: |v, window, cx| v.toggle_fullscreen(window, cx),
@@ -79,7 +105,11 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
     ];
 
     let items = entries.into_iter().map(|entry| match entry {
-        None => div().my_1().h(px(1.)).bg(rgb(BORDER)).into_any_element(),
+        None => div()
+            .my_1()
+            .h(px(1.))
+            .bg(colors().border)
+            .into_any_element(),
         Some(e) => {
             let action = e.action;
             item(e.id, e.label, e.shortcut, e.enabled, e.checked)
@@ -112,7 +142,7 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
 fn item(
     id: &'static str,
     label: SharedString,
-    shortcut: &'static str,
+    shortcut: SharedString,
     enabled: bool,
     checked: bool,
 ) -> Stateful<Div> {
@@ -128,19 +158,19 @@ fn item(
         .map(|d| {
             if enabled {
                 d.cursor_pointer()
-                    .text_color(rgb(TEXT))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .text_color(colors().text)
+                    .hover(|s| s.bg(colors().hover))
             } else {
-                d.text_color(rgb(0x5a5a66))
+                d.text_color(colors().disabled)
             }
         })
         .child(
             div()
                 .w(px(14.))
                 .flex_none()
-                .text_color(rgb(TEAL))
+                .text_color(colors().highlight)
                 .when(checked, |d| d.child("✓")),
         )
         .child(div().flex_1().child(label))
-        .child(div().text_xs().text_color(rgb(MUTED)).child(shortcut))
+        .child(div().text_xs().text_color(colors().muted).child(shortcut))
 }

@@ -19,6 +19,7 @@ pub struct Config {
     /// Default disc device / folder to open on launch.
     pub default_source: Option<PathBuf>,
     pub general: GeneralConfig,
+    pub interface: InterfaceConfig,
     pub video: VideoConfig,
     pub audio: AudioConfig,
     pub player: PlayerConfig,
@@ -116,12 +117,147 @@ impl AudioConfig {
     }
 }
 
+impl Config {
+    /// "Reset all settings": every setting back to its default, keeping only
+    /// what's set by hand in the file (key file path, default source and
+    /// OpenSubtitles API key).
+    pub fn reset(&self) -> Self {
+        Self {
+            keydb: self.keydb.clone(),
+            default_source: self.default_source.clone(),
+            opensubtitles: self.opensubtitles.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Settings → Interface. The window options are stored but not yet
+/// applied; the playback-control hiding and minimised-pause ones are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfaceConfig {
+    /// Keep Bloom's window above other windows.
+    pub always_on_top: bool,
+    /// Show what's playing in the window title.
+    pub filename_in_title: bool,
+    /// Reopen the window where it was, at the same size.
+    pub remember_window: bool,
+    /// Resize the window to the video's size when playback starts.
+    pub fit_to_video: FitToVideo,
+    /// Open with the small player controls instead of the full bar.
+    pub start_compact: bool,
+    /// When the playback controls hide after the pointer stops moving.
+    pub auto_hide: AutoHide,
+    /// Seconds without pointer movement before the controls hide (0–10).
+    pub hide_after_secs: u32,
+    /// Pause while the window is minimised (or otherwise out of sight) and
+    /// carry on when it's back.
+    pub pause_when_minimised: bool,
+}
+
+impl Default for InterfaceConfig {
+    fn default() -> Self {
+        Self {
+            always_on_top: false,
+            filename_in_title: true,
+            remember_window: false,
+            fit_to_video: FitToVideo::Never,
+            start_compact: false,
+            auto_hide: AutoHide::Always,
+            hide_after_secs: 3,
+            pause_when_minimised: false,
+        }
+    }
+}
+
+/// When the playback controls hide by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoHide {
+    /// Only while fullscreen.
+    Fullscreen,
+    #[default]
+    Always,
+    Never,
+}
+
+impl AutoHide {
+    pub const ALL: [Self; 3] = [Self::Fullscreen, Self::Always, Self::Never];
+}
+
+/// Longest "Hide after" delay, in seconds.
+pub const MAX_HIDE_AFTER_SECS: u32 = 10;
+
+/// When to resize the window to fit the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FitToVideo {
+    #[default]
+    Never,
+    Always,
+}
+
+impl FitToVideo {
+    pub const ALL: [Self; 2] = [Self::Never, Self::Always];
+}
+
 /// Settings → General.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// On launch, continue playing the disc and position from last time.
     pub restart_playback: RestartPlayback,
+    /// Language of Bloom's own text.
+    pub language: Language,
+    /// Colour scheme.
+    pub theme: Theme,
+    /// Look for a newer Bloom at startup (not yet implemented).
+    pub check_for_updates: bool,
+}
+
+/// Interface colour scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Dark,
+    Light,
+    /// Follow the desktop's light/dark preference.
+    #[default]
+    System,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+}
+
+/// Display language for Bloom's interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    /// Also the fallback for text missing in another language.
+    #[default]
+    #[serde(rename = "en-GB")]
+    EnglishBritish,
+    #[serde(rename = "en-US")]
+    EnglishUs,
+}
+
+impl Language {
+    pub const ALL: [Self; 2] = [Self::EnglishBritish, Self::EnglishUs];
+
+    /// Locale code for the translations (`locales/app.yml`).
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::EnglishBritish => "en-GB",
+            Self::EnglishUs => "en-US",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EnglishBritish => "English (British)",
+            Self::EnglishUs => "English (US)",
+        }
+    }
 }
 
 /// Whether to continue the last disc when Bloom starts.
@@ -136,14 +272,6 @@ pub enum RestartPlayback {
 
 impl RestartPlayback {
     pub const ALL: [Self; 3] = [Self::Always, Self::Ask, Self::Never];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Always => "Always",
-            Self::Ask => "Ask",
-            Self::Never => "Never",
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for RestartPlayback {
@@ -292,6 +420,76 @@ mod tests {
         );
         assert_eq!(back.player.region, "B");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn language_defaults_to_british() {
+        assert_eq!(Config::default().general.language, Language::EnglishBritish);
+        let c: Config = toml::from_str("[general]\n").unwrap();
+        assert_eq!(c.general.language, Language::EnglishBritish);
+    }
+
+    #[test]
+    fn reset_keeps_only_hand_set_values() {
+        let mut c = Config {
+            keydb: Some(PathBuf::from("/keys/KEYDB.cfg")),
+            ..Config::default()
+        };
+        c.opensubtitles.api_key = Some("secret".into());
+        c.general.theme = Theme::Light;
+        c.general.check_for_updates = true;
+        c.audio.volume = 0.2;
+        let r = c.reset();
+        assert_eq!(r.keydb, c.keydb);
+        assert_eq!(r.opensubtitles.api_key.as_deref(), Some("secret"));
+        assert_eq!(r.general.theme, Theme::System);
+        assert!(!r.general.check_for_updates);
+        assert_eq!(r.audio.volume, AudioConfig::default().volume);
+    }
+
+    #[test]
+    fn interface_defaults() {
+        let i = Config::default().interface;
+        assert!(!i.always_on_top);
+        assert!(i.filename_in_title);
+        assert!(!i.remember_window);
+        assert_eq!(i.fit_to_video, FitToVideo::Never);
+        assert!(!i.start_compact);
+        assert_eq!(i.auto_hide, AutoHide::Always);
+        assert_eq!(i.hide_after_secs, 3);
+        assert!(!i.pause_when_minimised);
+        // A file without the section, or with only some keys, fills the rest.
+        let c: Config = toml::from_str("[interface]\nfit_to_video = \"always\"\n").unwrap();
+        assert!(c.interface.filename_in_title);
+        assert_eq!(c.interface.fit_to_video, FitToVideo::Always);
+    }
+
+    #[test]
+    fn update_checks_are_opt_in() {
+        assert!(!Config::default().general.check_for_updates);
+        let c: Config = toml::from_str("[general]\ncheck_for_updates = true\n").unwrap();
+        assert!(c.general.check_for_updates);
+    }
+
+    #[test]
+    fn theme_round_trips() {
+        assert_eq!(Config::default().general.theme, Theme::System);
+        let mut c = Config::default();
+        c.general.theme = Theme::Light;
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("theme = \"light\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.general.theme, Theme::Light);
+    }
+
+    #[test]
+    fn language_round_trips() {
+        let mut c = Config::default();
+        c.general.language = Language::EnglishUs;
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("language = \"en-US\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.general.language, Language::EnglishUs);
     }
 
     #[test]

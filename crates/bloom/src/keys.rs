@@ -4,6 +4,7 @@
 //! data directory (`~/.local/share/bloom/keys/KEYDB.cfg`, owner-only), which
 //! is handed to libaacs when a disc is opened.
 
+use rust_i18n::t;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,14 +42,16 @@ pub fn active(explicit: Option<&Path>) -> Option<PathBuf> {
 
 /// Summarise a key file on disk.
 pub fn inspect(path: &Path) -> Result<KeyFileInfo, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = fs::metadata(path)
+        .map_err(|e| t!("keys.err.read", path = path.display(), error = e).into_owned())?;
     if !meta.is_file() {
-        return Err(format!("{} is not a file", path.display()));
+        return Err(t!("keys.err.not_a_file", path = path.display()).into_owned());
     }
     if meta.len() > MAX_SIZE {
-        return Err(format!("{} is too large to be a key file", path.display()));
+        return Err(t!("keys.err.too_large", path = path.display()).into_owned());
     }
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = fs::read(path)
+        .map_err(|e| t!("keys.err.read", path = path.display(), error = e).into_owned())?;
     let mut info = parse(&String::from_utf8_lossy(&bytes));
     info.modified = meta.modified().ok();
     Ok(info)
@@ -57,23 +60,24 @@ pub fn inspect(path: &Path) -> Result<KeyFileInfo, String> {
 /// Check `src` is a key database and copy it into Bloom's storage,
 /// readable only by the user. Returns what was imported.
 pub fn import(src: &Path) -> Result<KeyFileInfo, String> {
-    let dest = stored_path().ok_or("no data directory")?;
+    let dest = stored_path().ok_or_else(|| t!("keys.err.no_data_dir").into_owned())?;
     import_to(src, &dest)
 }
 
 fn import_to(src: &Path, dest: &Path) -> Result<KeyFileInfo, String> {
     let info = inspect(src)?;
     if info.discs == 0 && info.device_keys == 0 {
-        return Err(format!(
-            "{} doesn't look like a key file. Choose your KEYDB.cfg file.",
-            src.file_name().map_or_else(
-                || src.display().to_string(),
-                |n| n.to_string_lossy().into_owned()
-            )
-        ));
+        let name = src.file_name().map_or_else(
+            || src.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        return Err(t!("keys.err.not_key_file", path = name).into_owned());
     }
-    let bytes = fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let dir = dest.parent().ok_or("bad key storage path")?;
+    let bytes = fs::read(src)
+        .map_err(|e| t!("keys.err.read", path = src.display(), error = e).into_owned())?;
+    let dir = dest
+        .parent()
+        .ok_or_else(|| t!("keys.err.bad_path").into_owned())?;
     create_private_dir(dir)?;
     // Write a temporary file and rename, so a failure never leaves a
     // half-written key file in place.
@@ -86,7 +90,7 @@ fn import_to(src: &Path, dest: &Path) -> Result<KeyFileInfo, String> {
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot save keys to {}: {e}", dest.display()));
+        return Err(t!("keys.err.save", path = dest.display(), error = e).into_owned());
     }
     tracing::info!(
         discs = info.discs,
@@ -98,11 +102,11 @@ fn import_to(src: &Path, dest: &Path) -> Result<KeyFileInfo, String> {
 
 /// Delete the imported key file.
 pub fn remove() -> Result<(), String> {
-    let path = stored_path().ok_or("no data directory")?;
+    let path = stored_path().ok_or_else(|| t!("keys.err.no_data_dir").into_owned())?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        Err(e) => Err(t!("keys.err.remove", path = path.display(), error = e).into_owned()),
     }
 }
 
@@ -141,10 +145,10 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<(), String> {
         .recursive(true)
         .mode(0o700)
         .create(dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        .map_err(|e| t!("keys.err.create", path = dir.display(), error = e).into_owned())?;
     // Tighten it if it already existed.
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("cannot secure {}: {e}", dir.display()))
+        .map_err(|e| t!("keys.err.secure", path = dir.display(), error = e).into_owned())
 }
 
 pub(crate) fn private_file(path: &Path) -> std::io::Result<fs::File> {

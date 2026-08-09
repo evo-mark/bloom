@@ -1,10 +1,12 @@
 //! "Restart playback: Ask" — offer to continue the last session at launch.
 
-use gpui::{Context, SharedString, div, prelude::*, px, rgb};
+use gpui::{Context, SharedString, div, prelude::*, px};
+use rust_i18n::t;
 
 use super::PlayerView;
-use super::overlay::{ACCENT, HOVER, MUTED, TEAL, backdrop, card, text_button};
+use super::overlay::{backdrop, card, text_button};
 use super::player::format_time;
+use super::theme::colors;
 use crate::session::Session;
 
 pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl IntoElement {
@@ -18,35 +20,36 @@ pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl In
         .into();
     let position = session.resume_at();
     let detail: SharedString = match position {
-        Some(p) => format!(
-            "You stopped at {} in title {}.",
-            format_time(p.time),
-            p.title
+        Some(p) => t!(
+            "resume.stopped_at",
+            time = format_time(p.time),
+            title = p.title
         )
         .into(),
-        None => "You were in the disc's menus.".into(),
+        None => t!("resume.in_menus").into(),
     };
 
-    let primary = |id: &'static str, label: &'static str| {
+    let primary = |id: &'static str, label: SharedString| {
         div()
             .id(id)
             .px_4()
             .py_1p5()
             .rounded_md()
             .cursor_pointer()
-            .bg(rgb(ACCENT))
-            .hover(|s| s.bg(rgb(TEAL)))
+            .bg(colors().accent)
+            .text_color(colors().on_accent)
+            .hover(|s| s.bg(colors().accent_hover))
             .child(label)
     };
-    let secondary = |id: &'static str, label: &'static str| {
+    let secondary = |id: &'static str, label: SharedString| {
         div()
             .id(id)
             .px_4()
             .py_1p5()
             .rounded_md()
             .cursor_pointer()
-            .bg(rgb(0x2a2a33))
-            .hover(|s| s.bg(rgb(HOVER)))
+            .bg(colors().control)
+            .hover(|s| s.bg(colors().hover))
             .child(label)
     };
 
@@ -56,23 +59,23 @@ pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl In
         .justify_end()
         .gap_2()
         .child(
-            text_button("resume-dismiss", "Not now")
+            text_button("resume-dismiss", t!("resume.not_now"))
                 .py_1p5()
                 .on_click(cx.listener(|view, _, _, cx| view.dismiss_resume(cx))),
         )
         .map(|d| {
             if position.is_some() {
                 d.child(
-                    secondary("resume-restart", "Start from beginning")
+                    secondary("resume-restart", t!("resume.restart").into())
                         .on_click(cx.listener(|view, _, _, cx| view.answer_resume(false, cx))),
                 )
                 .child(
-                    primary("resume-continue", "Resume")
+                    primary("resume-continue", t!("resume.resume").into())
                         .on_click(cx.listener(|view, _, _, cx| view.answer_resume(true, cx))),
                 )
             } else {
                 d.child(
-                    primary("resume-open", "Open disc")
+                    primary("resume-open", t!("resume.open_disc").into())
                         .on_click(cx.listener(|view, _, _, cx| view.answer_resume(false, cx))),
                 )
             }
@@ -93,14 +96,14 @@ pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl In
             .flex_col()
             .gap_4()
             .p_6()
-            .child(div().text_lg().child("Continue watching?"))
+            .child(div().text_lg().child(t!("resume.title")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(name)
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(detail)),
+                    .child(div().text_sm().text_color(colors().muted).child(detail)),
             )
             .child(buttons),
     )

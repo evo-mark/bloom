@@ -1,5 +1,6 @@
 //! Saving the current video frame as a PNG.
 
+use rust_i18n::t;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,9 +38,10 @@ pub fn save_in(
     at: Option<Duration>,
 ) -> Result<PathBuf, String> {
     if bgra.len() != width as usize * height as usize * 4 {
-        return Err("unexpected frame size".into());
+        return Err(t!("screenshot.err.frame_size").into_owned());
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| t!("screenshot.err.create", path = dir.display(), error = e).into_owned())?;
     // Video is opaque: drop alpha and reorder to RGB.
     let rgb: Vec<u8> = bgra
         .chunks_exact(4)
@@ -47,7 +49,7 @@ pub fn save_in(
         .collect();
     let path = unique(dir, &file_stem(title, at));
     image::save_buffer(&path, &rgb, width, height, image::ExtendedColorType::Rgb8)
-        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        .map_err(|e| t!("screenshot.err.save", path = path.display(), error = e).into_owned())?;
     Ok(path)
 }
 

@@ -1,4 +1,4 @@
-//! Recently played sources, shown in the "Bloom" menu. Stored at
+//! Recently played sources, shown in the quick menu's "Open Recent". Stored at
 //! `$XDG_STATE_HOME/bloom/recent.toml`, most recent first.
 
 use std::path::{Path, PathBuf};

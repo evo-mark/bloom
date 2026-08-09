@@ -1,0 +1,64 @@
+# Bloom dark theme. Colours are "#rrggbb" or "#rrggbbaa" (with alpha).
+# Every role must be present; see Palette in src/ui/theme.rs.
+
+# Window chrome
+background = "#0b0b0e"
+header = "#16161a"
+surface = "#1b1b21"
+sidebar = "#15151a"
+field = "#22222a"
+control = "#2a2a33"
+border = "#2a2a33"
+hover = "#24242c"
+
+# Text
+text = "#f0f0f5"
+muted = "#a0a0b0"
+disabled = "#5a5a66"
+faint = "#606070"
+
+# Accents
+accent = "#0d9488"
+accent_hover = "#14b8a6"
+on_accent = "#f0f0f5"
+highlight = "#14b8a6"
+highlight_tint = "#14b8a633"
+logo = "#0f9b8e"
+success = "#5eead4"
+error = "#f87171"
+error_bg = "#5c1d1d"
+# Destructive actions (e.g. Reset)
+danger = "#b91c1c"
+danger_hover = "#dc2626"
+on_danger = "#ffffff"
+backdrop = "#000000a0"
+popover = "#16161ae8"
+popover_border = "#ffffff26"
+
+# Playback controller (over the video)
+overlay_text = "#f0f0f5"
+overlay_muted = "#a0a0b0"
+overlay_hover = "#ffffff1a"
+seek_track = "#000000d8"
+seek_fill = "#14b8a68c"
+seek_hover_line = "#ffffff66"
+playhead = "#ffffff"
+play = "#0f9b8e"
+play_hover = "#14b8a6"
+play_icon = "#ffffff"
+volume_track = "#ffffff33"
+# Split-complementary to the teal play button (hue ~174°): hues 24° and
+# 324°, either side of its complement (354°).
+volume_from = "#f68f4c"
+volume_to = "#ec55b0"
+knob = "#ffffff"
+
+# On the picture itself
+video = "#000000"
+on_video = "#ffffff"
+video_scrim = "#000000a0"
+video_shade = "#00000040"
+video_button = "#00000080"
+video_button_hover = "#14b8a6cc"
+subtitle_text = "#ffffff"
+subtitle_bg = "#000000a6"

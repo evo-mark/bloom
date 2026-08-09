@@ -1,0 +1,166 @@
+//! Colour themes. Each theme is a file in `themes/` (built into the app)
+//! naming a colour for every role the interface draws with. Everything is
+//! drawn with [`colors()`], the active theme's palette.
+
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui::{Rgba, WindowAppearance};
+use serde::Deserialize;
+
+use crate::config::Theme;
+
+/// Every colour role. Values in the files are `"#rrggbb"` or `"#rrggbbaa"`
+/// (gpui reads them).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Palette {
+    // Window chrome.
+    /// Window background (behind the empty state and dialogs).
+    pub background: Rgba,
+    /// Header bar, the sidebar rail and the playback controller.
+    pub header: Rgba,
+    /// Cards: menus, popovers, dialogs.
+    pub surface: Rgba,
+    /// Settings dialog's sidebar.
+    pub sidebar: Rgba,
+    /// Text fields and select buttons.
+    pub field: Rgba,
+    /// Secondary buttons.
+    pub control: Rgba,
+    pub border: Rgba,
+    /// Hovered rows and buttons.
+    pub hover: Rgba,
+
+    // Text.
+    pub text: Rgba,
+    /// Secondary text, icons.
+    pub muted: Rgba,
+    /// Disabled items.
+    pub disabled: Rgba,
+    /// Placeholder text (e.g. "Loading…").
+    pub faint: Rgba,
+
+    // Accents.
+    /// Filled buttons and selections.
+    pub accent: Rgba,
+    pub accent_hover: Rgba,
+    /// Text on [`Palette::accent`].
+    pub on_accent: Rgba,
+    /// Ticks, headings, active tab underline, focus borders, active icons.
+    pub highlight: Rgba,
+    /// Background of selected chips and drop targets.
+    pub highlight_tint: Rgba,
+    pub logo: Rgba,
+    pub success: Rgba,
+    pub error: Rgba,
+    /// Error banner.
+    pub error_bg: Rgba,
+    /// Buttons for destructive actions, and their text.
+    pub danger: Rgba,
+    pub danger_hover: Rgba,
+    pub on_danger: Rgba,
+    /// Dims the player behind modal dialogs.
+    pub backdrop: Rgba,
+    /// Small cards over the video (seek preview, notices).
+    pub popover: Rgba,
+    pub popover_border: Rgba,
+
+    // Playback controller (its background is [`Palette::header`]).
+    pub overlay_text: Rgba,
+    pub overlay_muted: Rgba,
+    pub overlay_hover: Rgba,
+    pub seek_track: Rgba,
+    pub seek_fill: Rgba,
+    pub seek_hover_line: Rgba,
+    pub playhead: Rgba,
+    pub play: Rgba,
+    pub play_hover: Rgba,
+    pub play_icon: Rgba,
+    pub volume_track: Rgba,
+    /// Volume fill gradient.
+    pub volume_from: Rgba,
+    pub volume_to: Rgba,
+    /// Slider knobs.
+    pub knob: Rgba,
+
+    // On the picture itself.
+    /// Behind the video (letterbox) and loading thumbnails.
+    pub video: Rgba,
+    /// Text and icons drawn straight on the video.
+    pub on_video: Rgba,
+    /// Darkening behind text and buttons on the video.
+    pub video_scrim: Rgba,
+    /// Lighter darkening (picture-in-picture hover).
+    pub video_shade: Rgba,
+    /// Picture-in-picture buttons.
+    pub video_button: Rgba,
+    pub video_button_hover: Rgba,
+    /// External subtitle text and its background.
+    pub subtitle_text: Rgba,
+    pub subtitle_bg: Rgba,
+}
+
+static DARK: LazyLock<Palette> = LazyLock::new(|| parse(include_str!("../../themes/dark.toml")));
+static LIGHT: LazyLock<Palette> = LazyLock::new(|| parse(include_str!("../../themes/light.toml")));
+
+fn parse(text: &str) -> Palette {
+    // The files are built in and checked by the tests.
+    toml::from_str(text).expect("built-in theme file is valid")
+}
+
+/// The light theme is in use.
+static LIGHT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The active palette.
+pub(super) fn colors() -> &'static Palette {
+    if LIGHT_ACTIVE.load(Ordering::Relaxed) {
+        &LIGHT
+    } else {
+        &DARK
+    }
+}
+
+/// Switch palettes for the chosen theme, given the desktop's appearance
+/// (used for [`Theme::System`]). Returns `true` if the palette changed.
+pub(super) fn apply(theme: Theme, appearance: WindowAppearance) -> bool {
+    let light = match theme {
+        Theme::Dark => false,
+        Theme::Light => true,
+        Theme::System => matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        ),
+    };
+    LIGHT_ACTIVE.swap(light, Ordering::Relaxed) != light
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_themes_parse() {
+        // Every role present (deny_unknown_fields catches extras).
+        let _ = &*DARK;
+        let _ = &*LIGHT;
+    }
+
+    #[test]
+    fn dark_theme_keeps_the_original_colours() {
+        assert_eq!(DARK.text, gpui::rgb(0xf0f0f5));
+        assert_eq!(DARK.header, gpui::rgb(0x16161a));
+    }
+
+    #[test]
+    fn system_follows_the_desktop() {
+        apply(Theme::System, WindowAppearance::Dark);
+        assert!(!LIGHT_ACTIVE.load(Ordering::Relaxed));
+        assert!(apply(Theme::System, WindowAppearance::Light));
+        assert!(
+            !apply(Theme::Light, WindowAppearance::Dark),
+            "already light"
+        );
+        assert!(apply(Theme::Dark, WindowAppearance::Light));
+    }
+}

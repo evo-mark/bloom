@@ -6,6 +6,7 @@
 //! limited to 5 per IP per 24 hours for unauthenticated use. Requests carry the
 //! search text and the API key; nothing about the user.
 
+use rust_i18n::t;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -113,7 +114,7 @@ impl Client {
             return Err(api_error(status, &body));
         }
         let info: DownloadInfo = serde_json::from_str(&body)
-            .map_err(|e| format!("unexpected download response: {e}"))?;
+            .map_err(|e| t!("opensubtitles.err.download_response", error = e).into_owned())?;
 
         // The link is temporary and pre-authorised: no API headers needed.
         let mut file = self
@@ -123,7 +124,11 @@ impl Client {
             .call()
             .map_err(network_error)?;
         if file.status().as_u16() != 200 {
-            return Err(format!("download failed (HTTP {})", file.status().as_u16()));
+            return Err(t!(
+                "opensubtitles.err.download_failed",
+                status = file.status().as_u16()
+            )
+            .into_owned());
         }
         let bytes = file.body_mut().read_to_vec().map_err(network_error)?;
         Ok(Download {
@@ -135,7 +140,7 @@ impl Client {
 }
 
 fn network_error(e: ureq::Error) -> String {
-    format!("could not reach OpenSubtitles: {e}")
+    t!("opensubtitles.err.unreachable", error = e).into_owned()
 }
 
 /// Turn an error response into a short message (the API puts one in JSON).
@@ -149,11 +154,16 @@ fn api_error(status: u16, body: &str) -> String {
         .ok()
         .and_then(|e| e.message.or_else(|| e.errors.map(|v| v.join("; "))));
     match (status, detail) {
-        (401 | 403, _) => "OpenSubtitles rejected the API key".into(),
+        (401 | 403, _) => t!("opensubtitles.err.rejected_key").into_owned(),
         (406, Some(m)) | (429, Some(m)) => m, // e.g. download quota reached
-        (429, None) => "too many requests to OpenSubtitles; try again shortly".into(),
-        (_, Some(m)) => format!("OpenSubtitles error (HTTP {status}): {m}"),
-        (_, None) => format!("OpenSubtitles error (HTTP {status})"),
+        (429, None) => t!("opensubtitles.err.too_many").into_owned(),
+        (_, Some(m)) => t!(
+            "opensubtitles.err.http_message",
+            status = status,
+            message = m
+        )
+        .into_owned(),
+        (_, None) => t!("opensubtitles.err.http", status = status).into_owned(),
     }
 }
 
@@ -208,8 +218,8 @@ struct DownloadInfo {
 }
 
 fn parse_search(body: &str) -> Result<Vec<SubtitleResult>, String> {
-    let resp: SearchResponse =
-        serde_json::from_str(body).map_err(|e| format!("unexpected search response: {e}"))?;
+    let resp: SearchResponse = serde_json::from_str(body)
+        .map_err(|e| t!("opensubtitles.err.search_response", error = e).into_owned())?;
     Ok(resp
         .data
         .into_iter()
@@ -296,7 +306,7 @@ mod tests {
 
     #[test]
     fn error_messages() {
-        assert_eq!(api_error(401, ""), "OpenSubtitles rejected the API key");
+        assert_eq!(api_error(401, ""), "OpenSubtitles rejected the API key.");
         assert_eq!(
             api_error(
                 406,

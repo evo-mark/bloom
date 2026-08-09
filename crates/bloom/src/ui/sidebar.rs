@@ -1,0 +1,114 @@
+//! The sidebar rail: a full-height column of sections (Home, Videos, …)
+//! down the left of the window, opened and closed by the header's sidebar
+//! toggle. The sections don't lead anywhere yet.
+
+use gpui::{Context, div, prelude::*, px, svg};
+
+use super::PlayerView;
+use super::theme::colors;
+
+/// Width of the open rail.
+pub(super) const RAIL_W: f32 = 56.0;
+/// Each item's (square) button.
+const ITEM: f32 = 40.0;
+
+/// A section of the library, one per rail item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SidebarItem {
+    #[default]
+    Home,
+    Videos,
+    Music,
+    Playlists,
+    Recent,
+}
+
+impl SidebarItem {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Videos,
+        Self::Music,
+        Self::Playlists,
+        Self::Recent,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Videos => "videos",
+            Self::Music => "music",
+            Self::Playlists => "playlists",
+            Self::Recent => "recent",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Home => "icons/home.svg",
+            Self::Videos => "icons/folder-play.svg",
+            Self::Music => "icons/folder-music.svg",
+            Self::Playlists => "icons/playlist.svg",
+            Self::Recent => "icons/history.svg",
+        }
+    }
+}
+
+/// The rail, `width` wide (less than [`RAIL_W`] while it slides). Its items
+/// scroll if the window is too short for them.
+pub(super) fn rail(
+    selected: SidebarItem,
+    width: f32,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let items = SidebarItem::ALL.map(|item| {
+        let on = item == selected;
+        div()
+            .id(item.id())
+            .flex_none()
+            .size(px(ITEM))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            // Tinted behind the selected section.
+            .map(|d| {
+                if on {
+                    d.bg(colors().highlight_tint)
+                } else {
+                    d.hover(|s| s.bg(colors().hover))
+                }
+            })
+            .child(svg().path(item.icon()).size(px(20.)).text_color(if on {
+                colors().highlight
+            } else {
+                colors().muted
+            }))
+            .on_click(cx.listener(move |view, _, _, cx| view.select_sidebar(item, cx)))
+    });
+
+    div()
+        .id("sidebar")
+        .flex_none()
+        .h_full()
+        .w(px(width))
+        // Clips the rail while it slides.
+        .overflow_hidden()
+        // Same as the header and the playback controller.
+        .bg(colors().header)
+        .border_r_1()
+        .border_color(colors().border)
+        .child(
+            div()
+                .id("sidebar-items")
+                .w(px(RAIL_W))
+                .h_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .py_2()
+                .children(items),
+        )
+}

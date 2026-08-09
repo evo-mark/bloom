@@ -7,6 +7,97 @@ use gpui::{AssetSource, SharedString};
 pub struct Assets;
 
 const FILES: &[(&str, &[u8])] = &[
+    // The app logo (also the desktop icon).
+    ("logo.svg", include_bytes!("../../../../logo.svg")),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "icons/clock.svg",
+        include_bytes!("../../assets/icons/clock.svg"),
+    ),
+    (
+        "icons/cog.svg",
+        include_bytes!("../../assets/icons/cog.svg"),
+    ),
+    (
+        "icons/info.svg",
+        include_bytes!("../../assets/icons/info.svg"),
+    ),
+    (
+        "icons/keyboard.svg",
+        include_bytes!("../../assets/icons/keyboard.svg"),
+    ),
+    (
+        "icons/film.svg",
+        include_bytes!("../../assets/icons/film.svg"),
+    ),
+    (
+        "icons/gauge.svg",
+        include_bytes!("../../assets/icons/gauge.svg"),
+    ),
+    (
+        "icons/globe.svg",
+        include_bytes!("../../assets/icons/globe.svg"),
+    ),
+    (
+        "icons/layout.svg",
+        include_bytes!("../../assets/icons/layout.svg"),
+    ),
+    (
+        "icons/library.svg",
+        include_bytes!("../../assets/icons/library.svg"),
+    ),
+    (
+        "icons/play-circle.svg",
+        include_bytes!("../../assets/icons/play-circle.svg"),
+    ),
+    (
+        "icons/record.svg",
+        include_bytes!("../../assets/icons/record.svg"),
+    ),
+    (
+        "icons/remote.svg",
+        include_bytes!("../../assets/icons/remote.svg"),
+    ),
+    (
+        "icons/shield.svg",
+        include_bytes!("../../assets/icons/shield.svg"),
+    ),
+    (
+        "icons/sliders.svg",
+        include_bytes!("../../assets/icons/sliders.svg"),
+    ),
+    (
+        "icons/warning.svg",
+        include_bytes!("../../assets/icons/warning.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    (
+        "icons/home.svg",
+        include_bytes!("../../assets/icons/home.svg"),
+    ),
+    (
+        "icons/folder-play.svg",
+        include_bytes!("../../assets/icons/folder-play.svg"),
+    ),
+    (
+        "icons/folder-music.svg",
+        include_bytes!("../../assets/icons/folder-music.svg"),
+    ),
+    (
+        "icons/playlist.svg",
+        include_bytes!("../../assets/icons/playlist.svg"),
+    ),
+    (
+        "icons/history.svg",
+        include_bytes!("../../assets/icons/history.svg"),
+    ),
     (
         "icons/audio.svg",
         include_bytes!("../../assets/icons/audio.svg"),
@@ -32,6 +123,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/minimize.svg"),
     ),
     (
+        "icons/more.svg",
+        include_bytes!("../../assets/icons/more.svg"),
+    ),
+    (
         "icons/pause.svg",
         include_bytes!("../../assets/icons/pause.svg"),
     ),
@@ -46,6 +141,14 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "icons/pip.svg",
         include_bytes!("../../assets/icons/pip.svg"),
+    ),
+    (
+        "icons/queue.svg",
+        include_bytes!("../../assets/icons/queue.svg"),
+    ),
+    (
+        "icons/settings.svg",
+        include_bytes!("../../assets/icons/settings.svg"),
     ),
     (
         "icons/play.svg",

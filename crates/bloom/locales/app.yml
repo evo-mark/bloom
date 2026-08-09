@@ -1,0 +1,552 @@
+# Bloom interface text (rust-i18n, locale file version 2).
+#
+# Each key maps locale codes to text. en-GB is the fallback: other
+# languages only need the keys whose text differs. %{name} is filled in
+# by the code.
+_version: 2
+
+common.off:
+  en-GB: "Off"
+common.on:
+  en-GB: "On"
+common.remove:
+  en-GB: "Remove"
+common.unknown:
+  en-GB: "Unknown"
+common.loading:
+  en-GB: "Loading…"
+common.cancel:
+  en-GB: "Cancel  (Esc)"
+common.earlier:
+  en-GB: "earlier"
+common.today:
+  en-GB: "today"
+common.yesterday:
+  en-GB: "yesterday"
+common.days_ago:
+  en-GB: "%{n} days ago"
+
+header.playback:
+  en-GB: "Playback ▾"
+header.no_jvm:
+  en-GB: "BD-J (no JVM)"
+
+start.prompt:
+  en-GB: "Open a Blu-ray / UHD folder (containing BDMV) to begin."
+start.open_folder:
+  en-GB: "Open Folder…  (Ctrl+F)"
+start.many_discs:
+  en-GB: "%{folder} contains %{count} discs"
+start.no_bluray:
+  en-GB: "No Blu-ray found in %{folder} (looked for BDMV/index.bdmv up to two folders deep)."
+start.open_folder_prompt:
+  en-GB: "Open Blu-ray folder"
+
+controls.chapter:
+  en-GB: "Chapter %{chapter}"
+
+quick.open_files:
+  en-GB: "Open File(s)"
+quick.open_folder:
+  en-GB: "Open Folder"
+quick.open_disc:
+  en-GB: "Open Disc"
+quick.open_recent:
+  en-GB: "Open Recent"
+quick.shortcuts:
+  en-GB: "Keyboard Shortcuts"
+quick.settings:
+  en-GB: "Settings"
+quick.about:
+  en-GB: "About Bloom"
+quick.nothing_played:
+  en-GB: "Nothing played yet"
+
+recent.stopped_at:
+  en-GB: "Stopped at %{time} · Title %{title}"
+recent.not_started:
+  en-GB: "Not started"
+
+playback.play:
+  en-GB: "Play"
+playback.pause:
+  en-GB: "Pause"
+playback.stop:
+  en-GB: "Stop"
+playback.previous_chapter:
+  en-GB: "Previous Chapter"
+playback.next_chapter:
+  en-GB: "Next Chapter"
+playback.screenshot:
+  en-GB: "Take Screenshot"
+playback.top_menu:
+  en-GB: "Top Menu"
+playback.fullscreen:
+  en-GB: "Fullscreen"
+
+keys.space:
+  en-GB: "Space"
+keys.esc:
+  en-GB: "Esc"
+keys.page_up:
+  en-GB: "Page Up"
+keys.page_down:
+  en-GB: "Page Down"
+
+media.video:
+  en-GB: "Video"
+media.audio:
+  en-GB: "Audio"
+media.subtitles:
+  en-GB: "Subtitles"
+media.no_video_info:
+  en-GB: "No video information."
+media.codec:
+  en-GB: "Codec"
+media.resolution:
+  en-GB: "Resolution"
+media.frame_rate:
+  en-GB: "Frame rate"
+media.disc_audio:
+  en-GB: "Disc audio"
+media.no_audio_tracks:
+  en-GB: "No audio tracks."
+media.secondary_audio:
+  en-GB: "Secondary audio"
+media.add_audio_file:
+  en-GB: "Add audio file…"
+media.add_audio_prompt:
+  en-GB: "Add audio"
+media.offset:
+  en-GB: "Offset"
+media.volume:
+  en-GB: "Volume"
+media.text:
+  en-GB: "Text"
+media.file:
+  en-GB: "File"
+media.open_subtitle_file:
+  en-GB: "Open subtitle file…"
+media.add_subtitles_prompt:
+  en-GB: "Add subtitles"
+media.search_opensubtitles:
+  en-GB: "Search OpenSubtitles…"
+
+resume.title:
+  en-GB: "Continue watching?"
+resume.stopped_at:
+  en-GB: "You stopped at %{time} in title %{title}."
+resume.in_menus:
+  en-GB: "You were in the disc's menus."
+resume.not_now:
+  en-GB: "Not now"
+resume.restart:
+  en-GB: "Start from beginning"
+resume.resume:
+  en-GB: "Resume"
+resume.open_disc:
+  en-GB: "Open disc"
+
+reset.title:
+  en-GB: "Reset all settings?"
+reset.body:
+  en-GB: "Every setting goes back to its default, including language, theme, volume and sound output. Your imported keys, recently played items, and the key file path and OpenSubtitles API key in config.toml are kept. This can't be undone."
+reset.cancel:
+  en-GB: "Cancel"
+reset.confirm:
+  en-GB: "Reset Settings"
+
+pip.release_here:
+  en-GB: "Release to move here"
+pip.playing:
+  en-GB: "Playing in picture-in-picture"
+pip.bring_back:
+  en-GB: "Bring It Back Here"
+pip.unavailable:
+  en-GB: "Picture-in-picture isn't available here"
+
+notice.screenshot_no_folder:
+  en-GB: "Screenshot failed: no folder to save in"
+notice.screenshot_saved:
+  en-GB: "Screenshot saved to %{path}"
+notice.screenshot_failed:
+  en-GB: "Screenshot failed: %{error}"
+
+error.ffmpeg:
+  en-GB: "FFmpeg unavailable, video disabled: %{error}"
+error.playback_thread:
+  en-GB: "Failed to start playback thread: %{error}"
+error.load_subtitles:
+  en-GB: "Could not load subtitles: %{error}"
+error.save_settings:
+  en-GB: "Could not save settings: %{error}"
+error.play_audio_file:
+  en-GB: "Could not play audio file: %{error}"
+error.nothing_playing:
+  en-GB: "Nothing playing"
+
+settings.title:
+  en-GB: "Settings"
+settings.group.app:
+  en-GB: "App"
+settings.group.media:
+  en-GB: "Media"
+settings.group.system:
+  en-GB: "System"
+settings.page.general:
+  en-GB: "General"
+settings.page.interface:
+  en-GB: "Interface"
+settings.page.privacy:
+  en-GB: "Privacy"
+settings.page.controls:
+  en-GB: "Controls"
+settings.page.playback:
+  en-GB: "Playback"
+settings.page.video:
+  en-GB: "Video"
+settings.page.audio:
+  en-GB: "Audio"
+settings.page.subtitles:
+  en-GB: "Subtitles"
+settings.page.library:
+  en-GB: "Library"
+settings.page.network:
+  en-GB: "Network"
+settings.page.performance:
+  en-GB: "Performance"
+settings.page.recording:
+  en-GB: "Recording"
+settings.empty:
+  en-GB: "No settings here yet."
+settings.appearance:
+  en-GB: "Appearance"
+settings.language:
+  en-GB: "Language"
+settings.language_info:
+  en-GB: "The language Bloom's menus and settings are shown in."
+settings.theme:
+  en-GB: "Theme"
+settings.theme_info:
+  en-GB: "Bloom's colours. \"System\" follows your desktop's light or dark setting."
+  en-US: "Bloom's colors. \"System\" follows your desktop's light or dark setting."
+settings.theme.dark:
+  en-GB: "Dark"
+settings.theme.light:
+  en-GB: "Light"
+settings.theme.system:
+  en-GB: "System"
+settings.startup:
+  en-GB: "Startup"
+settings.check_updates:
+  en-GB: "Check for updates automatically"
+settings.check_updates_info:
+  en-GB: "When Bloom starts, look online for a newer version and let you know if there is one. Nothing is downloaded or installed without asking."
+settings.advanced:
+  en-GB: "Advanced Options"
+settings.reset_all:
+  en-GB: "Reset all settings"
+settings.reset_all_info:
+  en-GB: "Put every setting back to how it was when Bloom was first installed. You'll be asked to confirm first."
+settings.reset:
+  en-GB: "Reset"
+settings.window:
+  en-GB: "Window"
+settings.always_on_top:
+  en-GB: "Keep window on top"
+settings.always_on_top_info:
+  en-GB: "Keep Bloom above your other windows, even when you switch to another app."
+settings.filename_in_title:
+  en-GB: "Show filename in title"
+settings.filename_in_title_info:
+  en-GB: "Show the name of what's playing in the window's title bar and in your desktop's window list."
+settings.remember_window:
+  en-GB: "Remember window size and position"
+settings.remember_window_info:
+  en-GB: "Open Bloom at the same size and place on screen as when you last closed it."
+settings.fit_to_video:
+  en-GB: "Resize window to fit video"
+settings.fit_to_video_info:
+  en-GB: "Change the window's size to match the video when playback starts. \"Never\" keeps the size you've chosen."
+settings.fit.never:
+  en-GB: "Never"
+settings.fit.always:
+  en-GB: "Always"
+settings.playback_controls:
+  en-GB: "Playback Controls"
+settings.start_compact:
+  en-GB: "Start in compact mode"
+settings.start_compact_info:
+  en-GB: "Open Bloom with the smaller playback controls instead of the full control bar."
+settings.auto_hide:
+  en-GB: "Auto-hide controls"
+settings.auto_hide_info:
+  en-GB: "Hide the playback controls when the pointer stops moving, so they don't cover the picture."
+settings.auto_hide.fullscreen:
+  en-GB: "In Fullscreen Only"
+settings.auto_hide.always:
+  en-GB: "Always"
+settings.auto_hide.never:
+  en-GB: "Never"
+settings.hide_after:
+  en-GB: "Hide after"
+settings.hide_after_info:
+  en-GB: "How long the pointer must stay still before the controls hide. At 0 s they hide as soon as it stops."
+settings.pause_minimised:
+  en-GB: "Pause video when minimised"
+  en-US: "Pause video when minimized"
+settings.pause_minimised_info:
+  en-GB: "Pause playback while Bloom's window is minimised or out of sight, and carry on when it comes back. Not while the mini-player is open."
+  en-US: "Pause playback while Bloom's window is minimized or out of sight, and resume when it comes back. Not while the mini-player is open."
+settings.seconds:
+  en-GB: "%{n} s"
+settings.smooth_motion:
+  en-GB: "Smooth motion"
+settings.smooth_motion_info:
+  en-GB: "Makes movement look smoother, especially when the camera pans. Turn it off if the picture looks blurry to you."
+settings.sound_output:
+  en-GB: "Sound output"
+settings.sound_output_info:
+  en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
+settings.system_default:
+  en-GB: "System default"
+settings.not_connected:
+  en-GB: "%{name} (not connected)"
+settings.restart_playback:
+  en-GB: "Restart playback"
+settings.restart_playback_info:
+  en-GB: "Pick up where you left off when you open Bloom. \"Ask\" lets you choose each time."
+settings.restart.always:
+  en-GB: "Always"
+settings.restart.ask:
+  en-GB: "Ask"
+settings.restart.never:
+  en-GB: "Never"
+settings.screenshot_folder:
+  en-GB: "Screenshot folder"
+settings.screenshot_folder_info:
+  en-GB: "Where screenshots are saved. Press S while watching to take one."
+settings.no_folder:
+  en-GB: "No folder available"
+settings.default:
+  en-GB: "(default)"
+settings.use_default:
+  en-GB: "Use Default"
+settings.change:
+  en-GB: "Change…"
+settings.choose_screenshot_folder:
+  en-GB: "Choose screenshot folder"
+
+keys.aacs_title:
+  en-GB: "AACS key file"
+keys.aacs_info:
+  en-GB: "Most Blu-ray discs are copy-protected and need a key file to play. Bloom doesn't come with one: add your own KEYDB.cfg file here."
+keys.bdplus_title:
+  en-GB: "BD+ files"
+keys.bdplus_info:
+  en-GB: "Some discs have an extra layer of protection called BD+. To play them, add your vm0 folder here."
+keys.private_copy:
+  en-GB: "Bloom keeps its own private copy, so you can delete or move the original. Changes apply the next time you open a disc."
+keys.aacs_from_config:
+  en-GB: "Using %{path} (set in Bloom's config file)."
+keys.aacs_added.one:
+  en-GB: "Added %{when}. Contains keys for %{count} disc."
+keys.aacs_added.other:
+  en-GB: "Added %{when}. Contains keys for %{count} discs."
+keys.aacs_none:
+  en-GB: "No key file added yet. Most shop-bought discs won't play without one."
+  en-US: "No key file added yet. Most store-bought discs won't play without one."
+keys.bdplus_overridden:
+  en-GB: "Added, but the files in %{path} are being used instead."
+keys.bdplus_added.one:
+  en-GB: "Added %{when}. Contains %{count} file."
+keys.bdplus_added.other:
+  en-GB: "Added %{when}. Contains %{count} files."
+keys.bdplus_system:
+  en-GB: "Using the files in %{path}."
+keys.bdplus_none:
+  en-GB: "Not added. A few discs need these to play."
+keys.adding:
+  en-GB: "Adding…"
+keys.add_key_file:
+  en-GB: "Add key file…"
+keys.replace_key_file:
+  en-GB: "Replace key file…"
+keys.add_folder:
+  en-GB: "Add folder…"
+keys.replace_folder:
+  en-GB: "Replace folder…"
+keys.saved_in:
+  en-GB: "Saved in %{path}"
+keys.import_prompt:
+  en-GB: "Import"
+keys.key_file_added:
+  en-GB: "Key file added."
+keys.bdplus_added_notice:
+  en-GB: "BD+ files added."
+keys.used_next_time:
+  en-GB: "%{done} They'll be used the next time a disc is opened."
+keys.key_file_removed:
+  en-GB: "Key file removed."
+keys.bdplus_removed:
+  en-GB: "BD+ files removed."
+keys.err.no_data_dir:
+  en-GB: "No data folder is available."
+keys.err.not_a_file:
+  en-GB: "%{path} is not a file."
+keys.err.too_large:
+  en-GB: "%{path} is too large to be a key file."
+keys.err.not_key_file:
+  en-GB: "%{path} doesn't look like a key file. Choose your KEYDB.cfg file."
+keys.err.read:
+  en-GB: "Cannot read %{path}: %{error}"
+keys.err.save:
+  en-GB: "Cannot save keys to %{path}: %{error}"
+keys.err.remove:
+  en-GB: "Cannot remove %{path}: %{error}"
+keys.err.create:
+  en-GB: "Cannot create %{path}: %{error}"
+keys.err.secure:
+  en-GB: "Cannot secure %{path}: %{error}"
+keys.err.bad_path:
+  en-GB: "Bad storage path."
+
+bdplus.err.missing_file:
+  en-GB: "%{path} is missing a file BD+ needs (%{file})."
+bdplus.err.not_found:
+  en-GB: "No BD+ files found in %{path}. Choose your vm0 folder."
+bdplus.err.read:
+  en-GB: "Cannot read %{path}: %{error}"
+bdplus.err.write:
+  en-GB: "Cannot write %{path}: %{error}"
+bdplus.err.replace:
+  en-GB: "Cannot replace %{path}: %{error}"
+bdplus.err.save:
+  en-GB: "Cannot save %{path}: %{error}"
+bdplus.err.too_large:
+  en-GB: "%{path} is too large to be a BD+ vm0 folder."
+
+screenshot.err.frame_size:
+  en-GB: "Unexpected frame size."
+screenshot.err.create:
+  en-GB: "Cannot create %{path}: %{error}"
+screenshot.err.save:
+  en-GB: "Cannot save %{path}: %{error}"
+screenshot.err.no_frame:
+  en-GB: "No frame to save."
+
+subfile.err.read:
+  en-GB: "Cannot read %{path}: %{error}"
+subfile.err.no_cache:
+  en-GB: "No cache folder is available."
+subfile.err.create:
+  en-GB: "Cannot create %{path}: %{error}"
+subfile.err.bad_name:
+  en-GB: "Bad subtitle file name."
+subfile.err.save:
+  en-GB: "Cannot save %{path}: %{error}"
+subfile.err.unsupported:
+  en-GB: "%{name}: not a supported subtitle format"
+subfile.err.parse:
+  en-GB: "%{name}: %{error}"
+subfile.err.empty:
+  en-GB: "%{name}: no subtitles found"
+
+opensubtitles.title:
+  en-GB: "Search OpenSubtitles"
+opensubtitles.search:
+  en-GB: "Search"
+opensubtitles.language_only:
+  en-GB: "%{language} only"
+opensubtitles.searching:
+  en-GB: "Searching…"
+opensubtitles.downloading:
+  en-GB: "Downloading %{name}…"
+opensubtitles.no_results:
+  en-GB: "No subtitles found."
+opensubtitles.no_key:
+  en-GB: "No OpenSubtitles API key. Add it to config.toml under [opensubtitles] api_key, or set BLOOM_OPENSUBTITLES_API_KEY."
+opensubtitles.downloads:
+  en-GB: "%{count} downloads"
+opensubtitles.hearing_impaired:
+  en-GB: "Hearing impaired"
+opensubtitles.footer:
+  en-GB: "Subtitles from opensubtitles.com. Downloads count against your daily allowance."
+opensubtitles.err.unreachable:
+  en-GB: "Could not reach OpenSubtitles: %{error}"
+opensubtitles.err.rejected_key:
+  en-GB: "OpenSubtitles rejected the API key."
+opensubtitles.err.too_many:
+  en-GB: "Too many requests to OpenSubtitles. Try again shortly."
+opensubtitles.err.http_message:
+  en-GB: "OpenSubtitles error (HTTP %{status}): %{message}"
+opensubtitles.err.http:
+  en-GB: "OpenSubtitles error (HTTP %{status})"
+opensubtitles.err.download_response:
+  en-GB: "Unexpected download response: %{error}"
+opensubtitles.err.download_failed:
+  en-GB: "Download failed (HTTP %{status})"
+opensubtitles.err.search_response:
+  en-GB: "Unexpected search response: %{error}"
+
+about.title:
+  en-GB: "About"
+about.version:
+  en-GB: "Version %{version}"
+about.tagline:
+  en-GB: "Blu-ray and UHD Blu-ray player for Linux with full menu support."
+about.no_keys:
+  en-GB: "Bloom does not include decryption keys. libaacs and libbdplus use keys you provide."
+about.system_libraries:
+  en-GB: "System libraries"
+about.rust_crates:
+  en-GB: "Rust crates"
+about.loaded:
+  en-GB: "loaded"
+about.not_found:
+  en-GB: "not found"
+about.on_demand:
+  en-GB: "loaded on demand"
+about.system:
+  en-GB: "system"
+about.lib.libbluray:
+  en-GB: "Disc access, menus (HDMV / BD-J)"
+about.lib.ffmpeg:
+  en-GB: "Demuxing, decoding, conversion"
+about.lib.libaacs:
+  en-GB: "AACS decryption with your own keys"
+about.lib.libbdplus:
+  en-GB: "BD+ decryption with your own keys"
+about.lib.java:
+  en-GB: "BD-J menus"
+about.lib.audio:
+  en-GB: "Audio output"
+about.crate.gpui:
+  en-GB: "User interface"
+about.crate.libbluray-sys:
+  en-GB: "libbluray bindings"
+about.crate.ffmpeg-next:
+  en-GB: "FFmpeg bindings"
+about.crate.cpal:
+  en-GB: "Audio output"
+about.crate.image:
+  en-GB: "Image buffers"
+about.crate.async-channel:
+  en-GB: "UI event channels"
+about.crate.clap:
+  en-GB: "Command line"
+about.crate.serde:
+  en-GB: "Settings serialisation"
+  en-US: "Settings serialization"
+about.crate.toml:
+  en-GB: "Settings files"
+about.crate.directories:
+  en-GB: "XDG paths"
+about.crate.tracing:
+  en-GB: "Logging"
+about.crate.anyhow:
+  en-GB: "Error handling"
+about.crate.thiserror:
+  en-GB: "Error types"
+about.crate.rust-i18n:
+  en-GB: "Translations"

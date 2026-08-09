@@ -17,6 +17,10 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
 
+// Interface text, from `locales/app.yml`. Text missing in the chosen
+// language falls back to British English.
+rust_i18n::i18n!("locales", fallback = "en-GB");
+
 /// Bloom — Blu-ray / UHD Blu-ray player.
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -49,7 +53,42 @@ fn main() -> Result<()> {
     if cli.keydb.is_some() {
         config.keydb = cli.keydb.clone();
     }
+    rust_i18n::set_locale(config.general.language.code());
 
     ui::run(config, cli);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_i18n::t;
+
+    #[test]
+    fn translations() {
+        // British English is the source text.
+        assert_eq!(
+            t!("about.crate.serde", locale = "en-GB"),
+            "Settings serialisation"
+        );
+        // US English overrides only where it differs...
+        assert_eq!(
+            t!("about.crate.serde", locale = "en-US"),
+            "Settings serialization"
+        );
+        // ...and falls back to British English everywhere else.
+        assert_eq!(t!("quick.open_folder", locale = "en-US"), "Open Folder");
+        // A key can also prefix others ("settings.theme" / "settings.theme.dark").
+        assert_eq!(t!("settings.theme", locale = "en-GB"), "Theme");
+        assert_eq!(t!("settings.theme.dark", locale = "en-GB"), "Dark");
+        // Placeholders are filled in.
+        assert_eq!(
+            t!(
+                "start.many_discs",
+                locale = "en-GB",
+                folder = "Box Set",
+                count = 5
+            ),
+            "Box Set contains 5 discs"
+        );
+    }
 }

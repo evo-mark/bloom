@@ -3,21 +3,23 @@
 
 use std::path::PathBuf;
 
-/// Crates listed in About, with what Bloom uses them for.
-const CRATES: &[(&str, &str)] = &[
-    ("gpui", "User interface"),
-    ("libbluray-sys", "libbluray bindings"),
-    ("ffmpeg-next", "FFmpeg bindings"),
-    ("cpal", "Audio output"),
-    ("image", "Image buffers"),
-    ("async-channel", "UI event channels"),
-    ("clap", "Command line"),
-    ("serde", "Settings serialisation"),
-    ("toml", "Settings files"),
-    ("directories", "XDG paths"),
-    ("tracing", "Logging"),
-    ("anyhow", "Error handling"),
-    ("thiserror", "Error types"),
+/// Crates listed in About. What each is used for is translated:
+/// `about.crate.<name>` in `locales/app.yml`.
+const CRATES: &[&str] = &[
+    "gpui",
+    "libbluray-sys",
+    "ffmpeg-next",
+    "cpal",
+    "image",
+    "async-channel",
+    "clap",
+    "serde",
+    "toml",
+    "directories",
+    "tracing",
+    "anyhow",
+    "thiserror",
+    "rust-i18n",
 ];
 
 fn main() {
@@ -26,10 +28,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", lock_path.display());
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_default();
 
-    let mut out = String::from("pub const CRATES: &[(&str, &str, &str)] = &[\n");
-    for (name, purpose) in CRATES {
+    let mut out = String::from("pub const CRATES: &[(&str, &str)] = &[\n");
+    for name in CRATES {
         let version = locked_version(&lock, name).unwrap_or_else(|| "?".into());
-        out.push_str(&format!("    ({name:?}, {version:?}, {purpose:?}),\n"));
+        out.push_str(&format!("    ({name:?}, {version:?}),\n"));
     }
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("crates.rs");

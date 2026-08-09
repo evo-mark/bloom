@@ -1,13 +1,18 @@
-//! The "Bloom" header menu (now playing, version, About) and the About dialog.
+//! Recent-item rows (for the quick menu's "Open Recent") and the About
+//! dialog.
+
+use std::borrow::Cow;
 
 use bloom_disc::DiscInfo;
+use rust_i18n::t;
 use std::path::PathBuf;
 
 use bloom_engine::PlaybackPosition;
-use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, rgb, svg};
+use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, svg};
 
 use super::PlayerView;
-use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, backdrop, card, text_button};
+use super::overlay::{backdrop, card, close_button};
+use super::theme::colors;
 
 mod deps {
     include!(concat!(env!("OUT_DIR"), "/crates.rs"));
@@ -15,16 +20,7 @@ mod deps {
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What the dropdown shows under "Now playing".
-pub(super) struct NowPlaying {
-    pub title: SharedString,
-    /// Source path.
-    pub source: Option<SharedString>,
-    /// e.g. "Title 1 · Chapter 3 · 0:10:05" or "In menus".
-    pub detail: Option<SharedString>,
-}
-
-/// A row of the "Recent" list.
+/// A row of the "Open Recent" list.
 pub(super) struct RecentItem {
     pub source: PathBuf,
     pub name: SharedString,
@@ -35,88 +31,11 @@ pub(super) struct RecentItem {
     pub resume: Option<PlaybackPosition>,
 }
 
-/// Dropdown anchored under the "Bloom" button.
-pub(super) fn dropdown(
-    now: NowPlaying,
-    recent: Vec<RecentItem>,
-    top: f32,
+pub(super) fn recent_row(
+    i: usize,
+    item: RecentItem,
     cx: &mut Context<PlayerView>,
-) -> impl IntoElement {
-    let section_label = |s: &'static str| div().text_xs().text_color(rgb(MUTED)).child(s);
-    let recent_rows: Vec<_> = recent
-        .into_iter()
-        .enumerate()
-        .map(|(i, item)| recent_row(i, item, cx))
-        .collect();
-
-    let menu = card("app-menu")
-        .absolute()
-        .top(px(top))
-        .left(px(8.))
-        .w(px(320.))
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .child(section_label("Now playing"))
-                .child(div().text_color(rgb(TEXT)).child(now.title))
-                .when_some(now.detail, |d, s| {
-                    d.child(div().text_sm().text_color(rgb(MUTED)).child(s))
-                })
-                .when_some(now.source, |d, s| {
-                    d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(s))
-                }),
-        )
-        .when(!recent_rows.is_empty(), |d| {
-            d.child(div().h(px(1.)).bg(rgb(BORDER))).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .p_1()
-                    .child(div().px_2().pt_1().pb_1().child(section_label("Recent")))
-                    .children(recent_rows),
-            )
-        })
-        .child(div().h(px(1.)).bg(rgb(BORDER)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .p_1()
-                .child(
-                    div()
-                        .id("menu-about")
-                        .px_3()
-                        .py_1p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .child("About Bloom…")
-                        .on_click(cx.listener(|view, _, _, cx| view.open_about(cx))),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(format!("Version {VERSION}")),
-                ),
-        );
-
-    backdrop(
-        "app-menu-backdrop",
-        false,
-        |view, cx| view.close_app_menu(cx),
-        cx,
-    )
-    .child(menu)
-}
-
-fn recent_row(i: usize, item: RecentItem, cx: &mut Context<PlayerView>) -> Stateful<Div> {
+) -> Stateful<Div> {
     let (name, detail, icon) = (item.name.clone(), item.detail.clone(), item.icon);
     div()
         .id(("recent", i))
@@ -127,13 +46,13 @@ fn recent_row(i: usize, item: RecentItem, cx: &mut Context<PlayerView>) -> State
         .py_1p5()
         .rounded_md()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(|s| s.bg(colors().hover))
         .child(
             svg()
                 .path(icon)
                 .size(px(18.))
                 .flex_none()
-                .text_color(rgb(MUTED)),
+                .text_color(colors().muted),
         )
         .child(
             div()
@@ -145,7 +64,7 @@ fn recent_row(i: usize, item: RecentItem, cx: &mut Context<PlayerView>) -> State
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(colors().muted)
                         .truncate()
                         .child(detail),
                 ),
@@ -159,41 +78,46 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
     // disc has been opened.
     let loaded = |found: Option<bool>| -> SharedString {
         match found {
-            Some(true) => "loaded".into(),
-            Some(false) => "not found".into(),
-            None => "loaded on demand".into(),
+            Some(true) => t!("about.loaded").into(),
+            Some(false) => t!("about.not_found").into(),
+            None => t!("about.on_demand").into(),
         }
     };
-    let mut system: Vec<(SharedString, SharedString, &str)> = vec![(
+    let mut system: Vec<(SharedString, SharedString, SharedString)> = vec![(
         "libbluray".into(),
         bloom_disc::libbluray_version().into(),
-        "Disc access, menus (HDMV / BD-J)",
+        t!("about.lib.libbluray").into(),
     )];
     system.extend(
         bloom_media::ffmpeg_versions()
             .into_iter()
-            .map(|(lib, v)| (lib.into(), v.into(), "Demuxing, decoding, conversion")),
+            .map(|(lib, v)| (lib.into(), v.into(), t!("about.lib.ffmpeg").into())),
     );
     system.push((
         "libaacs".into(),
         loaded(disc.map(|d| d.aacs.library_found)),
-        "AACS decryption with your own keys",
+        t!("about.lib.libaacs").into(),
     ));
     system.push((
         "libbdplus".into(),
         loaded(disc.map(|d| d.bdplus.library_found)),
-        "BD+ decryption with your own keys",
+        t!("about.lib.libbdplus").into(),
     ));
     system.push((
         "Java (libbluray BD-J)".into(),
         loaded(disc.map(|d| d.bdj_handled)),
-        "BD-J menus",
+        t!("about.lib.java").into(),
     ));
-    system.push(("PipeWire / ALSA".into(), "system".into(), "Audio output"));
+    system.push((
+        "PipeWire / ALSA".into(),
+        t!("about.system").into(),
+        t!("about.lib.audio").into(),
+    ));
 
-    let crates = deps::CRATES
-        .iter()
-        .map(|(name, version, purpose)| ((*name).into(), (*version).into(), *purpose));
+    let crates = deps::CRATES.iter().map(|(name, version)| {
+        let purpose = t!(format!("about.crate.{name}"));
+        ((*name).into(), (*version).into(), purpose.into())
+    });
 
     let body = div()
         .id("about-body")
@@ -210,19 +134,21 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                 .flex_col()
                 .gap_1()
                 .child(div().text_2xl().child("Bloom"))
-                .child(div().text_color(rgb(MUTED)).child(format!("Version {VERSION}")))
                 .child(
                     div()
-                        .pt_2()
-                        .text_sm()
-                        .child("Blu-ray and UHD Blu-ray player for Linux with full menu support."),
+                        .text_color(colors().muted)
+                        .child(t!("about.version", version = VERSION)),
                 )
-                .child(div().text_sm().text_color(rgb(MUTED)).child(
-                    "Bloom does not include decryption keys. libaacs and libbdplus use keys you provide.",
-                )),
+                .child(div().pt_2().text_sm().child(t!("about.tagline")))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(t!("about.no_keys")),
+                ),
         )
-        .child(table("System libraries", system))
-        .child(table("Rust crates", crates.collect()));
+        .child(table(t!("about.system_libraries"), system))
+        .child(table(t!("about.rust_crates"), crates.collect()));
 
     let dialog = card("about-card")
         .w(px(640.))
@@ -234,9 +160,9 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                 .items_center()
                 .px_6()
                 .pt_4()
-                .child(div().flex_1().text_lg().child("About"))
+                .child(div().flex_1().text_lg().child(t!("about.title")))
                 .child(
-                    text_button("close-about", "Close  (Esc)")
+                    close_button("close-about")
                         .on_click(cx.listener(|view, _, _, cx| view.close_about(cx))),
                 ),
         )
@@ -250,8 +176,8 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
 }
 
 fn table(
-    heading: &'static str,
-    rows: Vec<(SharedString, SharedString, &'static str)>,
+    heading: Cow<'static, str>,
+    rows: Vec<(SharedString, SharedString, SharedString)>,
 ) -> impl IntoElement {
     div()
         .flex()
@@ -261,9 +187,9 @@ fn table(
                 .pb_1()
                 .mb_1()
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(colors().border)
                 .text_sm()
-                .text_color(rgb(TEAL))
+                .text_color(colors().highlight)
                 .child(heading),
         )
         .children(rows.into_iter().map(|(name, version, purpose)| {
@@ -277,14 +203,14 @@ fn table(
                     div()
                         .w(px(110.))
                         .flex_none()
-                        .text_color(rgb(MUTED))
+                        .text_color(colors().muted)
                         .child(version),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_color(rgb(MUTED))
+                        .text_color(colors().muted)
                         .child(purpose),
                 )
         }))

@@ -1,5 +1,8 @@
 //! Main player window: disc picker, video surface, menu overlays, status bar.
 
+use std::borrow::Cow;
+
+use rust_i18n::t;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,11 +19,11 @@ use bloom_media::{AudioDevice, FfmpegSink, VideoFrame};
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, SharedString, Size, Subscription, Task,
-    Window, WindowHandle, div, img, prelude::*, px, rgb, svg,
+    Window, WindowHandle, div, img, prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
-use super::app_menu::{self, NowPlaying, RecentItem};
+use super::app_menu::{self, RecentItem};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::hover::{self, HoverFilter};
@@ -29,14 +32,18 @@ use super::media_menu::{
     SubtitlePick, language_name,
 };
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
-use super::overlay::{self, ACCENT, HOVER, MUTED, TEAL, TEXT, text_button};
+use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
 use super::playback_menu::{self, PlaybackMenuModel};
 use super::previews::SeekPreviews;
+use super::quick_menu::{self, QuickMenu};
 use super::resume_prompt;
 use super::settings::{self, KeySection, KeysState, SettingsPage};
+use super::sidebar::{self, SidebarItem};
+use super::theme::{self, colors};
+use super::title_bar::{self, SidebarToggle};
 use super::*;
-use crate::config::{Config, RestartPlayback};
+use crate::config::{AutoHide, Config, Language, RestartPlayback, Theme};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
 use crate::screenshot;
@@ -120,13 +127,11 @@ pub struct PlayerView {
     config_path: Option<PathBuf>,
     /// Where the "Restart playback" session is saved.
     session_path: Option<PathBuf>,
-    /// Recently played sources (Bloom menu) and where they're saved.
+    /// Recently played sources (quick menu "Open Recent") and where they're saved.
     recent: Recent,
     recent_path: Option<PathBuf>,
     /// Open settings page, if the settings panel is shown.
     settings: Option<SettingsPage>,
-    /// The "Bloom" header dropdown is open.
-    app_menu_open: bool,
     /// The "Playback" header dropdown is open.
     playback_menu_open: bool,
     /// Window is fullscreen (cached each render): the header then floats
@@ -136,6 +141,18 @@ pub struct PlayerView {
     pointer_at_top: bool,
     /// The About dialog is open.
     about_open: bool,
+    /// Settings pages whose "Advanced Options" are expanded.
+    advanced_open: std::collections::HashSet<SettingsPage>,
+    /// The page whose "Advanced Options" are opening or closing, and that
+    /// animation's generation.
+    advanced_animation: Option<(SettingsPage, u32)>,
+    _advanced_timer: Option<Task<()>>,
+    /// "Reset all settings?" is being asked.
+    reset_confirm: bool,
+    /// Where each settings slider is on screen (by id), set while drawing.
+    slider_bounds: settings::SliderBounds,
+    /// The settings slider being dragged.
+    slider_drag: Option<settings::SliderDrag>,
     /// Which settings select has its option list open.
     open_select: Option<&'static str>,
     /// Settings → Keys.
@@ -204,8 +221,25 @@ pub struct PlayerView {
     clock: Option<(Duration, Instant)>,
     /// The volume slider's on-screen bounds (set during paint).
     volume_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// The seek bar's on-screen bounds (set while drawing the controller).
+    seek_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// Whether the sidebar rail is open (and its toggle's animation).
+    sidebar: SidebarToggle,
+    /// The rail's selected section.
+    sidebar_item: SidebarItem,
+    /// Width the rail takes from the window this frame (it slides).
+    rail_space: f32,
+    /// The quick ("more") menu, while open.
+    quick_menu: Option<QuickMenu>,
     session_saved: Instant,
     _quit: Subscription,
+    /// The desktop's light/dark preference (for the "System" theme).
+    appearance: gpui::WindowAppearance,
+    _appearance: Subscription,
+    /// "Pause video when minimised" paused playback, so it carries on when
+    /// the window is back.
+    paused_while_hidden: bool,
+    _visibility: Subscription,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
@@ -241,6 +275,16 @@ impl PlayerView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let appearance = window.appearance();
+        theme::apply(config.general.theme, appearance);
+        // Follow the desktop switching between light and dark.
+        let _appearance = cx.observe_window_appearance(window, |view, window, cx| {
+            view.appearance = window.appearance();
+            view.apply_theme(cx);
+        });
+        let _visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            view.window_visibility_changed(visibility.is_visible(), cx);
+        });
         // Record where we were, so "Restart playback" can continue from here.
         let _quit = cx.on_app_quit(|view, _| {
             view.save_session();
@@ -255,11 +299,16 @@ impl PlayerView {
             recent,
             recent_path,
             settings: None,
-            app_menu_open: false,
             playback_menu_open: false,
             fullscreen: false,
             pointer_at_top: false,
             about_open: false,
+            advanced_open: Default::default(),
+            advanced_animation: None,
+            _advanced_timer: None,
+            reset_confirm: false,
+            slider_bounds: Default::default(),
+            slider_drag: None,
             open_select: None,
             keys: KeysState::default(),
             select_closed: None,
@@ -294,8 +343,17 @@ impl PlayerView {
             loading_secondary: None,
             clock: None,
             volume_bounds: Rc::default(),
+            seek_bounds: Rc::default(),
+            sidebar: SidebarToggle::default(),
+            sidebar_item: SidebarItem::default(),
+            rail_space: 0.0,
+            quick_menu: None,
             session_saved: Instant::now(),
             _quit,
+            appearance,
+            _appearance,
+            paused_while_hidden: false,
+            _visibility,
             focus,
             engine: None,
             _events: None,
@@ -325,13 +383,7 @@ impl PlayerView {
         let mut discs = find_discs(&path);
         match discs.len() {
             0 => {
-                self.error = Some(
-                    format!(
-                        "No Blu-ray found in {} (looked for BDMV/index.bdmv up to two folders deep).",
-                        path.display()
-                    )
-                    .into(),
-                );
+                self.error = Some(t!("start.no_bluray", folder = path.display()).into());
                 cx.notify();
             }
             1 => self.start(discs.remove(0), start, cx),
@@ -372,7 +424,7 @@ impl PlayerView {
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
-                    self.error = Some(format!("FFmpeg unavailable, video disabled: {e}").into());
+                    self.error = Some(t!("error.ffmpeg", error = e).into());
                     Box::new(NullSink::default())
                 }
             };
@@ -381,7 +433,7 @@ impl PlayerView {
         }) {
             Ok(engine) => self.engine = Some(engine),
             Err(e) => {
-                self.error = Some(format!("failed to start playback thread: {e}").into());
+                self.error = Some(t!("error.playback_thread", error = e).into());
                 cx.notify();
                 return;
             }
@@ -424,6 +476,30 @@ impl PlayerView {
         self.nav.menu_active || self.nav.title == Some(0)
     }
 
+    /// The controller is on screen (or sliding).
+    fn controls_shown(&self) -> bool {
+        !self.controls.hidden()
+    }
+
+    /// How long the controller stays up once the pointer is still (Settings
+    /// → Interface), or `None` if it shouldn't hide by itself right now.
+    fn hide_controls_after(&self) -> Option<Duration> {
+        self.auto_hide_after(self.fullscreen)
+    }
+
+    /// "Auto-hide controls" and "Hide after" for a player that is (or isn't)
+    /// fullscreen: the main window's, or the mini-player's (never
+    /// fullscreen).
+    pub(super) fn auto_hide_after(&self, fullscreen: bool) -> Option<Duration> {
+        let ui = &self.config.interface;
+        let hides = match ui.auto_hide {
+            AutoHide::Always => true,
+            AutoHide::Fullscreen => fullscreen,
+            AutoHide::Never => false,
+        };
+        hides.then(|| Duration::from_secs(ui.hide_after_secs.into()))
+    }
+
     pub(super) fn controls_activity(&mut self, cx: &mut Context<Self>) {
         // No controller over disc menus (it would cover their buttons).
         if self.source.is_none() || self.in_menu() {
@@ -436,7 +512,8 @@ impl PlayerView {
         }
         self._controls_timer = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(wait) = this.update(cx, |v, _| v.controls.hide_in()) else {
+                let Ok(wait) = this.update(cx, |v, _| v.controls.hide_in(v.hide_controls_after()))
+                else {
                     return;
                 };
                 match wait {
@@ -458,6 +535,25 @@ impl PlayerView {
         }));
     }
 
+    /// "Pause video when minimised": pause as the window goes out of sight
+    /// (unless the mini-player has taken over), and carry on when it's back
+    /// if that pause was ours.
+    fn window_visibility_changed(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if visible {
+            if std::mem::take(&mut self.paused_while_hidden) && self.paused {
+                self.send_engine(Command::SetPaused(false));
+                cx.notify();
+            }
+        } else if self.config.interface.pause_when_minimised
+            && self.pip.is_none()
+            && self.engine.is_some()
+            && !self.paused
+        {
+            self.send_engine(Command::SetPaused(true));
+            self.paused_while_hidden = true;
+        }
+    }
+
     pub(super) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         self.send(Command::SetPaused(!self.paused));
         self.controls_activity(cx);
@@ -469,6 +565,7 @@ impl PlayerView {
     }
 
     /// Jump `secs` seconds forward (or back, if negative) in the playlist.
+    #[allow(dead_code)] // TODO: re-wire (keyboard / playback settings)
     pub(super) fn skip(&mut self, secs: i64, cx: &mut Context<Self>) {
         self.controls_activity(cx);
         let Some(info) = &self.playlist else { return };
@@ -498,10 +595,6 @@ impl PlayerView {
     pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
         self.send(Command::PreviousChapter);
         self.controls_activity(cx);
-    }
-
-    pub(super) fn stop_from_controls(&mut self, cx: &mut Context<Self>) {
-        self.stop_by_user(cx);
     }
 
     fn apply_volume(&mut self, cx: &mut Context<Self>) {
@@ -554,12 +647,12 @@ impl PlayerView {
             .video
             .first()
             .map(|v| {
-                let mut rows = vec![("Codec".into(), v.codec().into())];
+                let mut rows = vec![(t!("media.codec").into(), v.codec().into())];
                 if let Some(r) = v.resolution() {
-                    rows.push(("Resolution".into(), r.into()));
+                    rows.push((t!("media.resolution").into(), r.into()));
                 }
                 if let Some(f) = v.frame_rate() {
-                    rows.push(("Frame rate".into(), f.into()));
+                    rows.push((t!("media.frame_rate").into(), f.into()));
                 }
                 rows
             })
@@ -676,7 +769,7 @@ impl PlayerView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Add audio".into()),
+            prompt: Some(t!("media.add_audio_prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -786,21 +879,25 @@ impl PlayerView {
     fn subtitle_choices(&self) -> Vec<SubtitleChoice> {
         let disc_on = self.nav.pg_enabled && !self.external_active;
         let mut choices = vec![SubtitleChoice {
-            label: "Off".into(),
+            label: t!("common.off").into(),
             detail: None,
             checked: !disc_on && !self.external_active,
             pick: SubtitlePick::Off,
         }];
         choices.extend(self.streams.subtitles.iter().map(|t| SubtitleChoice {
             label: language_name(&t.language).into(),
-            detail: Some(format!("#{}{}", t.number, if t.text { " · Text" } else { "" }).into()),
+            detail: Some(if t.text {
+                format!("#{} · {}", t.number, t!("media.text")).into()
+            } else {
+                format!("#{}", t.number).into()
+            }),
             checked: disc_on && self.nav.pg_stream == Some(t.number),
             pick: SubtitlePick::Disc(t.number),
         }));
         if let Some(ext) = &self.external_subs {
             choices.push(SubtitleChoice {
                 label: ext.name.clone().into(),
-                detail: Some("File".into()),
+                detail: Some(t!("media.file").into()),
                 checked: self.external_active,
                 pick: SubtitlePick::External,
             });
@@ -918,7 +1015,7 @@ impl PlayerView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Add subtitles".into()),
+            prompt: Some(t!("media.add_subtitles_prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -939,7 +1036,7 @@ impl PlayerView {
                             view.remember_subtitles(saved);
                         }
                     }
-                    Err(e) => view.error = Some(format!("Could not load subtitles: {e}").into()),
+                    Err(e) => view.error = Some(t!("error.load_subtitles", error = e).into()),
                 }
                 cx.notify();
             });
@@ -956,7 +1053,7 @@ impl PlayerView {
             .map(|code| (code, language_name(code)));
         let has_key = self.config.opensubtitles.api_key().is_some();
         let query = if self.source.is_some() {
-            self.now_playing().title.to_string()
+            self.now_playing_title()
         } else {
             String::new()
         };
@@ -1122,8 +1219,8 @@ impl PlayerView {
                         .px_3()
                         .py_1()
                         .rounded_md()
-                        .bg(gpui::rgba(0x000000a6))
-                        .text_color(rgb(0xffffff))
+                        .bg(colors().subtitle_bg)
+                        .text_color(colors().subtitle_text)
                         .text_size(px(size))
                         .line_height(px(size * 1.25))
                         .text_center()
@@ -1136,14 +1233,19 @@ impl PlayerView {
         )
     }
 
-    /// The seek bar spans the video frame minus the controller's padding.
+    /// The seek bar's width, as last laid out.
     fn bar_width(&self) -> f32 {
-        (self.frame.w - 2.0 * controls::PAD_X).max(1.0)
+        self.seek_bounds
+            .get()
+            .map_or(1.0, |b| f32::from(b.size.width).max(1.0))
     }
 
     /// Window position → fraction along the seek bar.
     fn bar_fraction(&self, pos: gpui::Point<Pixels>) -> f32 {
-        let left = self.frame.x + controls::PAD_X;
+        let left = self
+            .seek_bounds
+            .get()
+            .map_or(0.0, |b| f32::from(b.origin.x));
         ((f32::from(pos.x) - left) / self.bar_width()).clamp(0.0, 1.0)
     }
 
@@ -1222,7 +1324,7 @@ impl PlayerView {
         let Some(image) = self.on_screen.clone().filter(|_| self.source.is_some()) else {
             return;
         };
-        let title = self.now_playing().title.to_string();
+        let title = self.now_playing_title();
         let at = self
             .position
             .filter(|p| {
@@ -1232,12 +1334,14 @@ impl PlayerView {
             })
             .map(|p| p.time);
         let Some(dir) = self.screenshot_dir() else {
-            self.show_notice("Screenshot failed: no folder to save in", cx);
+            self.show_notice(t!("notice.screenshot_no_folder"), cx);
             return;
         };
         let task = cx.background_executor().spawn(async move {
             let size = image.size(0);
-            let bytes = image.as_bytes(0).ok_or("no frame")?;
+            let bytes = image
+                .as_bytes(0)
+                .ok_or_else(|| t!("screenshot.err.no_frame").into_owned())?;
             screenshot::save_in(
                 &dir,
                 bytes,
@@ -1254,11 +1358,11 @@ impl PlayerView {
                     Ok(path) => {
                         tracing::info!(path = %path.display(), "screenshot saved");
                         let shown = screenshot::tilde(&path);
-                        format!("Screenshot saved to {shown}")
+                        t!("notice.screenshot_saved", path = shown)
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "screenshot failed");
-                        format!("Screenshot failed: {e}")
+                        t!("notice.screenshot_failed", error = e)
                     }
                 };
                 view.show_notice(message, cx);
@@ -1320,7 +1424,7 @@ impl PlayerView {
 
     /// Reopen a recent source where it was left.
     pub(super) fn open_recent(&mut self, item: &RecentItem, cx: &mut Context<Self>) {
-        self.app_menu_open = false;
+        self.quick_menu = None;
         let start = item.resume.map_or(StartMode::FirstPlay, StartMode::Resume);
         self.open(item.source.clone(), start, cx);
     }
@@ -1338,10 +1442,13 @@ impl PlayerView {
                     source: e.source.clone(),
                     name: e.display_name().into(),
                     detail: match resume {
-                        Some(p) => {
-                            format!("Stopped at {} · Title {}", format_time(p.time), p.title)
-                        }
-                        None => "Not started".to_string(),
+                        Some(p) => t!(
+                            "recent.stopped_at",
+                            time = format_time(p.time),
+                            title = p.title
+                        )
+                        .into_owned(),
+                        None => t!("recent.not_started").into_owned(),
                     }
                     .into(),
                     icon: SourceKind::of(&e.source).icon(),
@@ -1360,7 +1467,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.app_menu_open = false;
+        self.quick_menu = None;
         self.playback_menu_open = false;
         self.settings.get_or_insert_default();
         self.keys.aacs.message = None;
@@ -1426,7 +1533,7 @@ impl PlayerView {
             false,
             |view| &mut view.keys.aacs,
             |path| keys::import(&path),
-            "Key file added.",
+            t!("keys.key_file_added").into(),
             cx,
         );
     }
@@ -1436,7 +1543,7 @@ impl PlayerView {
             true,
             |view| &mut view.keys.bdplus,
             |path| bdplus::import(&path),
-            "BD+ files added.",
+            t!("keys.bdplus_added_notice").into(),
             cx,
         );
     }
@@ -1448,14 +1555,14 @@ impl PlayerView {
         folder: bool,
         section: fn(&mut Self) -> &mut KeySection<T>,
         import: fn(PathBuf) -> Result<T, String>,
-        done: &'static str,
+        done: SharedString,
         cx: &mut Context<Self>,
     ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,
             multiple: false,
-            prompt: Some("Import".into()),
+            prompt: Some(t!("keys.import_prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -1479,11 +1586,7 @@ impl PlayerView {
                 s.busy = false;
                 match result {
                     Ok(info) => {
-                        s.message = Some((
-                            true,
-                            format!("{done} They'll be used the next time a disc is opened.")
-                                .into(),
-                        ));
+                        s.message = Some((true, t!("keys.used_next_time", done = done).into()));
                         s.imported = Some(info);
                     }
                     Err(e) => s.message = Some((false, e.into())),
@@ -1495,7 +1598,11 @@ impl PlayerView {
     }
 
     pub(super) fn remove_keys(&mut self, cx: &mut Context<Self>) {
-        Self::report_removal(&mut self.keys.aacs, keys::remove(), "Key file removed.");
+        Self::report_removal(
+            &mut self.keys.aacs,
+            keys::remove(),
+            t!("keys.key_file_removed"),
+        );
         cx.notify();
     }
 
@@ -1503,12 +1610,16 @@ impl PlayerView {
         Self::report_removal(
             &mut self.keys.bdplus,
             bdplus::remove(),
-            "BD+ files removed.",
+            t!("keys.bdplus_removed"),
         );
         cx.notify();
     }
 
-    fn report_removal<T>(s: &mut KeySection<T>, result: Result<(), String>, done: &'static str) {
+    fn report_removal<T>(
+        s: &mut KeySection<T>,
+        result: Result<(), String>,
+        done: Cow<'static, str>,
+    ) {
         match result {
             Ok(()) => {
                 s.imported = None;
@@ -1518,16 +1629,34 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn toggle_app_menu(&mut self, cx: &mut Context<Self>) {
-        self.app_menu_open = !self.app_menu_open;
+    pub(super) fn toggle_playback_menu(&mut self, cx: &mut Context<Self>) {
+        self.playback_menu_open = !self.playback_menu_open;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_quick_menu(&mut self, cx: &mut Context<Self>) {
+        self.quick_menu = match self.quick_menu {
+            Some(_) => None,
+            None => Some(QuickMenu::default()),
+        };
         self.playback_menu_open = false;
         cx.notify();
     }
 
-    pub(super) fn toggle_playback_menu(&mut self, cx: &mut Context<Self>) {
-        self.playback_menu_open = !self.playback_menu_open;
-        self.app_menu_open = false;
+    pub(super) fn close_quick_menu(&mut self, cx: &mut Context<Self>) {
+        self.quick_menu = None;
         cx.notify();
+    }
+
+    /// Show or hide the quick menu's "Open Recent" submenu.
+    pub(super) fn set_quick_recent(&mut self, open: bool, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.quick_menu {
+            if menu.recent_open != open {
+                menu.recent_open = open;
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn close_playback_menu(&mut self, cx: &mut Context<Self>) {
@@ -1540,18 +1669,19 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Pick a section in the sidebar rail (they don't lead anywhere yet).
+    pub(super) fn select_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
+        self.sidebar_item = item;
+        cx.notify();
+    }
+
     pub(super) fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
         cx.notify();
     }
 
-    pub(super) fn close_app_menu(&mut self, cx: &mut Context<Self>) {
-        self.app_menu_open = false;
-        cx.notify();
-    }
-
     pub(super) fn open_about(&mut self, cx: &mut Context<Self>) {
-        self.app_menu_open = false;
+        self.quick_menu = None;
         self.about_open = true;
         cx.notify();
     }
@@ -1577,15 +1707,18 @@ impl PlayerView {
         self.os_search.is_some()
             || self.media_menu.is_some()
             || self.settings.is_some()
-            || self.app_menu_open
             || self.playback_menu_open
+            || self.quick_menu.is_some()
             || self.about_open
+            || self.reset_confirm
             || self.resume_prompt.is_some()
     }
 
     /// Close the topmost popover/dialog; `false` if none was open.
     fn close_topmost(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.os_search.is_some() {
+        if self.reset_confirm {
+            self.cancel_reset_settings(cx);
+        } else if self.os_search.is_some() {
             self.close_opensubtitles(cx);
         } else if self.media_menu.is_some() {
             self.close_media_menu(cx);
@@ -1595,10 +1728,10 @@ impl PlayerView {
             self.dismiss_resume(cx);
         } else if self.about_open {
             self.close_about(cx);
-        } else if self.app_menu_open {
-            self.close_app_menu(cx);
         } else if self.playback_menu_open {
             self.close_playback_menu(cx);
+        } else if self.quick_menu.is_some() {
+            self.close_quick_menu(cx);
         } else if self.settings.is_some() {
             self.close_settings(cx);
         } else {
@@ -1607,45 +1740,91 @@ impl PlayerView {
         true
     }
 
-    /// Summary for the "Bloom" dropdown.
-    fn now_playing(&self) -> NowPlaying {
+    /// Name of what's playing: the disc's name, else the source's file
+    /// name.
+    fn now_playing_title(&self) -> String {
         let Some(source) = &self.source else {
-            return NowPlaying {
-                title: "Nothing playing".into(),
-                source: None,
-                detail: None,
-            };
+            return t!("error.nothing_playing").into_owned();
         };
-        let title = self
-            .disc
+        self.disc
             .as_ref()
             .and_then(|d| d.disc_name.clone().or_else(|| d.udf_volume_id.clone()))
             .or_else(|| source.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| source.display().to_string());
-
-        let in_menu = self.in_menu();
-        let detail = match self.position {
-            _ if in_menu => Some("In menus".to_string()),
-            Some(p) if p.is_resumable() => {
-                let mut parts = vec![format!("Title {}", p.title)];
-                if let Some(c) = self.nav.chapter {
-                    parts.push(format!("Chapter {c}"));
-                }
-                parts.push(format_time(p.time));
-                Some(parts.join(" · "))
-            }
-            _ => None,
-        };
-        NowPlaying {
-            title: title.into(),
-            source: Some(source.display().to_string().into()),
-            detail: detail.map(Into::into),
-        }
+            .unwrap_or_else(|| source.display().to_string())
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.open_select = None;
+        cx.notify();
+    }
+
+    /// Expand or collapse the current settings page's "Advanced Options".
+    pub(super) fn toggle_advanced(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.settings else { return };
+        if !self.advanced_open.remove(&page) {
+            self.advanced_open.insert(page);
+        }
+        let generation = self
+            .advanced_animation
+            .map_or(1, |(_, g)| g.wrapping_add(1));
+        self.advanced_animation = Some((page, generation));
+        // Once it has played: settle (a closed panel's content goes away).
+        self._advanced_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(settings::ADVANCED_ANIMATION)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view
+                    .advanced_animation
+                    .is_some_and(|(_, g)| g == generation)
+                {
+                    view.advanced_animation = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The current settings page's "Advanced Options" state.
+    fn advanced(&self, page: SettingsPage) -> settings::Advanced {
+        settings::Advanced {
+            open: self.advanced_open.contains(&page),
+            animation: self
+                .advanced_animation
+                .filter(|(p, _)| *p == page)
+                .map(|(_, g)| g),
+        }
+    }
+
+    pub(super) fn ask_reset_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_select = None;
+        self.reset_confirm = true;
+        cx.notify();
+    }
+
+    pub(super) fn cancel_reset_settings(&mut self, cx: &mut Context<Self>) {
+        self.reset_confirm = false;
+        cx.notify();
+    }
+
+    /// Put every setting back to its default and apply it. Kept: what's
+    /// only set by hand in config.toml (key file path, default source,
+    /// OpenSubtitles API key); imported keys and history live elsewhere.
+    pub(super) fn reset_settings(&mut self, cx: &mut Context<Self>) {
+        self.reset_confirm = false;
+        let old = std::mem::take(&mut self.config);
+        self.config = old.reset();
+        // Apply what takes effect immediately; the rest is read when used.
+        rust_i18n::set_locale(self.config.general.language.code());
+        theme::apply(self.config.general.theme, self.appearance);
+        self.send_engine(Command::SetVolume(self.config.audio.gain()));
+        if self.config.audio.device != old.audio.device {
+            self.send_engine(Command::SetAudioDevice(None));
+        }
+        self.save_settings();
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -1668,7 +1847,7 @@ impl PlayerView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose screenshot folder".into()),
+            prompt: Some(t!("settings.choose_screenshot_folder").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -1697,6 +1876,87 @@ impl PlayerView {
         if self.config.video.frame_blending != on {
             self.config.video.frame_blending = on;
             self.save_settings();
+        }
+        cx.notify();
+    }
+
+    /// Press on a settings slider: start dragging it, and jump to `pos`.
+    pub(super) fn begin_slider_drag(
+        &mut self,
+        drag: settings::SliderDrag,
+        pos: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.slider_drag = Some(drag);
+        self.drag_slider(pos, cx);
+    }
+
+    /// Pointer moved while dragging a settings slider.
+    pub(super) fn drag_slider(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.slider_drag else { return };
+        let Some(b) = self.slider_bounds.borrow().get(drag.id).copied() else {
+            return;
+        };
+        let width = f32::from(b.size.width).max(1.0);
+        let fraction = (f32::from(pos.x - b.origin.x) / width).clamp(0.0, 1.0);
+        (drag.apply)(&mut self.config, fraction);
+        cx.notify();
+    }
+
+    /// Release a settings slider; its value is saved once, here.
+    pub(super) fn end_slider_drag(&mut self) {
+        if self.slider_drag.take().is_some() {
+            self.save_settings();
+        }
+    }
+
+    /// Change a setting with no immediate effect: update, save, redraw.
+    pub(super) fn update_config(
+        &mut self,
+        change: impl FnOnce(&mut Config),
+        cx: &mut Context<Self>,
+    ) {
+        let before = toml::to_string(&self.config).ok();
+        change(&mut self.config);
+        if toml::to_string(&self.config).ok() != before {
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_check_for_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.config.general.check_for_updates != on {
+            self.config.general.check_for_updates = on;
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_theme(&mut self, value: Theme, cx: &mut Context<Self>) {
+        if self.config.general.theme != value {
+            self.config.general.theme = value;
+            self.save_settings();
+            self.apply_theme(cx);
+        }
+        cx.notify();
+    }
+
+    /// Switch to the palette for the theme setting (and, for "System", the
+    /// desktop's appearance); redraws every window if it changed.
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        if theme::apply(self.config.general.theme, self.appearance) {
+            cx.refresh_windows();
+        }
+    }
+
+    pub(super) fn set_language(&mut self, value: Language, cx: &mut Context<Self>) {
+        if self.config.general.language != value {
+            self.config.general.language = value;
+            rust_i18n::set_locale(value.code());
+            self.save_settings();
+            // All text is looked up while drawing: redraw every window
+            // (picture-in-picture included) in the new language.
+            cx.refresh_windows();
         }
         cx.notify();
     }
@@ -1768,7 +2028,7 @@ impl PlayerView {
         on_disk.audio = self.config.audio.clone();
         if let Err(e) = on_disk.save(path) {
             tracing::error!(error = %e, "could not save settings");
-            self.error = Some(format!("Could not save settings: {e:#}").into());
+            self.error = Some(t!("error.save_settings", error = format!("{e:#}")).into());
         }
     }
 
@@ -1827,12 +2087,12 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn prompt_open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prompt_open(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open Blu-ray folder".into()),
+            prompt: Some(t!("start.open_folder_prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
@@ -1921,7 +2181,7 @@ impl PlayerView {
                 Ok(None) => self.secondary = None,
                 Err(e) => {
                     self.loading_secondary = None;
-                    self.error = Some(format!("Could not play audio file: {e}").into());
+                    self.error = Some(t!("error.play_audio_file", error = e).into());
                 }
             },
             EngineEvent::Streams(streams) => {
@@ -1943,7 +2203,7 @@ impl PlayerView {
                 if self.session_saved.elapsed() >= SESSION_SAVE_INTERVAL {
                     self.save_session();
                 }
-                if self.controls.opacity_at(Instant::now()) <= 0.0 {
+                if self.controls.visibility_at(Instant::now()) <= 0.0 {
                     return; // nothing visible changed
                 }
             }
@@ -2026,48 +2286,56 @@ impl PlayerView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if let Some((x, y)) = self.frame.to_frame(ev.position) {
+        let Some((x, y)) = self.frame.to_frame(ev.position) else {
+            return;
+        };
+        if self.source.is_none() || self.overlay_open() {
+            return;
+        }
+        if self.in_menu() {
+            // Disc menu buttons take the click.
             // A pending hover would now re-select what was just clicked.
             self._hover_timer = None;
             self.hover.clicked((x, y));
             self.send(Command::MouseClick { x, y });
+        } else {
+            // Over the film itself: play / pause.
+            self.toggle_pause(cx);
         }
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let position: SharedString = match (&self.nav.title, &self.nav.chapter) {
-            _ if self.nav.menu_active => "Menu".into(),
-            (Some(0), _) => "Top Menu".into(),
-            (Some(t), Some(c)) => format!("Title {t} · Chapter {c}").into(),
-            (Some(t), None) => format!("Title {t}").into(),
-            _ => "".into(),
-        };
-
-        let mut badges: Vec<&'static str> = Vec::new();
+        let mut badges: Vec<Cow<'static, str>> = Vec::new();
         if let Some(d) = &self.disc {
             if d.uhd {
-                badges.push("UHD");
+                badges.push("UHD".into());
             }
             if d.bdj_detected {
                 badges.push(if d.bdj_handled {
-                    "BD-J"
+                    "BD-J".into()
                 } else {
-                    "BD-J (no JVM)"
+                    t!("header.no_jvm")
                 });
             }
             if d.aacs.detected {
-                badges.push(if d.aacs.handled {
-                    "AACS ✓"
-                } else {
-                    "AACS ✗"
-                });
+                badges.push(
+                    if d.aacs.handled {
+                        "AACS ✓"
+                    } else {
+                        "AACS ✗"
+                    }
+                    .into(),
+                );
             }
             if d.bdplus.detected {
-                badges.push(if d.bdplus.handled {
-                    "BD+ ✓"
-                } else {
-                    "BD+ ✗"
-                });
+                badges.push(
+                    if d.bdplus.handled {
+                        "BD+ ✓"
+                    } else {
+                        "BD+ ✗"
+                    }
+                    .into(),
+                );
             }
         }
 
@@ -2087,17 +2355,15 @@ impl PlayerView {
             .flex_row()
             .items_center()
             .gap_1()
-            .bg(rgb(0x16161a))
+            .bg(colors().header)
             .text_sm()
             .child(
-                text_button("app-menu-button", "Bloom ▾")
-                    .text_color(rgb(TEXT))
-                    .when(self.app_menu_open, |d| d.bg(rgb(HOVER)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_app_menu(cx))),
-            )
-            .child(
-                text_button("open-settings", "Settings")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                svg()
+                    .path("logo.svg")
+                    .flex_none()
+                    .size(px(20.))
+                    .mx_1()
+                    .text_color(colors().logo),
             )
             .child(
                 // Column so the anchored menu opens just below the button.
@@ -2105,9 +2371,30 @@ impl PlayerView {
                     .flex()
                     .flex_col()
                     .child(
-                        text_button("playback-menu-button", "Playback ▾")
+                        title_bar::more_button()
+                            .when(self.quick_menu.is_some(), |d| d.bg(colors().hover))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_quick_menu(cx))),
+                    )
+                    .when_some(self.quick_menu, |d, state| {
+                        d.child(quick_menu::menu(state, self.recent_items(), cx))
+                    }),
+            )
+            .child(
+                title_bar::sidebar_button(self.sidebar).on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar.toggle();
+                    cx.notify();
+                })),
+            )
+            .child(title_bar::divider())
+            .child(
+                // Column so the anchored menu opens just below the button.
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        text_button("playback-menu-button", t!("header.playback"))
                             .when(self.playback_menu_open, |d| {
-                                d.bg(rgb(HOVER)).text_color(rgb(TEXT))
+                                d.bg(colors().hover).text_color(colors().text)
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_playback_menu(cx))),
                     )
@@ -2124,15 +2411,25 @@ impl PlayerView {
                     }),
             )
             .child(div().flex_1())
-            .child(div().px_2().text_color(rgb(MUTED)).child(position))
             .children(badges.into_iter().map(|b| {
                 div()
                     .px_2()
                     .rounded_sm()
-                    .bg(rgb(0x2a2a33))
+                    .bg(colors().control)
                     .text_xs()
                     .child(b)
             }))
+            .when(self.pip_supported, |d| {
+                d.child(
+                    title_bar::pip_button(self.pip.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_pip(window, cx))),
+                )
+            })
+            .child(
+                title_bar::fullscreen_button(window.is_fullscreen()).on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_fullscreen(window, cx)),
+                ),
+            )
     }
 
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2144,30 +2441,27 @@ impl PlayerView {
             .justify_center()
             .gap_4()
             .child(div().text_2xl().child("Bloom"))
-            .child(
-                div()
-                    .text_color(rgb(0xa0a0b0))
-                    .child("Open a Blu-ray / UHD folder (containing BDMV) to begin."),
-            )
+            .child(div().text_color(colors().muted).child(t!("start.prompt")))
             .child(
                 div()
                     .id("open-folder")
                     .px_4()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(ACCENT))
-                    .hover(|s| s.bg(rgb(TEAL)))
+                    .bg(colors().accent)
+                    .text_color(colors().on_accent)
+                    .hover(|s| s.bg(colors().accent_hover))
                     .cursor_pointer()
-                    .child("Open Folder…  (Ctrl+O)")
+                    .child(t!("start.open_folder"))
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
             )
     }
 
     fn disc_chooser(&self, choice: &DiscChoice, cx: &mut Context<Self>) -> impl IntoElement {
-        let heading = format!(
-            "{} contains {} discs",
-            display_name(&choice.root),
-            choice.discs.len()
+        let heading = t!(
+            "start.many_discs",
+            folder = display_name(&choice.root),
+            count = choice.discs.len()
         );
         let start = choice.start;
         let buttons = choice.discs.iter().enumerate().map(|(i, disc)| {
@@ -2182,8 +2476,8 @@ impl PlayerView {
                 .px_4()
                 .py_2()
                 .rounded_md()
-                .bg(rgb(0x2a2a33))
-                .hover(|s| s.bg(rgb(ACCENT)))
+                .bg(colors().control)
+                .hover(|s| s.bg(colors().accent).text_color(colors().on_accent))
                 .cursor_pointer()
                 .truncate()
                 .child(label)
@@ -2204,10 +2498,10 @@ impl PlayerView {
                     .id("cancel-choice")
                     .mt_2()
                     .text_sm()
-                    .text_color(rgb(0xa0a0b0))
-                    .hover(|s| s.text_color(rgb(0xf0f0f5)))
+                    .text_color(colors().muted)
+                    .hover(|s| s.text_color(colors().text))
                     .cursor_pointer()
-                    .child("Cancel  (Esc)")
+                    .child(t!("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
     }
@@ -2221,12 +2515,12 @@ impl PlayerView {
     fn fullscreen_header_opacity(&self) -> f32 {
         let pinned = self.source.is_none()
             || self.pointer_at_top
-            || self.app_menu_open
-            || self.playback_menu_open;
+            || self.playback_menu_open
+            || self.quick_menu.is_some();
         if pinned {
             1.0
         } else {
-            self.controls.opacity_at(Instant::now())
+            self.controls.visibility_at(Instant::now())
         }
     }
 
@@ -2255,15 +2549,21 @@ impl PlayerView {
     }
 
     fn video(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Letterbox a 16:9 frame into the space under the header.
+        // Letterbox a 16:9 frame into the space under the header and beside
+        // the sidebar rail. (`frame` is in window coordinates, for mapping
+        // the pointer onto disc menus.)
         let vp = window.viewport_size();
         let top = self.header_space();
-        let (aw, ah) = (f32::from(vp.width), (f32::from(vp.height) - top).max(0.0));
+        let left = self.rail_space;
+        let (aw, ah) = (
+            (f32::from(vp.width) - left).max(0.0),
+            (f32::from(vp.height) - top).max(0.0),
+        );
         let scale = (aw / FRAME_W).min(ah / FRAME_H);
         let (fw, fh) = (FRAME_W * scale, FRAME_H * scale);
         let (fx, fy) = ((aw - fw) / 2.0, (ah - fh) / 2.0);
         self.frame = FrameRect {
-            x: fx,
+            x: left + fx,
             y: top + fy,
             w: fw,
             h: fh,
@@ -2275,8 +2575,11 @@ impl PlayerView {
         let has_picture = !self.frames.is_empty() || self.overlays.iter().any(Option::is_some);
         let video = self.current_frame(window, cx);
         // Subtitles (PG plane) rise above the controller while it shows, in
-        // step with its fade, instead of being hidden underneath it.
-        let lift = controls::HEIGHT * self.controls.opacity_at(Instant::now());
+        // step with its slide, instead of being hidden underneath it. The
+        // controller sits at the bottom of the window, so only the part of
+        // it that reaches up past the letterbox bar covers the picture.
+        let raised = controls::HEIGHT * controls::ease(self.controls.visibility_at(Instant::now()));
+        let lift = (raised - fy).max(0.0);
         let layers = self.overlay_layers(scale, lift);
         let cue = self.external_cue(fh, lift);
 
@@ -2290,19 +2593,22 @@ impl PlayerView {
                     .top(px(fy))
                     .w(px(fw))
                     .h(px(fh))
-                    .bg(rgb(0x000000))
+                    .bg(colors().video)
                     .when(!has_picture, |d| {
                         d.flex()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(0x606070))
-                            .child("Loading…")
+                            .text_color(colors().faint)
+                            .child(t!("common.loading"))
                     })
                     .children(video)
                     .children(layers)
-                    .children(cue)
-                    .children(self.controller(window, cx)),
+                    .children(cue),
             )
+            // Along the bottom of the window (beside the sidebar rail), not
+            // the letterboxed picture. Clipped while it slides in and out.
+            .overflow_hidden()
+            .children(self.controller(window, cx))
             .into_any_element()
     }
 
@@ -2385,15 +2691,11 @@ impl PlayerView {
                 svg()
                     .path("icons/pip.svg")
                     .size(px(48.))
-                    .text_color(rgb(0x606070)),
+                    .text_color(colors().faint),
             )
+            .child(div().text_color(colors().muted).child(t!("pip.playing")))
             .child(
-                div()
-                    .text_color(rgb(0xa0a0b0))
-                    .child("Playing in picture-in-picture"),
-            )
-            .child(
-                text_button("pip-return", "Bring It Back Here")
+                text_button("pip-return", t!("pip.bring_back"))
                     .on_click(cx.listener(|view, _, _, cx| view.exit_pip(cx))),
             )
     }
@@ -2453,7 +2755,7 @@ impl PlayerView {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "cannot open picture-in-picture");
-                    view.show_notice("Picture-in-picture isn't available here", cx);
+                    view.show_notice(t!("pip.unavailable"), cx);
                     view.restore_main(cx);
                 }
             });
@@ -2509,8 +2811,8 @@ impl PlayerView {
         if self.controls.animating(now) {
             window.request_animation_frame();
         }
-        let opacity = self.controls.opacity_at(now);
-        if opacity <= 0.0 {
+        let visibility = self.controls.visibility_at(now);
+        if visibility <= 0.0 {
             // Hidden without a hover-out event: forget the bar hover.
             self.seek_hover = None;
             if let Some(p) = self.previews.as_mut() {
@@ -2524,17 +2826,16 @@ impl PlayerView {
             .filter(|p| playlist.is_some_and(|i| i.playlist == p.playlist))
             .map(|p| p.time);
         let model = ControlsModel {
-            title: self.now_playing().title,
             paused: self.paused,
             time,
             playlist,
+            remaining: self.controls.remaining,
             hover: self.seek_hover,
             preview: self.previews.as_ref().map(SeekPreviews::shown),
-            pip: self.pip_supported,
             bar_width: self.bar_width(),
+            seek_bounds: self.seek_bounds.clone(),
             volume: self.config.audio.volume,
             muted: self.config.audio.muted,
-            fullscreen: self.fullscreen,
             volume_bounds: self.volume_bounds.clone(),
             subtitles_on: self.external_active || self.nav.pg_enabled,
             secondary_on: self.secondary.is_some(),
@@ -2542,7 +2843,7 @@ impl PlayerView {
                 .media_menu
                 .map(|(anchor, tab)| (anchor, self.media_menu_model(tab))),
         };
-        Some(controls::controller(model, opacity, cx))
+        Some(controls::controller(model, visibility, cx))
     }
 }
 
@@ -2552,11 +2853,27 @@ impl Render for PlayerView {
         if std::mem::take(&mut self.refocus_player) {
             window.focus(&self.focus, cx);
         }
-        self.fullscreen = window.is_fullscreen();
+        let was_fullscreen = std::mem::replace(&mut self.fullscreen, window.is_fullscreen());
         if !self.fullscreen {
             self.pointer_at_top = false;
         }
+        // "Auto-hide controls: In Fullscreen Only" changes with fullscreen:
+        // show the controller and (re)start its hide timer.
+        if self.fullscreen != was_fullscreen && self.controls_shown() {
+            self.controls_activity(cx);
+        }
         let header_opacity = self.fullscreen_header_opacity();
+        // The rail is under the header, so not in fullscreen. It slides as
+        // it opens and closes; keep drawing until it settles.
+        let (openness, sliding) = self.sidebar.openness(Instant::now());
+        self.rail_space = if self.fullscreen {
+            0.0
+        } else {
+            sidebar::RAIL_W * openness
+        };
+        if sliding {
+            window.request_animation_frame();
+        }
         // Hide the pointer with the controller. Moving the mouse brings both
         // back (the platform shows the pointer on any movement).
         self.controls.settle(Instant::now());
@@ -2573,8 +2890,8 @@ impl Render for PlayerView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0b0b0e))
-            .text_color(rgb(0xf0f0f5))
+            .bg(colors().background)
+            .text_color(colors().text)
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
@@ -2608,25 +2925,49 @@ impl Render for PlayerView {
                 cx.listener(|this, _, _, _| this.end_volume_drag()),
             )
             .when(!self.fullscreen, |d| d.child(self.header(window, cx)))
-            .map(|d| {
-                if playing {
-                    d.child(self.video(window, cx))
-                } else if let Some(choice) = &self.choice {
-                    d.child(self.disc_chooser(choice, cx).into_any_element())
-                } else {
-                    d.child(self.empty_state(cx).into_any_element())
-                }
-            })
+            .child(
+                // The sidebar rail, then the main content beside it.
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_row()
+                    .when(self.rail_space > 0.0, |d| {
+                        d.child(sidebar::rail(self.sidebar_item, self.rail_space, cx))
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .map(|d| {
+                                if playing {
+                                    d.child(self.video(window, cx))
+                                } else if let Some(choice) = &self.choice {
+                                    d.child(self.disc_chooser(choice, cx).into_any_element())
+                                } else {
+                                    d.child(self.empty_state(cx).into_any_element())
+                                }
+                            }),
+                    ),
+            )
             .when_some(self.settings, |d, page| {
                 d.child(settings::panel(
-                    page,
-                    &self.config,
-                    &self.keys,
-                    &self.audio_devices,
-                    self.open_select,
+                    settings::PanelModel {
+                        page,
+                        config: &self.config,
+                        keys_state: &self.keys,
+                        audio_devices: &self.audio_devices,
+                        open_select: self.open_select,
+                        advanced: self.advanced(page),
+                        slider_bounds: &self.slider_bounds,
+                    },
                     cx,
                 ))
             })
+            .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
             // Fullscreen: the header floats over the video.
             .when(self.fullscreen && header_opacity > 0.0, |d| {
                 d.child(
@@ -2655,9 +2996,9 @@ impl Render for PlayerView {
                                 .px_3()
                                 .py_1p5()
                                 .rounded_md()
-                                .bg(gpui::rgba(0x16161ae8))
+                                .bg(colors().popover)
                                 .border_1()
-                                .border_color(gpui::rgba(0xffffff26))
+                                .border_color(colors().popover_border)
                                 .text_sm()
                                 .child(notice),
                         ),
@@ -2672,7 +3013,7 @@ impl Render for PlayerView {
                         .right_0()
                         .px_3()
                         .py_2()
-                        .bg(rgb(0x5c1d1d))
+                        .bg(colors().error_bg)
                         .text_sm()
                         .child(err),
                 )
@@ -2695,11 +3036,12 @@ impl Render for PlayerView {
                     cx,
                 ))
             })
-            .when(self.app_menu_open, |d| {
-                d.child(app_menu::dropdown(
-                    self.now_playing(),
-                    self.recent_items(),
-                    HEADER_H,
+            // Same for the quick menu.
+            .when(self.quick_menu.is_some(), |d| {
+                d.child(overlay::backdrop(
+                    "quick-menu-backdrop",
+                    false,
+                    |view, cx| view.close_quick_menu(cx),
                     cx,
                 ))
             })

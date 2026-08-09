@@ -3,15 +3,19 @@
 //! audio file with offset/volume) and Subtitles (disc tracks, files,
 //! OpenSubtitles).
 
+use std::borrow::Cow;
+
+use rust_i18n::t;
 use std::time::Duration;
 
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, Context, Div, ElementId, SharedString, Stateful,
-    anchored, deferred, div, ease_out_quint, point, prelude::*, px, relative, rgb,
+    anchored, deferred, div, ease_out_quint, point, prelude::*, px, relative,
 };
 
 use super::PlayerView;
-use super::overlay::{BORDER, HOVER, MUTED, TEAL, TEXT, card};
+use super::overlay::card;
+use super::theme::colors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaTab {
@@ -27,11 +31,19 @@ impl MediaTab {
         self as usize
     }
 
-    fn label(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
-            Self::Video => "Video",
-            Self::Audio => "Audio",
-            Self::Subtitles => "Subtitles",
+            Self::Video => "media-tab-video",
+            Self::Audio => "media-tab-audio",
+            Self::Subtitles => "media-tab-subtitles",
+        }
+    }
+
+    fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Video => t!("media.video"),
+            Self::Audio => t!("media.audio"),
+            Self::Subtitles => t!("media.subtitles"),
         }
     }
 }
@@ -101,7 +113,7 @@ pub(super) fn popover(
         .h(px(2.))
         .w(relative(1. / tab_count))
         .rounded_full()
-        .bg(rgb(TEAL));
+        .bg(colors().highlight);
     let underline = match model.transition {
         Some((from, generation)) => {
             let from = from.index() as f32;
@@ -120,7 +132,7 @@ pub(super) fn popover(
         .px_2()
         .pt_1()
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(colors().border)
         .child(
             div()
                 .relative()
@@ -128,7 +140,7 @@ pub(super) fn popover(
                 .children(MediaTab::ALL.map(|t| {
                     let active = t == model.tab;
                     div()
-                        .id(t.label())
+                        .id(t.id())
                         .flex_1()
                         .flex()
                         .justify_center()
@@ -138,9 +150,10 @@ pub(super) fn popover(
                         .cursor_pointer()
                         .map(|d| {
                             if active {
-                                d.text_color(rgb(TEXT))
+                                d.text_color(colors().text)
                             } else {
-                                d.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(TEXT)))
+                                d.text_color(colors().muted)
+                                    .hover(|s| s.text_color(colors().text))
                             }
                         })
                         .child(t.label())
@@ -185,7 +198,7 @@ pub(super) fn popover(
                 card("media-menu")
                     .w(px(300.))
                     .flex_col()
-                    .text_color(rgb(TEXT))
+                    .text_color(colors().text)
                     .child(tabs)
                     .child(body),
             ),
@@ -209,15 +222,21 @@ fn video_tab(info: Vec<(SharedString, SharedString)>) -> AnyElement {
                 d.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child("No video information."),
+                        .text_color(colors().muted)
+                        .child(t!("media.no_video_info")),
                 )
             } else {
                 d.children(info.into_iter().map(|(k, v)| {
                     div()
                         .flex()
                         .text_sm()
-                        .child(div().w(px(96.)).flex_none().text_color(rgb(MUTED)).child(k))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .flex_none()
+                                .text_color(colors().muted)
+                                .child(k),
+                        )
                         .child(div().flex_1().child(v))
                 }))
             }
@@ -242,55 +261,58 @@ fn audio_tab(
         .collect();
     let has_tracks = !tracks.is_empty();
 
-    let secondary =
-        match secondary {
-            None => row("Add audio file…".into(), None, false)
-                .id("secondary-add")
-                .on_click(cx.listener(|view, _, _, cx| view.add_secondary_audio(cx)))
-                .into_any_element(),
-            Some(s) => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .px_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_sm()
-                                .truncate()
-                                .child(s.name),
-                        )
-                        .child(small_button("secondary-remove", "Remove").on_click(
+    let secondary = match secondary {
+        None => row(t!("media.add_audio_file").into(), None, false)
+            .id("secondary-add")
+            .on_click(cx.listener(|view, _, _, cx| view.add_secondary_audio(cx)))
+            .into_any_element(),
+        Some(s) => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_sm()
+                            .truncate()
+                            .child(s.name),
+                    )
+                    .child(
+                        small_button("secondary-remove", t!("common.remove")).on_click(
                             cx.listener(|view, _, _, cx| view.remove_secondary_audio(cx)),
-                        )),
-                )
-                .child(stepper(
-                    "Offset",
-                    format_offset(s.offset_ms),
-                    &[("−1s", -1000), ("−0.1", -100), ("+0.1", 100), ("+1s", 1000)],
-                    |view, delta, cx| view.nudge_secondary_offset(delta, cx),
-                    cx,
-                ))
-                .child(stepper(
-                    "Volume",
-                    format!("{:.0}%", s.gain * 100.0),
-                    &[("−", -10), ("+", 10)],
-                    |view, delta, cx| view.nudge_secondary_volume(delta, cx),
-                    cx,
-                ))
-                .into_any_element(),
-        };
+                        ),
+                    ),
+            )
+            .child(stepper(
+                "offset",
+                t!("media.offset"),
+                format_offset(s.offset_ms),
+                &[("−1s", -1000), ("−0.1", -100), ("+0.1", 100), ("+1s", 1000)],
+                |view, delta, cx| view.nudge_secondary_offset(delta, cx),
+                cx,
+            ))
+            .child(stepper(
+                "volume",
+                t!("media.volume"),
+                format!("{:.0}%", s.gain * 100.0),
+                &[("−", -10), ("+", 10)],
+                |view, delta, cx| view.nudge_secondary_volume(delta, cx),
+                cx,
+            ))
+            .into_any_element(),
+    };
 
     div()
         .flex()
         .flex_col()
-        .child(section("Disc audio"))
+        .child(section(t!("media.disc_audio")))
         .child(
             div()
                 .id("audio-list")
@@ -308,14 +330,14 @@ fn audio_tab(
                                 .px_2()
                                 .py_1()
                                 .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child("No audio tracks."),
+                                .text_color(colors().muted)
+                                .child(t!("media.no_audio_tracks")),
                         )
                     }
                 }),
         )
-        .child(div().mx_1().my_1().h(px(1.)).bg(rgb(BORDER)))
-        .child(section("Secondary audio"))
+        .child(div().mx_1().my_1().h(px(1.)).bg(colors().border))
+        .child(section(t!("media.secondary_audio")))
         .child(div().px_1().pb_2().child(secondary))
         .into_any_element()
 }
@@ -348,18 +370,18 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
                 .pt_1()
                 .children(items),
         )
-        .child(div().mx_1().my_1().h(px(1.)).bg(rgb(BORDER)))
+        .child(div().mx_1().my_1().h(px(1.)).bg(colors().border))
         .child(
             div()
                 .px_1()
                 .pb_1()
                 .child(
-                    row("Open subtitle file…".into(), None, false)
+                    row(t!("media.open_subtitle_file").into(), None, false)
                         .id("sub-add")
                         .on_click(cx.listener(|view, _, _, cx| view.add_external_subtitles(cx))),
                 )
                 .child(
-                    row("Search OpenSubtitles…".into(), None, false)
+                    row(t!("media.search_opensubtitles").into(), None, false)
                         .id("sub-search")
                         .on_click(
                             cx.listener(|view, _, window, cx| view.open_opensubtitles(window, cx)),
@@ -369,19 +391,20 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
         .into_any_element()
 }
 
-fn section(title: &'static str) -> Div {
+fn section(title: Cow<'static, str>) -> Div {
     div()
         .px_3()
         .pt_2()
         .pb_1()
         .text_xs()
-        .text_color(rgb(MUTED))
+        .text_color(colors().muted)
         .child(title)
 }
 
 /// A label, its value, and −/+ buttons that adjust it by fixed steps.
 fn stepper(
-    label: &'static str,
+    id: &'static str,
+    label: Cow<'static, str>,
     value: String,
     steps: &[(&'static str, i64)],
     on_step: fn(&mut PlayerView, i64, &mut Context<PlayerView>),
@@ -396,17 +419,17 @@ fn stepper(
             div()
                 .w(px(56.))
                 .flex_none()
-                .text_color(rgb(MUTED))
+                .text_color(colors().muted)
                 .child(label),
         )
         .child(div().flex_1().child(value))
         .children(steps.iter().map(|&(text, delta)| {
-            small_button(SharedString::from(format!("{label}-{text}")), text)
+            small_button(SharedString::from(format!("{id}-{text}")), text.into())
                 .on_click(cx.listener(move |view, _, _, cx| on_step(view, delta, cx)))
         }))
 }
 
-fn small_button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
+fn small_button(id: impl Into<SharedString>, label: Cow<'static, str>) -> Stateful<Div> {
     div()
         .id(id.into())
         .px_1p5()
@@ -414,8 +437,8 @@ fn small_button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Di
         .rounded_sm()
         .text_xs()
         .cursor_pointer()
-        .bg(rgb(0x2a2a33))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .bg(colors().control)
+        .hover(|s| s.bg(colors().hover).text_color(colors().text))
         .child(label)
 }
 
@@ -439,16 +462,22 @@ fn row(label: SharedString, detail: Option<SharedString>, checked: bool) -> Div 
         .rounded_md()
         .text_sm()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(|s| s.bg(colors().hover))
         .child(
             div()
                 .w(px(14.))
                 .flex_none()
-                .text_color(rgb(TEAL))
+                .text_color(colors().highlight)
                 .when(checked, |d| d.child("✓")),
         )
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-        .children(detail.map(|d| div().flex_none().text_xs().text_color(rgb(MUTED)).child(d)))
+        .children(detail.map(|d| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(colors().muted)
+                .child(d)
+        }))
 }
 
 /// "English" for "eng"; falls back to the code itself.
@@ -459,7 +488,7 @@ pub(super) fn language_name(code: &str) -> String {
         .map(|l| l.to_name().to_string())
         .unwrap_or_else(|| {
             if code.is_empty() {
-                "Unknown".into()
+                t!("common.unknown").into_owned()
             } else {
                 code.to_uppercase()
             }

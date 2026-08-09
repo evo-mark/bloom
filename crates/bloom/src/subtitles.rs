@@ -1,6 +1,7 @@
 //! External subtitle files (SRT, ASS/SSA, MicroDVD, …) shown over the video,
 //! timed against the playlist clock.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::time::Duration;
 
@@ -23,8 +24,8 @@ pub struct ExternalSubtitles {
 
 impl ExternalSubtitles {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| t!("subfile.err.read", path = path.display(), error = e).into_owned())?;
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -39,17 +40,18 @@ impl ExternalSubtitles {
     pub fn save_to_cache(name: &str, bytes: &[u8]) -> Result<Self, String> {
         let dir = crate::config::project_dirs()
             .map(|d| d.cache_dir().join("subtitles"))
-            .ok_or("no cache directory")?;
+            .ok_or_else(|| t!("subfile.err.no_cache").into_owned())?;
         std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            .map_err(|e| t!("subfile.err.create", path = dir.display(), error = e).into_owned())?;
         // Only the file name: never let a server-supplied name escape the dir.
         let file = Path::new(name)
             .file_name()
-            .ok_or("bad subtitle file name")?;
+            .ok_or_else(|| t!("subfile.err.bad_name").into_owned())?;
         let path = dir.join(file);
         // Parse first: only valid subtitles are cached.
         let mut subs = Self::from_bytes(name.to_string(), bytes)?;
-        std::fs::write(&path, bytes).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        std::fs::write(&path, bytes)
+            .map_err(|e| t!("subfile.err.save", path = path.display(), error = e).into_owned())?;
         subs.path = Some(path);
         Ok(subs)
     }
@@ -65,14 +67,14 @@ impl ExternalSubtitles {
         extension: Option<&std::ffi::OsStr>,
         bytes: &[u8],
     ) -> Result<Self, String> {
-        let unsupported = || format!("{name}: not a supported subtitle format");
+        let unsupported = || t!("subfile.err.unsupported", name = name).into_owned();
         let format = subparse::get_subtitle_format(extension, bytes).ok_or_else(unsupported)?;
         // Encoding is auto-detected; MicroDVD (frame-based) assumes 23.976 fps.
         let file = subparse::parse_bytes(format, bytes, None, 24_000.0 / 1001.0)
-            .map_err(|e| format!("{name}: {e}"))?;
+            .map_err(|e| t!("subfile.err.parse", name = name, error = e).into_owned())?;
         let entries = file
             .get_subtitle_entries()
-            .map_err(|e| format!("{name}: {e}"))?;
+            .map_err(|e| t!("subfile.err.parse", name = name, error = e).into_owned())?;
 
         let mut cues: Vec<Cue> = entries
             .into_iter()
@@ -84,7 +86,7 @@ impl ExternalSubtitles {
             })
             .collect();
         if cues.is_empty() {
-            return Err(format!("{name}: no subtitles found"));
+            return Err(t!("subfile.err.empty", name = name).into_owned());
         }
         cues.sort_by_key(|c| c.start);
         Ok(Self {

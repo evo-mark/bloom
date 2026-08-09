@@ -1,13 +1,13 @@
 //! "Search OpenSubtitles" dialog: a query field, a language filter, and the
 //! results; picking one downloads it and shows it as external subtitles.
 
-use gpui::{
-    Context, FocusHandle, KeyDownEvent, SharedString, Task, div, prelude::*, px, rgb, rgba,
-};
+use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, Task, div, prelude::*, px};
+use rust_i18n::t;
 
 use super::PlayerView;
 use super::media_menu::language_name;
-use super::overlay::{ACCENT, BORDER, HOVER, MUTED, TEAL, TEXT, backdrop, card, text_button};
+use super::overlay::{backdrop, card, close_button};
+use super::theme::colors;
 use crate::opensubtitles::SubtitleResult;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,14 +96,14 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .flex()
         .items_center()
         .rounded_md()
-        .bg(rgb(0x22222a))
+        .bg(colors().field)
         .border_1()
-        .border_color(rgb(TEAL))
+        .border_color(colors().highlight)
         .cursor_text()
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.opensubtitles_key(ev, cx)))
         .child(div().truncate().child(state.query.clone()))
         // Caret.
-        .child(div().ml(px(1.)).w(px(2.)).h(px(18.)).bg(rgb(TEXT)));
+        .child(div().ml(px(1.)).w(px(2.)).h(px(18.)).bg(colors().text));
 
     let search_button = div()
         .id("os-search")
@@ -112,10 +112,11 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .flex()
         .items_center()
         .rounded_md()
-        .bg(rgb(ACCENT))
+        .bg(colors().accent)
+        .text_color(colors().on_accent)
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(TEAL)))
-        .child("Search")
+        .hover(|s| s.bg(colors().accent_hover))
+        .child(t!("opensubtitles.search"))
         .on_click(cx.listener(|view, _, _, cx| view.opensubtitles_search(cx)));
 
     let language_chip = state.language.as_ref().map(|(_, name)| {
@@ -130,26 +131,23 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
             .border_1()
             .map(|d| {
                 if on {
-                    d.bg(rgba(0x14b8a633)).border_color(rgb(TEAL))
+                    d.bg(colors().highlight_tint)
+                        .border_color(colors().highlight)
                 } else {
-                    d.border_color(rgb(BORDER)).text_color(rgb(MUTED))
+                    d.border_color(colors().border).text_color(colors().muted)
                 }
             })
-            .child(format!("{name} only"))
+            .child(t!("opensubtitles.language_only", language = name))
             .on_click(cx.listener(|view, _, _, cx| view.opensubtitles_toggle_language(cx)))
     });
 
     let status: Option<SharedString> = match &state.status {
-        Status::NoKey => Some(
-            "No OpenSubtitles API key. Add it to config.toml under [opensubtitles] api_key, \
-             or set BLOOM_OPENSUBTITLES_API_KEY."
-                .into(),
-        ),
-        Status::Searching => Some("Searching…".into()),
-        Status::Downloading(name) => Some(format!("Downloading {name}…").into()),
+        Status::NoKey => Some(t!("opensubtitles.no_key").into()),
+        Status::Searching => Some(t!("opensubtitles.searching").into()),
+        Status::Downloading(name) => Some(t!("opensubtitles.downloading", name = name).into()),
         Status::Error(e) => Some(e.clone().into()),
         Status::Idle if state.searched && state.results.is_empty() => {
-            Some("No subtitles found.".into())
+            Some(t!("opensubtitles.no_results").into())
         }
         Status::Idle => None,
     };
@@ -162,10 +160,10 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .map(|(i, r)| {
             let mut detail = vec![
                 language_name(&r.language),
-                format!("{} downloads", r.download_count),
+                t!("opensubtitles.downloads", count = r.download_count).into_owned(),
             ];
             if r.hearing_impaired {
-                detail.push("Hearing impaired".into());
+                detail.push(t!("opensubtitles.hearing_impaired").into_owned());
             }
             let title = if r.release.is_empty() {
                 r.file_name.clone()
@@ -179,12 +177,14 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                 .px_3()
                 .py_2()
                 .rounded_md()
-                .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(rgb(HOVER))))
+                .when(!busy, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(colors().hover))
+                })
                 .child(div().text_sm().truncate().child(title))
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(colors().muted)
                         .child(detail.join(" · ")),
                 )
                 .when(!busy, |d| {
@@ -207,16 +207,16 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
             .w(px(640.))
             .h(px(520.))
             .flex_col()
-            .text_color(rgb(TEXT))
+            .text_color(colors().text)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .px_6()
                     .pt_4()
-                    .child(div().flex_1().text_lg().child("Search OpenSubtitles"))
+                    .child(div().flex_1().text_lg().child(t!("opensubtitles.title")))
                     .child(
-                        text_button("os-close", "Close  (Esc)")
+                        close_button("os-close")
                             .on_click(cx.listener(|view, _, _, cx| view.close_opensubtitles(cx))),
                     ),
             )
@@ -242,7 +242,11 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                             .flex_1()
                             .min_w(px(0.))
                             .text_sm()
-                            .text_color(rgb(if is_error { 0xff8a8a } else { MUTED }))
+                            .text_color(if is_error {
+                                colors().error
+                            } else {
+                                colors().muted
+                            })
                             .child(s)
                     })),
             )
@@ -258,9 +262,14 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                     .my_3()
                     .children(rows),
             )
-            .child(div().px_6().pb_3().text_xs().text_color(rgb(MUTED)).child(
-                "Subtitles from opensubtitles.com. Downloads count against your daily allowance.",
-            )),
+            .child(
+                div()
+                    .px_6()
+                    .pb_3()
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .child(t!("opensubtitles.footer")),
+            ),
     )
 }
 

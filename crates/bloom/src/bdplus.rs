@@ -8,6 +8,7 @@
 //! copy is found without writing to `~/.config`. A `~/.config/bdplus/vm0`
 //! the user set up themselves still takes precedence.
 
+use rust_i18n::t;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -64,10 +65,12 @@ pub fn register_search_path() {
 /// Summarise an imported (or candidate) `vm0` folder.
 pub fn inspect(vm0: &Path) -> Result<BdplusInfo, String> {
     if let Some(missing) = REQUIRED.iter().find(|f| !vm0.join(f).is_file()) {
-        return Err(format!(
-            "{} is missing a file BD+ needs ({missing}).",
-            vm0.display()
-        ));
+        return Err(t!(
+            "bdplus.err.missing_file",
+            path = vm0.display(),
+            file = missing
+        )
+        .into_owned());
     }
     let files = list_files(vm0)?;
     let modified = fs::metadata(vm0.join("memory.map"))
@@ -82,7 +85,7 @@ pub fn inspect(vm0: &Path) -> Result<BdplusInfo, String> {
 /// Copy the chosen folder (`vm0` itself, or a folder containing `vm0` or
 /// `bdplus/vm0`) into Bloom's storage, replacing any earlier import.
 pub fn import(src: &Path) -> Result<BdplusInfo, String> {
-    let dest = stored_path().ok_or("no data directory")?;
+    let dest = stored_path().ok_or_else(|| t!("keys.err.no_data_dir").into_owned())?;
     import_to(src, &dest)
 }
 
@@ -94,16 +97,13 @@ fn import_to(src: &Path, dest: &Path) -> Result<BdplusInfo, String> {
     ]
     .into_iter()
     .find(|p| p.join("memory.map").is_file())
-    .ok_or_else(|| {
-        format!(
-            "No BD+ files found in {}. Choose your vm0 folder.",
-            src.display()
-        )
-    })?;
+    .ok_or_else(|| t!("bdplus.err.not_found", path = src.display()).into_owned())?;
     inspect(&vm0)?;
     let files = list_files(&vm0)?;
 
-    let parent = dest.parent().ok_or("bad BD+ storage path")?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| t!("keys.err.bad_path").into_owned())?;
     create_private_dir(parent)?;
     // Build the copy beside the destination, then swap it in, so a failed
     // import leaves the previous files untouched.
@@ -116,18 +116,21 @@ fn import_to(src: &Path, dest: &Path) -> Result<BdplusInfo, String> {
             if let Some(dir) = to.parent() {
                 create_private_dir(dir)?;
             }
-            let bytes = fs::read(vm0.join(rel))
-                .map_err(|e| format!("cannot read {}: {e}", vm0.join(rel).display()))?;
+            let bytes = fs::read(vm0.join(rel)).map_err(|e| {
+                t!("bdplus.err.read", path = vm0.join(rel).display(), error = e).into_owned()
+            })?;
             use std::io::Write;
             private_file(&to)
                 .and_then(|mut f| f.write_all(&bytes))
-                .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+                .map_err(|e| t!("bdplus.err.write", path = to.display(), error = e).into_owned())?;
         }
         if dest.exists() {
-            fs::remove_dir_all(dest)
-                .map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
+            fs::remove_dir_all(dest).map_err(|e| {
+                t!("bdplus.err.replace", path = dest.display(), error = e).into_owned()
+            })?;
         }
-        fs::rename(&tmp, dest).map_err(|e| format!("cannot save {}: {e}", dest.display()))
+        fs::rename(&tmp, dest)
+            .map_err(|e| t!("bdplus.err.save", path = dest.display(), error = e).into_owned())
     };
     if let Err(e) = copy() {
         let _ = fs::remove_dir_all(&tmp);
@@ -139,11 +142,11 @@ fn import_to(src: &Path, dest: &Path) -> Result<BdplusInfo, String> {
 
 /// Delete the imported folder.
 pub fn remove() -> Result<(), String> {
-    let path = stored_path().ok_or("no data directory")?;
+    let path = stored_path().ok_or_else(|| t!("keys.err.no_data_dir").into_owned())?;
     match fs::remove_dir_all(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        Err(e) => Err(t!("keys.err.remove", path = path.display(), error = e).into_owned()),
     }
 }
 
@@ -154,8 +157,14 @@ fn list_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut total = 0u64;
     let mut pending = vec![PathBuf::new()];
     while let Some(rel) = pending.pop() {
-        let entries = fs::read_dir(dir.join(&rel))
-            .map_err(|e| format!("cannot read {}: {e}", dir.join(&rel).display()))?;
+        let entries = fs::read_dir(dir.join(&rel)).map_err(|e| {
+            t!(
+                "bdplus.err.read",
+                path = dir.join(&rel).display(),
+                error = e
+            )
+            .into_owned()
+        })?;
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -167,10 +176,7 @@ fn list_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
                 total += entry.metadata().map_or(0, |m| m.len());
                 out.push(path);
                 if out.len() > MAX_FILES || total > MAX_TOTAL {
-                    return Err(format!(
-                        "{} is too large to be a BD+ vm0 folder",
-                        dir.display()
-                    ));
+                    return Err(t!("bdplus.err.too_large", path = dir.display()).into_owned());
                 }
             }
         }
