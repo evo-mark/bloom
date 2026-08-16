@@ -19,6 +19,7 @@ mod audio_decode;
 mod clock;
 mod decode;
 mod frame;
+mod hdr;
 mod input;
 mod secondary;
 mod sink;
@@ -27,6 +28,7 @@ mod video;
 
 pub use audio::{AudioDevice, audio_devices};
 pub use frame::VideoFrame;
+pub use hdr::{GamutMapping, HdrProcessing, ToneMapper, ToneMapping, ToneMappingControl};
 pub use sink::FfmpegSink;
 pub use thumbnail::thumbnail;
 

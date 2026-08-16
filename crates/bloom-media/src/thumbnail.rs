@@ -11,6 +11,7 @@ use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
 use crate::decode::to_90k;
+use crate::hdr::{CpuToneMap, ToneMapper, content_peak, hdr_transfer, rgb48_scaler};
 use crate::video::use_bt709;
 
 /// Decode the first key frame in `ts` (BDAV transport stream bytes, e.g.
@@ -85,6 +86,21 @@ fn scale(
     let out_w = width.max(2) & !1;
     let out_h = ((f64::from(out_w) / aspect).round() as u32).max(2) & !1;
 
+    let pts = src.timestamp().or(src.pts()).unwrap_or(0);
+    let mut out = ffmpeg::frame::Video::empty();
+    if let Some(transfer) = hdr_transfer(src) {
+        // HDR: scale first, then tone map the small picture on the CPU.
+        let mut ctx = rgb48_scaler(src.format(), (w, h), (out_w, out_h), scaling::Flags::AREA)?;
+        ctx.run(src, &mut out)?;
+        let tables =
+            CpuToneMap::for_stream(None, transfer, content_peak(src), ToneMapper::Auto);
+        return Ok(VideoFrame {
+            width: out_w,
+            height: out_h,
+            pts: to_90k(pts, time_base),
+            bgra: tables.frame(&out),
+        });
+    }
     let mut ctx = scaling::Context::get(
         src.format(),
         w,
@@ -95,7 +111,6 @@ fn scale(
         scaling::Flags::AREA,
     )?;
     use_bt709(&mut ctx);
-    let mut out = ffmpeg::frame::Video::empty();
     ctx.run(src, &mut out)?;
 
     let stride = out.stride(0);
@@ -105,7 +120,6 @@ fn scale(
     for y in 0..out_h as usize {
         bgra.extend_from_slice(&data[y * stride..y * stride + row]);
     }
-    let pts = src.timestamp().or(src.pts()).unwrap_or(0);
     Ok(VideoFrame {
         width: out_w,
         height: out_h,

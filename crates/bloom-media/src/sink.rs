@@ -8,6 +8,7 @@ use bloom_engine::StreamSink;
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
+use crate::hdr::ToneMappingControl;
 use crate::audio::{AudioOutput, AudioQueue};
 use crate::clock::Clock;
 use crate::decode::{self, AudioSelection, Outputs};
@@ -61,8 +62,10 @@ impl FfmpegSink {
     /// If no audio device can be opened, playback continues silently.
     /// `audio_device` is an [`AudioDevice::id`](crate::AudioDevice) to play
     /// through (`None`, or a device that's gone: the system default).
+    /// `tone_mapping` is how HDR video is shown; changes apply from the next frame.
     pub fn new(
         audio_device: Option<&str>,
+        tone_mapping: Arc<ToneMappingControl>,
         on_frame: impl Fn(VideoFrame) + Send + 'static,
     ) -> Result<Self, ffmpeg::Error> {
         ffmpeg::init()?;
@@ -101,7 +104,7 @@ impl FfmpegSink {
             })?,
             spawn("bloom-video", {
                 let latest = latest.clone();
-                Box::new(move || video::run(video_rx, latest, frame_tx))
+                Box::new(move || video::run(video_rx, latest, frame_tx, tone_mapping))
             })?,
             spawn("bloom-audiodec", {
                 let (latest, audio) = (latest.clone(), audio.clone());

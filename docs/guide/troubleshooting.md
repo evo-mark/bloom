@@ -41,6 +41,10 @@ Bloom looks for a folder called `BDMV` containing `index.bdmv`, up to two folder
 
 Turn off **Smooth motion** in **Settings → Media → Video**.
 
+## 4K discs look dim or washed out
+
+Check that **HDR tone mapping** in **Settings → Media → Video** isn't set to **Off**. If HDR video plays slowly, your graphics card may not support Vulkan: Bloom then converts HDR on the processor, which needs a fast one.
+
 ## The picture-in-picture button is missing
 
 Your desktop doesn't support the floating window the mini-player needs. This is the case on GNOME. See [Picture-in-picture](./extras#picture-in-picture).

@@ -16,7 +16,7 @@ use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
-use bloom_media::{AudioDevice, FfmpegSink, VideoFrame};
+use bloom_media::{AudioDevice, FfmpegSink, ToneMappingControl, VideoFrame};
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, ScrollDelta, ScrollEvent, SharedString,
@@ -212,6 +212,8 @@ pub struct PlayerView {
     previews: Option<SeekPreviews>,
     /// Output devices, listed when Settings opens.
     audio_devices: Vec<AudioDevice>,
+    /// HDR settings shared with the video pipeline.
+    tone_mapping: Arc<ToneMappingControl>,
     /// The main window (restored when picture-in-picture ends).
     main_window: Option<AnyWindowHandle>,
     /// The picture-in-picture mini-player, while it's open.
@@ -326,6 +328,7 @@ impl PlayerView {
             view.save_session();
             async {}
         });
+        let tone_mapping = ToneMappingControl::new(config.video.hdr());
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
@@ -373,6 +376,7 @@ impl PlayerView {
             seek_hover: None,
             previews: None,
             audio_devices: Vec::new(),
+            tone_mapping: tone_mapping,
             main_window: Some(window.window_handle()),
             pip: None,
             pip_supported: pip::supported(cx),
@@ -467,9 +471,13 @@ impl PlayerView {
         // falls far behind.
         let (frame_tx, frame_rx) = async_channel::bounded::<VideoFrame>(6);
         let sink: Box<dyn StreamSink> =
-            match FfmpegSink::new(self.config.audio.device.as_deref(), move |f| {
-                let _ = frame_tx.try_send(f);
-            }) {
+            match FfmpegSink::new(
+                self.config.audio.device.as_deref(),
+                self.tone_mapping.clone(),
+                move |f| {
+                    let _ = frame_tx.try_send(f);
+                },
+            ) {
                 Ok(mut sink) => {
                     sink.set_volume(self.config.audio.gain());
                     self.pts_clock = sink.clock();
@@ -1976,6 +1984,18 @@ impl PlayerView {
             self.config.video.screenshot_dir = dir;
             self.save_settings();
         }
+        cx.notify();
+    }
+
+    /// Change an HDR setting: saved, and applied from the next frame.
+    pub(super) fn update_hdr(
+        &mut self,
+        change: impl FnOnce(&mut crate::config::VideoConfig),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.config.video);
+        self.tone_mapping.set(self.config.video.hdr());
+        self.save_settings();
         cx.notify();
     }
 

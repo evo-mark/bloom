@@ -187,6 +187,46 @@ error.play_audio_file:
 error.nothing_playing:
   en-GB: "Nothing playing"
 
+settings.contrast.high:
+  en-GB: "High"
+settings.contrast.low:
+  en-GB: "Low"
+settings.contrast.medium:
+  en-GB: "Medium"
+settings.gamut.clip:
+  en-GB: "Clip"
+settings.gamut.desaturate:
+  en-GB: "Desaturate"
+settings.gamut.perceptual:
+  en-GB: "Perceptual"
+settings.gamut.relative:
+  en-GB: "Relative"
+settings.gamut.saturation:
+  en-GB: "Saturation"
+settings.hdr:
+  en-GB: "HDR"
+settings.hdr_contrast:
+  en-GB: "Highlight contrast"
+settings.hdr_contrast_info:
+  en-GB: "Brings back fine detail in bright highlights that tone mapping softens. Higher is crisper, but can look sharpened. GPU only."
+settings.hdr_gamut:
+  en-GB: "Colour fitting"
+  en-US: "Color fitting"
+settings.hdr_gamut_info:
+  en-GB: "How the very saturated colours HDR video can hold are brought within what your display shows. \"Perceptual\" keeps them looking natural."
+  en-US: "How the very saturated colors HDR video can hold are brought within what your display shows. \"Perceptual\" keeps them looking natural."
+settings.hdr_peak_detection:
+  en-GB: "Adapt to each scene"
+settings.hdr_peak_detection_info:
+  en-GB: "Measure how bright each scene really is, rather than relying on the disc, so dark scenes aren't dimmed for highlights they don't have. GPU only."
+settings.hdr_processing:
+  en-GB: "HDR processing"
+settings.hdr_processing_cpu:
+  en-GB: "Processor"
+settings.hdr_processing_gpu:
+  en-GB: "Graphics card"
+settings.hdr_processing_info:
+  en-GB: "Where HDR video is converted. The graphics card is faster and looks better; the processor works everywhere but uses more power, and only offers the basic curve. Bloom uses the processor if the graphics card can't."
 settings.title:
   en-GB: "Settings"
 settings.group.app:
@@ -252,6 +292,27 @@ settings.reset_all_info:
   en-GB: "Put every setting back to how it was when Bloom was first installed. You'll be asked to confirm first."
 settings.reset:
   en-GB: "Reset"
+settings.tone.auto:
+  en-GB: "Automatic"
+settings.tone.bt2390:
+  en-GB: "Balanced (BT.2390)"
+settings.tone.bt2446a:
+  en-GB: "Bright (BT.2446a)"
+settings.tone.filmic:
+  en-GB: "Filmic"
+settings.tone.mobius:
+  en-GB: "Möbius"
+settings.tone.off:
+  en-GB: "Off (clip)"
+settings.tone.reinhard:
+  en-GB: "Reinhard"
+settings.tone.spline:
+  en-GB: "Spline"
+settings.tone_mapping:
+  en-GB: "HDR tone mapping"
+settings.tone_mapping_info:
+  en-GB: "4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and colour to your display, so they don't look washed out. \"Automatic\" suits most films."
+  en-US: "4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and color to your display, so they don't look washed out. \"Automatic\" suits most films."
 settings.window:
   en-GB: "Window"
 settings.always_on_top:

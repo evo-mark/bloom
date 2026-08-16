@@ -1,0 +1,593 @@
+//! HDR → SDR: tone mapping HDR10 (PQ) and HLG video for an SDR display.
+//!
+//! UHD Blu-ray video is BT.2020 with a PQ or HLG transfer: shown as if it
+//! were BT.709 it looks washed out and dim. Two ways to map it:
+//!
+//! - **GPU**: FFmpeg's `libplacebo` filter (the renderer mpv and VLC use),
+//!   on a Vulkan device: dynamic peak detection, the full choice of curves
+//!   and gamut mapping, dithering, at almost no CPU cost.
+//! - **CPU**: a lookup-table BT.2390 curve on the mastering peak, used when
+//!   Vulkan isn't available (or chosen in settings), and for thumbnails.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ffmpeg::color::TransferCharacteristic;
+use ffmpeg::format::Pixel;
+use ffmpeg::software::scaling;
+use ffmpeg_next as ffmpeg;
+
+/// Tone-mapping curve: how HDR brightness is fitted to the display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToneMapper {
+    /// libplacebo's choice (BT.2390, or the disc's dynamic metadata curve).
+    #[default]
+    Auto,
+    Bt2390,
+    Bt2446a,
+    Spline,
+    Hable,
+    Mobius,
+    Reinhard,
+    /// No tone mapping: brightness past the display's is clipped.
+    Clip,
+}
+
+impl ToneMapper {
+    fn placebo_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bt2390 => "bt.2390",
+            Self::Bt2446a => "bt.2446a",
+            Self::Spline => "spline",
+            Self::Hable => "hable",
+            Self::Mobius => "mobius",
+            Self::Reinhard => "reinhard",
+            Self::Clip => "clip",
+        }
+    }
+}
+
+/// How BT.2020 colours outside BT.709 are brought inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GamutMapping {
+    /// Soft-clip, keeping the look of saturated colours.
+    #[default]
+    Perceptual,
+    /// Clip, keeping hue and lightness.
+    Relative,
+    /// Map saturation onto saturation (vivid).
+    Saturation,
+    /// Desaturate towards white.
+    Desaturate,
+    /// Clip each channel.
+    Clip,
+}
+
+impl GamutMapping {
+    fn placebo_name(self) -> &'static str {
+        match self {
+            Self::Perceptual => "perceptual",
+            Self::Relative => "relative",
+            Self::Saturation => "saturation",
+            Self::Desaturate => "desaturate",
+            Self::Clip => "clip",
+        }
+    }
+}
+
+/// Where tone mapping runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HdrProcessing {
+    /// libplacebo on Vulkan, else the CPU.
+    #[default]
+    Gpu,
+    Cpu,
+}
+
+/// HDR → SDR settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToneMapping {
+    pub mapper: ToneMapper,
+    /// Measure each scene's brightness, rather than trusting the disc's
+    /// mastering peak (GPU only).
+    pub peak_detection: bool,
+    /// Bring back local contrast lost in the highlights, 0 ..= 3 (GPU only).
+    pub contrast_recovery: f32,
+    pub gamut: GamutMapping,
+    pub processing: HdrProcessing,
+}
+
+impl Default for ToneMapping {
+    fn default() -> Self {
+        Self {
+            mapper: ToneMapper::Auto,
+            peak_detection: true,
+            contrast_recovery: 0.3,
+            gamut: GamutMapping::Perceptual,
+            processing: HdrProcessing::Gpu,
+        }
+    }
+}
+
+/// Shared HDR settings: the UI sets them, the video thread picks up the
+/// change at the next frame.
+#[derive(Debug, Default)]
+pub struct ToneMappingControl {
+    settings: Mutex<ToneMapping>,
+    version: AtomicU64,
+}
+
+impl ToneMappingControl {
+    pub fn new(settings: ToneMapping) -> Arc<Self> {
+        Arc::new(Self {
+            settings: Mutex::new(settings),
+            version: AtomicU64::new(0),
+        })
+    }
+
+    pub fn set(&self, settings: ToneMapping) {
+        let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        if *current != settings {
+            *current = settings;
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn get(&self) -> ToneMapping {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+}
+
+/// An HDR transfer function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Transfer {
+    /// SMPTE ST 2084 (HDR10, Dolby Vision base layer).
+    Pq,
+    /// ARIB STD-B67 hybrid log-gamma.
+    Hlg,
+}
+
+/// The frame's HDR transfer, or `None` for SDR video.
+pub(crate) fn hdr_transfer(frame: &ffmpeg::frame::Video) -> Option<Transfer> {
+    match frame.color_transfer_characteristic() {
+        TransferCharacteristic::SMPTE2084 => Some(Transfer::Pq),
+        TransferCharacteristic::ARIB_STD_B67 => Some(Transfer::Hlg),
+        _ => None,
+    }
+}
+
+/// SDR reference white, in nits (BT.2408): HDR at this brightness is shown
+/// as SDR white.
+const SDR_WHITE: f32 = 203.0;
+/// Peak assumed when a PQ stream doesn't say (the usual mastering peak).
+const DEFAULT_PEAK: f32 = 1000.0;
+
+/// `AVContentLightMetadata` (libavutil/mastering_display_metadata.h; not
+/// in the generated bindings).
+#[repr(C)]
+#[allow(non_snake_case)]
+struct ContentLight {
+    MaxCLL: std::ffi::c_uint,
+    MaxFALL: std::ffi::c_uint,
+}
+
+/// `AVMasteringDisplayMetadata`, as above.
+#[repr(C)]
+struct MasteringDisplay {
+    display_primaries: [[ffmpeg::ffi::AVRational; 2]; 3],
+    white_point: [ffmpeg::ffi::AVRational; 2],
+    min_luminance: ffmpeg::ffi::AVRational,
+    max_luminance: ffmpeg::ffi::AVRational,
+    has_primaries: std::ffi::c_int,
+    has_luminance: std::ffi::c_int,
+}
+
+/// The brightest the content gets, in nits: its MaxCLL, else the mastering
+/// display's peak.
+pub(crate) fn content_peak(frame: &ffmpeg::frame::Video) -> Option<f32> {
+    use ffmpeg::frame::side_data::Type;
+    let cll = frame.side_data(Type::ContentLightLevel).and_then(|d| {
+        let bytes = d.data();
+        (bytes.len() >= std::mem::size_of::<ContentLight>()).then(|| {
+            // SAFETY: FFmpeg stores an AVContentLightMetadata here (size checked).
+            let m = unsafe { &*bytes.as_ptr().cast::<ContentLight>() };
+            m.MaxCLL as f32
+        })
+    });
+    let mastering = frame.side_data(Type::MasteringDisplayMetadata).and_then(|d| {
+        let bytes = d.data();
+        (bytes.len() >= std::mem::size_of::<MasteringDisplay>()).then(|| {
+            // SAFETY: as above, for the mastering display metadata.
+            let m = unsafe { &*bytes.as_ptr().cast::<MasteringDisplay>() };
+            let l = m.max_luminance;
+            if m.has_luminance != 0 && l.den > 0 {
+                l.num as f32 / l.den as f32
+            } else {
+                0.0
+            }
+        })
+    });
+    [cll, mastering].into_iter().flatten().find(|&p| p > 0.0)
+}
+
+// --- CPU tone mapping --------------------------------------------------------
+
+/// Entries in each lookup table: 12-bit precision.
+const LUT: usize = 4096;
+
+/// BT.2020 → BT.709 primaries, on linear light.
+const BT2020_TO_709: [[f32; 3]; 3] = [
+    [1.660_491, -0.587_641_1, -0.072_849_9],
+    [-0.124_550_5, 1.132_899_9, -0.008_349_4],
+    [-0.018_150_8, -0.100_578_9, 1.118_729_7],
+];
+
+/// SMPTE ST 2084 EOTF: code value (0..=1) → nits.
+fn pq_to_nits(e: f32) -> f32 {
+    const M1: f32 = 0.159_301_76;
+    const M2: f32 = 78.843_75;
+    const C1: f32 = 0.835_937_5;
+    const C2: f32 = 18.851_563;
+    const C3: f32 = 18.6875;
+    let p = e.max(0.0).powf(1.0 / M2);
+    10_000.0 * ((p - C1).max(0.0) / (C2 - C3 * p)).powf(1.0 / M1)
+}
+
+/// Inverse of [`pq_to_nits`].
+fn nits_to_pq(nits: f32) -> f32 {
+    const M1: f32 = 0.159_301_76;
+    const M2: f32 = 78.843_75;
+    const C1: f32 = 0.835_937_5;
+    const C2: f32 = 18.851_563;
+    const C3: f32 = 18.6875;
+    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
+    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
+}
+
+/// HLG code value → display nits, for a 1000-nit display (system gamma 1.2,
+/// applied per channel).
+fn hlg_to_nits(e: f32) -> f32 {
+    const A: f32 = 0.178_832_77;
+    const B: f32 = 0.284_668_92;
+    const C: f32 = 0.559_910_7;
+    let e = e.clamp(0.0, 1.0);
+    let scene = if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - C) / A).exp() + B) / 12.0
+    };
+    1000.0 * scene.powf(1.2)
+}
+
+/// ITU-R BT.2390 EETF: compress PQ code `e` from a `src_peak` (PQ) source
+/// into a `dst_peak` (PQ) display, leaving the darker range untouched.
+fn bt2390(e: f32, src_peak: f32, dst_peak: f32) -> f32 {
+    if src_peak <= dst_peak {
+        return e;
+    }
+    let max_lum = dst_peak / src_peak;
+    let ks = 1.5 * max_lum - 0.5;
+    let x = (e / src_peak).min(1.0);
+    let y = if x < ks {
+        x
+    } else {
+        let t = (x - ks) / (1.0 - ks);
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * max_lum
+    };
+    y * src_peak
+}
+
+/// Tone maps BT.2020 R'G'B' (16-bit, from swscale) to BT.709 BGRA on the
+/// CPU, with lookup tables built for the stream's transfer and peak.
+pub(crate) struct CpuToneMap {
+    key: (Transfer, u32, bool),
+    /// Code value → linear light (1.0 = SDR white).
+    linear: Vec<f32>,
+    /// Code value of the brightest channel → scale for all three.
+    scale: Vec<f32>,
+    /// Linear light (0..=1, in LUT steps) → BT.1886 8-bit.
+    encode: Vec<u8>,
+}
+
+impl CpuToneMap {
+    fn new(transfer: Transfer, peak: f32, clip: bool) -> Self {
+        let code = |i: usize| i as f32 / (LUT - 1) as f32;
+        let nits: Vec<f32> = (0..LUT)
+            .map(|i| match transfer {
+                Transfer::Pq => pq_to_nits(code(i)),
+                Transfer::Hlg => hlg_to_nits(code(i)),
+            })
+            .collect();
+        let linear = nits.iter().map(|n| n / SDR_WHITE).collect();
+        let (src_peak, dst_peak) = (nits_to_pq(peak), nits_to_pq(SDR_WHITE));
+        let scale = (0..LUT)
+            .map(|i| {
+                if clip || nits[i] <= 0.0 {
+                    return 1.0;
+                }
+                // The curve works on PQ code values, whatever the transfer.
+                let e = nits_to_pq(nits[i]);
+                pq_to_nits(bt2390(e, src_peak, dst_peak)) / nits[i]
+            })
+            .collect();
+        let encode = (0..LUT)
+            .map(|i| (code(i).powf(1.0 / 2.4) * 255.0).round() as u8)
+            .collect();
+        Self {
+            key: (transfer, peak as u32, clip),
+            linear,
+            scale,
+            encode,
+        }
+    }
+
+    /// Tables for this stream, reusing `cached` when they still fit.
+    pub(crate) fn for_stream(
+        cached: Option<Self>,
+        transfer: Transfer,
+        peak: Option<f32>,
+        mapper: ToneMapper,
+    ) -> Self {
+        let peak = match transfer {
+            Transfer::Pq => peak.unwrap_or(DEFAULT_PEAK).clamp(SDR_WHITE, 10_000.0),
+            Transfer::Hlg => 1000.0,
+        };
+        let clip = mapper == ToneMapper::Clip;
+        match cached {
+            Some(t) if t.key == (transfer, peak as u32, clip) => t,
+            _ => Self::new(transfer, peak, clip),
+        }
+    }
+
+    /// Convert one RGB48 row (little-endian 16-bit R, G, B) to BGRA.
+    fn row(&self, src: &[u8], dst: &mut [u8]) {
+        let [m0, m1, m2] = BT2020_TO_709;
+        for (px, out) in src.chunks_exact(6).zip(dst.chunks_exact_mut(4)) {
+            let r = usize::from(u16::from_le_bytes([px[0], px[1]]) >> 4);
+            let g = usize::from(u16::from_le_bytes([px[2], px[3]]) >> 4);
+            let b = usize::from(u16::from_le_bytes([px[4], px[5]]) >> 4);
+            let s = self.scale[r.max(g).max(b)];
+            let (r, g, b) = (self.linear[r] * s, self.linear[g] * s, self.linear[b] * s);
+            let enc = |v: f32| self.encode[(v.clamp(0.0, 1.0) * (LUT - 1) as f32) as usize];
+            out[0] = enc(m2[0] * r + m2[1] * g + m2[2] * b);
+            out[1] = enc(m1[0] * r + m1[1] * g + m1[2] * b);
+            out[2] = enc(m0[0] * r + m0[1] * g + m0[2] * b);
+            out[3] = 255;
+        }
+    }
+
+    /// Convert a whole RGB48 frame, rows split across a few threads.
+    pub(crate) fn frame(&self, rgb: &ffmpeg::frame::Video) -> Vec<u8> {
+        let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+        let stride = rgb.stride(0);
+        let data = rgb.data(0);
+        let mut bgra = vec![0u8; w * h * 4];
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let rows_per = h.div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (chunk, out) in bgra.chunks_mut(rows_per * w * 4).enumerate() {
+                scope.spawn(move || {
+                    for (i, dst) in out.chunks_exact_mut(w * 4).enumerate() {
+                        let y = chunk * rows_per + i;
+                        self.row(&data[y * stride..y * stride + w * 6], dst);
+                    }
+                });
+            }
+        });
+        bgra
+    }
+}
+
+/// swscale to RGB48 with the BT.2020 matrix, for [`CpuToneMap`].
+pub(crate) fn rgb48_scaler(
+    format: Pixel,
+    (w, h): (u32, u32),
+    (out_w, out_h): (u32, u32),
+    flags: scaling::Flags,
+) -> Result<scaling::Context, ffmpeg::Error> {
+    let mut ctx = scaling::Context::get(format, w, h, Pixel::RGB48LE, out_w, out_h, flags)?;
+    use ffmpeg::ffi;
+    // SAFETY: valid SwsContext owned by `ctx`; coefficient tables are static.
+    unsafe {
+        let coeffs = ffi::sws_getCoefficients(ffi::SWS_CS_BT2020);
+        ffi::sws_setColorspaceDetails(ctx.as_mut_ptr(), coeffs, 0, coeffs, 1, 0, 1 << 16, 1 << 16);
+    }
+    Ok(ctx)
+}
+
+// --- GPU tone mapping (libplacebo) -------------------------------------------
+
+/// A Vulkan device for libplacebo, made once per video thread: libplacebo
+/// would otherwise make its own each time the filter is rebuilt (every
+/// seek), which takes a noticeable fraction of a second.
+pub(crate) struct VulkanDevice(*mut ffmpeg::ffi::AVBufferRef);
+
+impl VulkanDevice {
+    pub(crate) fn new() -> Option<Self> {
+        use ffmpeg::ffi;
+        let mut device = std::ptr::null_mut();
+        // SAFETY: out-pointer to a fresh reference; no options.
+        let err = unsafe {
+            ffi::av_hwdevice_ctx_create(
+                &mut device,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if err < 0 || device.is_null() {
+            tracing::info!(error = %ffmpeg::Error::from(err), "no Vulkan device for HDR tone mapping");
+            return None;
+        }
+        Some(Self(device))
+    }
+}
+
+impl Drop for VulkanDevice {
+    fn drop(&mut self) {
+        // SAFETY: we own this reference.
+        unsafe { ffmpeg::ffi::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// `buffer → libplacebo → buffersink`, producing BGRA BT.709 frames.
+pub(crate) struct PlaceboGraph {
+    graph: ffmpeg::filter::Graph,
+}
+
+impl PlaceboGraph {
+    pub(crate) fn new(
+        format: Pixel,
+        (w, h): (u32, u32),
+        rate: Option<ffmpeg::Rational>,
+        settings: &ToneMapping,
+        device: &VulkanDevice,
+    ) -> Result<Self, ffmpeg::Error> {
+        use ffmpeg::ffi;
+        // libplacebo times its output by the frame rate; film if unknown.
+        let rate = rate.unwrap_or(ffmpeg::Rational::new(24_000, 1001));
+        let mut graph = ffmpeg::filter::Graph::new();
+        let buffer = ffmpeg::filter::find("buffer").ok_or(ffmpeg::Error::FilterNotFound)?;
+        let sink = ffmpeg::filter::find("buffersink").ok_or(ffmpeg::Error::FilterNotFound)?;
+        // SAFETY (both): the contexts stay owned by `graph`; only their
+        // pointers are kept, to link them below.
+        let src = unsafe {
+            graph.add(
+                &buffer,
+                "in",
+                &format!(
+                    "video_size={w}x{h}:pix_fmt={}:time_base=1/90000:pixel_aspect=1/1:\
+                     frame_rate={}/{}",
+                    ffi::AVPixelFormat::from(format) as i32,
+                    rate.numerator(),
+                    rate.denominator(),
+                ),
+            )?
+            .as_mut_ptr()
+        };
+        let out = unsafe { graph.add(&sink, "out", "")?.as_mut_ptr() };
+
+        let args = std::ffi::CString::new(format!(
+            "format=bgra:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc:\
+             tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}",
+            settings.mapper.placebo_name(),
+            settings.gamut.placebo_name(),
+            u8::from(settings.peak_detection),
+            settings.contrast_recovery,
+        ))
+        .map_err(|_| ffmpeg::Error::Bug)?;
+        // SAFETY: the graph owns every filter context; the device reference
+        // handed to libplacebo is a new one, released with the filter.
+        unsafe {
+            let placebo = ffi::avfilter_get_by_name(c"libplacebo".as_ptr());
+            if placebo.is_null() {
+                return Err(ffmpeg::Error::FilterNotFound);
+            }
+            let ctx = ffi::avfilter_graph_alloc_filter(
+                graph.as_mut_ptr(),
+                placebo,
+                c"tonemap".as_ptr(),
+            );
+            if ctx.is_null() {
+                return Err(ffmpeg::Error::Bug);
+            }
+            (*ctx).hw_device_ctx = ffi::av_buffer_ref(device.0);
+            check(ffi::avfilter_init_str(ctx, args.as_ptr()))?;
+            check(ffi::avfilter_link(src, 0, ctx, 0))?;
+            check(ffi::avfilter_link(ctx, 0, out, 0))?;
+        }
+        graph.validate()?;
+        Ok(Self { graph })
+    }
+
+    /// Feed one frame (`pts` in 90 kHz) and collect what comes out: usually
+    /// that frame, but libplacebo may hold one back.
+    pub(crate) fn run(
+        &mut self,
+        src: &mut ffmpeg::frame::Video,
+        pts: i64,
+        out: &mut Vec<(i64, ffmpeg::frame::Video)>,
+    ) -> Result<(), ffmpeg::Error> {
+        src.set_pts(Some(pts));
+        self.graph
+            .get("in")
+            .ok_or(ffmpeg::Error::Bug)?
+            .source()
+            .add(src)?;
+        let mut sink = self.graph.get("out").ok_or(ffmpeg::Error::Bug)?;
+        loop {
+            let mut frame = ffmpeg::frame::Video::empty();
+            match sink.sink().frame(&mut frame) {
+                Ok(()) => out.push((frame.pts().unwrap_or(pts), frame)),
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => {
+                    return Ok(());
+                }
+                Err(ffmpeg::Error::Eof) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+fn check(err: i32) -> Result<(), ffmpeg::Error> {
+    if err < 0 {
+        Err(ffmpeg::Error::from(err))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pq_round_trips() {
+        for nits in [0.1, 100.0, 203.0, 1000.0, 4000.0] {
+            let back = pq_to_nits(nits_to_pq(nits));
+            assert!((back - nits).abs() / nits < 1e-3, "{nits} → {back}");
+        }
+    }
+
+    #[test]
+    fn bt2390_keeps_shadows_and_fits_peak() {
+        let (src, dst) = (nits_to_pq(1000.0), nits_to_pq(SDR_WHITE));
+        // Dark tones pass through untouched.
+        let dark = nits_to_pq(20.0);
+        assert_eq!(bt2390(dark, src, dst), dark);
+        // The source peak lands on the display peak.
+        assert!((pq_to_nits(bt2390(src, src, dst)) - SDR_WHITE).abs() < 1.0);
+        // Monotonic.
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let y = bt2390(src * i as f32 / 100.0, src, dst);
+            assert!(y >= last);
+            last = y;
+        }
+    }
+
+    #[test]
+    fn cpu_map_white_and_black() {
+        let map = CpuToneMap::for_stream(None, Transfer::Pq, Some(1000.0), ToneMapper::Auto);
+        let px = |nits: f32| {
+            let v = ((nits_to_pq(nits) * 65535.0) as u16).to_le_bytes();
+            [v[0], v[1], v[0], v[1], v[0], v[1]]
+        };
+        let mut out = [0u8; 4];
+        map.row(&px(0.0), &mut out);
+        assert_eq!(out, [0, 0, 0, 255]);
+        // The mastering peak (neutral) is full white.
+        map.row(&px(1000.0), &mut out);
+        assert!(out[..3].iter().all(|&c| c >= 253), "{out:?}");
+        // Mid-grey stays mid-grey-ish.
+        map.row(&px(50.0), &mut out);
+        assert!((140..200).contains(&out[1]), "{out:?}");
+    }
+}

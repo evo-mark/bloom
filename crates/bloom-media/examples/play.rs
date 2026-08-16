@@ -99,7 +99,7 @@ fn main() {
     let sink = {
         let count = count.clone();
         let shown_pts = shown_pts.clone();
-        FfmpegSink::new(None, move |f: bloom_media::VideoFrame| {
+        FfmpegSink::new(None, bloom_media::ToneMappingControl::new(Default::default()), move |f: bloom_media::VideoFrame| {
             shown_pts.store(f.pts, Ordering::Relaxed);
             let n = count.fetch_add(1, Ordering::Relaxed);
             let el = t0.elapsed().as_secs();

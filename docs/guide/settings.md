@@ -41,6 +41,16 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 | Setting | What it does |
 |---|---|
 | **Smooth motion** | Makes movement look smoother, especially when the camera pans across a scene. Turn it off if the picture looks blurry to you. |
+| **HDR tone mapping** | 4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and colour to your display, so they don't look washed out. **Automatic** suits most films; **Filmic** and **Bright** are softer and brighter alternatives. |
+
+Under **Advanced Options**:
+
+| Setting | What it does |
+|---|---|
+| **Adapt to each scene** | Measures how bright each scene really is, so dark scenes aren't dimmed for highlights they don't have. |
+| **Highlight contrast** | Brings back fine detail in bright highlights. Higher is crisper, but can look sharpened. |
+| **Colour fitting** | How very saturated HDR colours are brought within what your display shows. |
+| **HDR processing** | Whether HDR video is converted on the graphics card (faster, better) or the processor. Bloom uses the processor automatically if the graphics card can't, but then only the basic curve is available and the two settings above have no effect. |
 
 ### Audio
 

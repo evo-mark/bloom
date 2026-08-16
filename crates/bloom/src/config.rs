@@ -268,6 +268,13 @@ pub struct VideoConfig {
     /// ([`crate::screenshot::default_folder`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot_dir: Option<PathBuf>,
+    /// How HDR (UHD) brightness is fitted to an SDR display.
+    pub tone_mapping: ToneMapping,
+    /// Measure each scene's brightness while playing (GPU only).
+    pub hdr_peak_detection: bool,
+    pub hdr_contrast_recovery: ContrastRecovery,
+    pub hdr_gamut_mapping: GamutMapping,
+    pub hdr_processing: HdrProcessing,
 }
 
 impl Default for VideoConfig {
@@ -275,8 +282,129 @@ impl Default for VideoConfig {
         Self {
             frame_blending: true,
             screenshot_dir: None,
+            tone_mapping: ToneMapping::default(),
+            hdr_peak_detection: true,
+            hdr_contrast_recovery: ContrastRecovery::default(),
+            hdr_gamut_mapping: GamutMapping::default(),
+            hdr_processing: HdrProcessing::default(),
         }
     }
+}
+
+impl VideoConfig {
+    /// The HDR settings, for the video pipeline.
+    pub fn hdr(&self) -> bloom_media::ToneMapping {
+        bloom_media::ToneMapping {
+            mapper: match self.tone_mapping {
+                ToneMapping::Auto => bloom_media::ToneMapper::Auto,
+                ToneMapping::Bt2390 => bloom_media::ToneMapper::Bt2390,
+                ToneMapping::Bt2446a => bloom_media::ToneMapper::Bt2446a,
+                ToneMapping::Spline => bloom_media::ToneMapper::Spline,
+                ToneMapping::Filmic => bloom_media::ToneMapper::Hable,
+                ToneMapping::Mobius => bloom_media::ToneMapper::Mobius,
+                ToneMapping::Reinhard => bloom_media::ToneMapper::Reinhard,
+                ToneMapping::Off => bloom_media::ToneMapper::Clip,
+            },
+            peak_detection: self.hdr_peak_detection,
+            contrast_recovery: match self.hdr_contrast_recovery {
+                ContrastRecovery::Off => 0.0,
+                ContrastRecovery::Low => 0.3,
+                ContrastRecovery::Medium => 1.0,
+                ContrastRecovery::High => 2.0,
+            },
+            gamut: match self.hdr_gamut_mapping {
+                GamutMapping::Perceptual => bloom_media::GamutMapping::Perceptual,
+                GamutMapping::Relative => bloom_media::GamutMapping::Relative,
+                GamutMapping::Saturation => bloom_media::GamutMapping::Saturation,
+                GamutMapping::Desaturate => bloom_media::GamutMapping::Desaturate,
+                GamutMapping::Clip => bloom_media::GamutMapping::Clip,
+            },
+            processing: match self.hdr_processing {
+                HdrProcessing::Gpu => bloom_media::HdrProcessing::Gpu,
+                HdrProcessing::Cpu => bloom_media::HdrProcessing::Cpu,
+            },
+        }
+    }
+}
+
+/// HDR tone-mapping curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToneMapping {
+    #[default]
+    Auto,
+    Bt2390,
+    Bt2446a,
+    Spline,
+    Filmic,
+    Mobius,
+    Reinhard,
+    /// No tone mapping: highlights are clipped.
+    Off,
+}
+
+impl ToneMapping {
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::Bt2390,
+        Self::Bt2446a,
+        Self::Spline,
+        Self::Filmic,
+        Self::Mobius,
+        Self::Reinhard,
+        Self::Off,
+    ];
+}
+
+/// How strongly HDR highlight detail is brought back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContrastRecovery {
+    Off,
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+impl ContrastRecovery {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+}
+
+/// How colours outside the display's range are brought inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GamutMapping {
+    #[default]
+    Perceptual,
+    Relative,
+    Saturation,
+    Desaturate,
+    Clip,
+}
+
+impl GamutMapping {
+    pub const ALL: [Self; 5] = [
+        Self::Perceptual,
+        Self::Relative,
+        Self::Saturation,
+        Self::Desaturate,
+        Self::Clip,
+    ];
+}
+
+/// Where HDR tone mapping runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrProcessing {
+    /// The graphics card (Vulkan), else the processor.
+    #[default]
+    Gpu,
+    Cpu,
+}
+
+impl HdrProcessing {
+    pub const ALL: [Self; 2] = [Self::Gpu, Self::Cpu];
 }
 
 /// Settings → Audio (volume is set from the playback controller).

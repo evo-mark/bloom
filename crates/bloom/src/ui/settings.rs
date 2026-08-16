@@ -21,9 +21,10 @@ use super::overlay::{
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AutoHide, ClickAction, Config, ControlsConfig, DoubleClickAction, FitToVideo,
+    AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig, DoubleClickAction, FitToVideo,
+    GamutMapping, HdrProcessing,
     HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback,
-    ScrollAction, Theme,
+    ScrollAction, Theme, ToneMapping,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::screenshot;
@@ -126,6 +127,10 @@ pub(super) const THEME: &str = "theme";
 pub(super) const FIT_TO_VIDEO: &str = "fit-to-video";
 pub(super) const AUTO_HIDE: &str = "auto-hide";
 pub(super) const FRAME_BLENDING: &str = "frame-blending";
+pub(super) const TONE_MAPPING: &str = "tone-mapping";
+pub(super) const HDR_CONTRAST: &str = "hdr-contrast";
+pub(super) const HDR_GAMUT: &str = "hdr-gamut";
+pub(super) const HDR_PROCESSING: &str = "hdr-processing";
 pub(super) const AUDIO_DEVICE: &str = "audio-device";
 pub(super) const EXCLUSION_KIND: &str = "never-remember-kind";
 pub(super) const CLICK: &str = "click";
@@ -414,19 +419,101 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ],
                     cx,
                 )),
-            SettingsPage::Video => d.child(setting_row(
-                "smooth-motion",
-                t!("settings.smooth_motion"),
-                t!("settings.smooth_motion_info"),
-                select(
-                    FRAME_BLENDING,
-                    &[(t!("common.on"), true), (t!("common.off"), false)],
-                    config.video.frame_blending,
-                    open_select == Some(FRAME_BLENDING),
-                    |view, value, cx| view.set_frame_blending(value, cx),
+            SettingsPage::Video => {
+                let v = &config.video;
+                d.child(setting_row(
+                    "smooth-motion",
+                    t!("settings.smooth_motion"),
+                    t!("settings.smooth_motion_info"),
+                    select(
+                        FRAME_BLENDING,
+                        &[(t!("common.on"), true), (t!("common.off"), false)],
+                        v.frame_blending,
+                        open_select == Some(FRAME_BLENDING),
+                        |view, value, cx| view.set_frame_blending(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(section_heading(t!("settings.hdr")))
+                .child(setting_row(
+                    "tone-mapping",
+                    t!("settings.tone_mapping"),
+                    t!("settings.tone_mapping_info"),
+                    select(
+                        TONE_MAPPING,
+                        &ToneMapping::ALL.map(|v| (tone_mapping_label(v), v)),
+                        v.tone_mapping,
+                        open_select == Some(TONE_MAPPING),
+                        |view, value, cx| view.update_hdr(|v| v.tone_mapping = value, cx),
+                        cx,
+                    ),
+                ))
+                .child(advanced_panel(
+                    "video-advanced",
+                    advanced,
+                    vec![
+                        setting_row(
+                            "hdr-peak-detection",
+                            t!("settings.hdr_peak_detection"),
+                            t!("settings.hdr_peak_detection_info"),
+                            switch(
+                                "hdr-peak-detection-switch",
+                                v.hdr_peak_detection,
+                                |view, on, cx| view.update_hdr(|v| v.hdr_peak_detection = on, cx),
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                        setting_row(
+                            "hdr-contrast",
+                            t!("settings.hdr_contrast"),
+                            t!("settings.hdr_contrast_info"),
+                            select(
+                                HDR_CONTRAST,
+                                &ContrastRecovery::ALL.map(|v| (contrast_label(v), v)),
+                                v.hdr_contrast_recovery,
+                                open_select == Some(HDR_CONTRAST),
+                                |view, value, cx| {
+                                    view.update_hdr(|v| v.hdr_contrast_recovery = value, cx)
+                                },
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                        setting_row(
+                            "hdr-gamut",
+                            t!("settings.hdr_gamut"),
+                            t!("settings.hdr_gamut_info"),
+                            select(
+                                HDR_GAMUT,
+                                &GamutMapping::ALL.map(|v| (gamut_label(v), v)),
+                                v.hdr_gamut_mapping,
+                                open_select == Some(HDR_GAMUT),
+                                |view, value, cx| {
+                                    view.update_hdr(|v| v.hdr_gamut_mapping = value, cx)
+                                },
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                        setting_row(
+                            "hdr-processing",
+                            t!("settings.hdr_processing"),
+                            t!("settings.hdr_processing_info"),
+                            select(
+                                HDR_PROCESSING,
+                                &HdrProcessing::ALL.map(|v| (processing_label(v), v)),
+                                v.hdr_processing,
+                                open_select == Some(HDR_PROCESSING),
+                                |view, value, cx| view.update_hdr(|v| v.hdr_processing = value, cx),
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                    ],
                     cx,
-                ),
-            )),
+                ))
+            }
             SettingsPage::Recording => d.child(screenshot_row(config, cx)),
             SettingsPage::Controls => {
                 let c = &config.controls;
@@ -1998,6 +2085,46 @@ pub(super) fn reset_dialog(cx: &mut Context<PlayerView>) -> impl IntoElement {
             )
             .child(buttons),
     )
+}
+
+/// Shown name of an HDR tone-mapping choice.
+fn tone_mapping_label(value: ToneMapping) -> Cow<'static, str> {
+    match value {
+        ToneMapping::Auto => t!("settings.tone.auto"),
+        ToneMapping::Bt2390 => t!("settings.tone.bt2390"),
+        ToneMapping::Bt2446a => t!("settings.tone.bt2446a"),
+        ToneMapping::Spline => t!("settings.tone.spline"),
+        ToneMapping::Filmic => t!("settings.tone.filmic"),
+        ToneMapping::Mobius => t!("settings.tone.mobius"),
+        ToneMapping::Reinhard => t!("settings.tone.reinhard"),
+        ToneMapping::Off => t!("settings.tone.off"),
+    }
+}
+
+fn contrast_label(value: ContrastRecovery) -> Cow<'static, str> {
+    match value {
+        ContrastRecovery::Off => t!("common.off"),
+        ContrastRecovery::Low => t!("settings.contrast.low"),
+        ContrastRecovery::Medium => t!("settings.contrast.medium"),
+        ContrastRecovery::High => t!("settings.contrast.high"),
+    }
+}
+
+fn gamut_label(value: GamutMapping) -> Cow<'static, str> {
+    match value {
+        GamutMapping::Perceptual => t!("settings.gamut.perceptual"),
+        GamutMapping::Relative => t!("settings.gamut.relative"),
+        GamutMapping::Saturation => t!("settings.gamut.saturation"),
+        GamutMapping::Desaturate => t!("settings.gamut.desaturate"),
+        GamutMapping::Clip => t!("settings.gamut.clip"),
+    }
+}
+
+fn processing_label(value: HdrProcessing) -> Cow<'static, str> {
+    match value {
+        HdrProcessing::Gpu => t!("settings.hdr_processing_gpu"),
+        HdrProcessing::Cpu => t!("settings.hdr_processing_cpu"),
+    }
 }
 
 /// Shown name of a "Resize window to fit video" choice.
