@@ -8,10 +8,10 @@ use bloom_engine::StreamSink;
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
-use crate::hdr::ToneMappingControl;
 use crate::audio::{AudioOutput, AudioQueue};
 use crate::clock::Clock;
 use crate::decode::{self, AudioSelection, Outputs};
+use crate::hdr::ToneMappingControl;
 use crate::input::{self, Chunk, Generation};
 use crate::secondary::Secondary;
 use crate::{audio_decode, video};

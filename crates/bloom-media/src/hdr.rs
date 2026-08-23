@@ -199,19 +199,21 @@ pub(crate) fn content_peak(frame: &ffmpeg::frame::Video) -> Option<f32> {
             m.MaxCLL as f32
         })
     });
-    let mastering = frame.side_data(Type::MasteringDisplayMetadata).and_then(|d| {
-        let bytes = d.data();
-        (bytes.len() >= std::mem::size_of::<MasteringDisplay>()).then(|| {
-            // SAFETY: as above, for the mastering display metadata.
-            let m = unsafe { &*bytes.as_ptr().cast::<MasteringDisplay>() };
-            let l = m.max_luminance;
-            if m.has_luminance != 0 && l.den > 0 {
-                l.num as f32 / l.den as f32
-            } else {
-                0.0
-            }
-        })
-    });
+    let mastering = frame
+        .side_data(Type::MasteringDisplayMetadata)
+        .and_then(|d| {
+            let bytes = d.data();
+            (bytes.len() >= std::mem::size_of::<MasteringDisplay>()).then(|| {
+                // SAFETY: as above, for the mastering display metadata.
+                let m = unsafe { &*bytes.as_ptr().cast::<MasteringDisplay>() };
+                let l = m.max_luminance;
+                if m.has_luminance != 0 && l.den > 0 {
+                    l.num as f32 / l.den as f32
+                } else {
+                    0.0
+                }
+            })
+        });
     [cll, mastering].into_iter().flatten().find(|&p| p > 0.0)
 }
 
@@ -278,7 +280,9 @@ fn bt2390(e: f32, src_peak: f32, dst_peak: f32) -> f32 {
     } else {
         let t = (x - ks) / (1.0 - ks);
         let (t2, t3) = (t * t, t * t * t);
-        (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * max_lum
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks
+            + (t3 - 2.0 * t2 + t) * (1.0 - ks)
+            + (-2.0 * t3 + 3.0 * t2) * max_lum
     };
     y * src_peak
 }
@@ -345,42 +349,125 @@ impl CpuToneMap {
         }
     }
 
+    /// One pixel: R'G'B' code values (12-bit) to BGRA.
+    #[inline(always)]
+    fn pixel(&self, r: usize, g: usize, b: usize, out: &mut [u8]) {
+        let [m0, m1, m2] = BT2020_TO_709;
+        let s = self.scale[r.max(g).max(b)];
+        let (r, g, b) = (self.linear[r] * s, self.linear[g] * s, self.linear[b] * s);
+        // `to_int_unchecked` skips the saturating cast; the clamp after it
+        // keeps the index in range (inputs are finite: products of table values).
+        let enc = |v: f32| {
+            // SAFETY: `v` is finite and far inside i32 once scaled.
+            let i = unsafe { (v * (LUT - 1) as f32).to_int_unchecked::<i32>() };
+            self.encode[i.clamp(0, LUT as i32 - 1) as usize]
+        };
+        out[0] = enc(m2[0] * r + m2[1] * g + m2[2] * b);
+        out[1] = enc(m1[0] * r + m1[1] * g + m1[2] * b);
+        out[2] = enc(m0[0] * r + m0[1] * g + m0[2] * b);
+        out[3] = 255;
+    }
+
     /// Convert one RGB48 row (little-endian 16-bit R, G, B) to BGRA.
     fn row(&self, src: &[u8], dst: &mut [u8]) {
-        let [m0, m1, m2] = BT2020_TO_709;
         for (px, out) in src.chunks_exact(6).zip(dst.chunks_exact_mut(4)) {
             let r = usize::from(u16::from_le_bytes([px[0], px[1]]) >> 4);
             let g = usize::from(u16::from_le_bytes([px[2], px[3]]) >> 4);
             let b = usize::from(u16::from_le_bytes([px[4], px[5]]) >> 4);
-            let s = self.scale[r.max(g).max(b)];
-            let (r, g, b) = (self.linear[r] * s, self.linear[g] * s, self.linear[b] * s);
-            let enc = |v: f32| self.encode[(v.clamp(0.0, 1.0) * (LUT - 1) as f32) as usize];
-            out[0] = enc(m2[0] * r + m2[1] * g + m2[2] * b);
-            out[1] = enc(m1[0] * r + m1[1] * g + m1[2] * b);
-            out[2] = enc(m0[0] * r + m0[1] * g + m0[2] * b);
-            out[3] = 255;
+            self.pixel(r, g, b, out);
         }
     }
 
-    /// Convert a whole RGB48 frame, rows split across a few threads.
+    /// Convert a whole RGB48 frame (from [`rgb48_scaler`]).
     pub(crate) fn frame(&self, rgb: &ffmpeg::frame::Video) -> Vec<u8> {
-        let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-        let stride = rgb.stride(0);
-        let data = rgb.data(0);
+        let w = rgb.width() as usize;
+        let (stride, data) = (rgb.stride(0), rgb.data(0));
+        self.rows(w, rgb.height() as usize, |y, dst| {
+            self.row(&data[y * stride..y * stride + w * 6], dst);
+        })
+    }
+
+    /// Convert a 10-bit 4:2:0 BT.2020 frame (UHD Blu-ray's format) straight
+    /// to BGRA, without swscale: one pass over the pixels.
+    pub(crate) fn yuv420p10(&self, src: &ffmpeg::frame::Video) -> Vec<u8> {
+        let (w, h) = (src.width() as usize, src.height() as usize);
+        let plane = |i: usize, y: usize, len: usize| -> &[u16] {
+            let (stride, data) = (src.stride(i), src.data(i));
+            let bytes = &data[y * stride..y * stride + len * 2];
+            // SAFETY: FFmpeg planes are 16-bit aligned (to 32 or 64 bytes,
+            // and strides are multiples of that); any bytes are valid u16s.
+            let (head, samples, _) = unsafe { bytes.align_to::<u16>() };
+            debug_assert!(head.is_empty());
+            samples
+        };
+        let yuv = YuvTables::get();
+        self.rows(w, h, |y, dst| {
+            let luma = plane(0, y, w);
+            let (cb, cr) = (plane(1, y / 2, w / 2), plane(2, y / 2, w / 2));
+            for (((out, l), &u), &v) in dst
+                .chunks_exact_mut(8)
+                .zip(luma.chunks_exact(2))
+                .zip(cb)
+                .zip(cr)
+            {
+                let (u, v) = (usize::from(u & 0x3ff), usize::from(v & 0x3ff));
+                let (dr, dg, db) = (yuv.cr_r[v], yuv.cb_g[u] + yuv.cr_g[v], yuv.cb_b[u]);
+                for (out, &l) in out.chunks_exact_mut(4).zip(l) {
+                    let l = yuv.luma[usize::from(l & 0x3ff)];
+                    let code = |c: i32| (l + c).clamp(0, LUT as i32 - 1) as usize;
+                    self.pixel(code(dr), code(dg), code(db), out);
+                }
+            }
+        })
+    }
+
+    /// A `w` × `h` BGRA image, each row filled by `row(y, pixels)`, rows
+    /// split across a few threads.
+    fn rows(&self, w: usize, h: usize, row: impl Fn(usize, &mut [u8]) + Sync) -> Vec<u8> {
         let mut bgra = vec![0u8; w * h * 4];
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
         let rows_per = h.div_ceil(threads).max(1);
+        let row = &row;
         std::thread::scope(|scope| {
             for (chunk, out) in bgra.chunks_mut(rows_per * w * 4).enumerate() {
                 scope.spawn(move || {
                     for (i, dst) in out.chunks_exact_mut(w * 4).enumerate() {
-                        let y = chunk * rows_per + i;
-                        self.row(&data[y * stride..y * stride + w * 6], dst);
+                        row(chunk * rows_per + i, dst);
                     }
                 });
             }
         });
         bgra
+    }
+}
+
+/// Limited-range 10-bit BT.2020 Y'CbCr → R'G'B' contributions, in
+/// lookup-table steps: R' = luma[Y] + cr_r[Cr], and so on.
+struct YuvTables {
+    luma: [i32; 1024],
+    cr_r: [i32; 1024],
+    cb_g: [i32; 1024],
+    cr_g: [i32; 1024],
+    cb_b: [i32; 1024],
+}
+
+impl YuvTables {
+    fn get() -> &'static Self {
+        static TABLES: std::sync::OnceLock<YuvTables> = std::sync::OnceLock::new();
+        TABLES.get_or_init(|| {
+            let steps = (LUT - 1) as f32;
+            // Y' 64..=940, Cb/Cr 64..=960 around 512.
+            let luma = |v: usize| ((v as f32 - 64.0) / 876.0 * steps).round() as i32;
+            let chroma =
+                |k: f32| move |v: usize| (k * (v as f32 - 512.0) / 896.0 * steps).round() as i32;
+            Self {
+                luma: std::array::from_fn(luma),
+                cr_r: std::array::from_fn(chroma(1.4746)),
+                cb_g: std::array::from_fn(chroma(-0.164_55)),
+                cr_g: std::array::from_fn(chroma(-0.571_35)),
+                cb_b: std::array::from_fn(chroma(1.8814)),
+            }
+        })
     }
 }
 
@@ -459,18 +546,19 @@ impl PlaceboGraph {
         // SAFETY (both): the contexts stay owned by `graph`; only their
         // pointers are kept, to link them below.
         let src = unsafe {
-            graph.add(
-                &buffer,
-                "in",
-                &format!(
-                    "video_size={w}x{h}:pix_fmt={}:time_base=1/90000:pixel_aspect=1/1:\
+            graph
+                .add(
+                    &buffer,
+                    "in",
+                    &format!(
+                        "video_size={w}x{h}:pix_fmt={}:time_base=1/90000:pixel_aspect=1/1:\
                      frame_rate={}/{}",
-                    ffi::AVPixelFormat::from(format) as i32,
-                    rate.numerator(),
-                    rate.denominator(),
-                ),
-            )?
-            .as_mut_ptr()
+                        ffi::AVPixelFormat::from(format) as i32,
+                        rate.numerator(),
+                        rate.denominator(),
+                    ),
+                )?
+                .as_mut_ptr()
         };
         let out = unsafe { graph.add(&sink, "out", "")?.as_mut_ptr() };
 
@@ -490,11 +578,8 @@ impl PlaceboGraph {
             if placebo.is_null() {
                 return Err(ffmpeg::Error::FilterNotFound);
             }
-            let ctx = ffi::avfilter_graph_alloc_filter(
-                graph.as_mut_ptr(),
-                placebo,
-                c"tonemap".as_ptr(),
-            );
+            let ctx =
+                ffi::avfilter_graph_alloc_filter(graph.as_mut_ptr(), placebo, c"tonemap".as_ptr());
             if ctx.is_null() {
                 return Err(ffmpeg::Error::Bug);
             }
@@ -571,6 +656,24 @@ mod tests {
             assert!(y >= last);
             last = y;
         }
+    }
+
+    /// `cargo test --release -p bloom-media cpu_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cpu_speed() {
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P10LE, 3840, 2160);
+        for i in 0..3 {
+            for (n, b) in frame.data_mut(i).iter_mut().enumerate() {
+                *b = if n % 2 == 1 { 1 } else { (n / 7) as u8 };
+            }
+        }
+        let map = CpuToneMap::for_stream(None, Transfer::Pq, Some(1000.0), ToneMapper::Auto);
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(map.yuv420p10(&frame));
+        }
+        println!("4K frame: {:?}", t.elapsed() / 10);
     }
 
     #[test]

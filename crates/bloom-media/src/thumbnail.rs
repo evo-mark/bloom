@@ -92,8 +92,7 @@ fn scale(
         // HDR: scale first, then tone map the small picture on the CPU.
         let mut ctx = rgb48_scaler(src.format(), (w, h), (out_w, out_h), scaling::Flags::AREA)?;
         ctx.run(src, &mut out)?;
-        let tables =
-            CpuToneMap::for_stream(None, transfer, content_peak(src), ToneMapper::Auto);
+        let tables = CpuToneMap::for_stream(None, transfer, content_peak(src), ToneMapper::Auto);
         return Ok(VideoFrame {
             width: out_w,
             height: out_h,

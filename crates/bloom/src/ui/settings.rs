@@ -22,9 +22,8 @@ use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
     AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig, DoubleClickAction, FitToVideo,
-    GamutMapping, HdrProcessing,
-    HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback,
-    ScrollAction, Theme, ToneMapping,
+    GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS,
+    PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::screenshot;

@@ -376,7 +376,7 @@ impl PlayerView {
             seek_hover: None,
             previews: None,
             audio_devices: Vec::new(),
-            tone_mapping: tone_mapping,
+            tone_mapping,
             main_window: Some(window.window_handle()),
             pip: None,
             pip_supported: pip::supported(cx),
@@ -470,25 +470,24 @@ impl PlayerView {
         // Frames arrive ~100 ms early; they're dropped (not queued) if the UI
         // falls far behind.
         let (frame_tx, frame_rx) = async_channel::bounded::<VideoFrame>(6);
-        let sink: Box<dyn StreamSink> =
-            match FfmpegSink::new(
-                self.config.audio.device.as_deref(),
-                self.tone_mapping.clone(),
-                move |f| {
-                    let _ = frame_tx.try_send(f);
-                },
-            ) {
-                Ok(mut sink) => {
-                    sink.set_volume(self.config.audio.gain());
-                    self.pts_clock = sink.clock();
-                    Box::new(sink)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
-                    self.error = Some(t!("error.ffmpeg", error = e).into());
-                    Box::new(NullSink::default())
-                }
-            };
+        let sink: Box<dyn StreamSink> = match FfmpegSink::new(
+            self.config.audio.device.as_deref(),
+            self.tone_mapping.clone(),
+            move |f| {
+                let _ = frame_tx.try_send(f);
+            },
+        ) {
+            Ok(mut sink) => {
+                sink.set_volume(self.config.audio.gain());
+                self.pts_clock = sink.clock();
+                Box::new(sink)
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "FFmpeg unavailable; video disabled");
+                self.error = Some(t!("error.ffmpeg", error = e).into());
+                Box::new(NullSink::default())
+            }
+        };
         match Engine::start(engine_config, sink, move |ev| {
             let _ = tx.try_send(ev);
         }) {
@@ -2748,6 +2747,9 @@ impl PlayerView {
             Config::default()
         });
         on_disk.general = self.config.general.clone();
+        on_disk.interface = self.config.interface.clone();
+        on_disk.video = self.config.video.clone();
+        on_disk.player = self.config.player.clone();
         on_disk.audio = self.config.audio.clone();
         on_disk.privacy = self.config.privacy.clone();
         on_disk.integrations = self.config.integrations.clone();
@@ -2870,7 +2872,13 @@ impl PlayerView {
             }
             EngineEvent::Navigation(nav) => {
                 match nav {
-                    Event::Title(t) => self.nav.title = Some(t),
+                    Event::Title(t) => {
+                        self.nav.title = Some(t);
+                        // Java (BD-J) menus never report closing: going to
+                        // another title is the sign. A title that opens
+                        // a menu of its own reports it after this.
+                        self.nav.menu_active = false;
+                    }
                     Event::Chapter(c) => self.nav.chapter = Some(c),
                     Event::MenuActive(on) => self.nav.menu_active = on,
                     Event::PopupAvailable(on) => self.nav.popup_available = on,

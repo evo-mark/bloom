@@ -99,25 +99,36 @@ fn main() {
     let sink = {
         let count = count.clone();
         let shown_pts = shown_pts.clone();
-        FfmpegSink::new(None, bloom_media::ToneMappingControl::new(Default::default()), move |f: bloom_media::VideoFrame| {
-            shown_pts.store(f.pts, Ordering::Relaxed);
-            let n = count.fetch_add(1, Ordering::Relaxed);
-            let el = t0.elapsed().as_secs();
-            let mut nd = next_dump.lock().unwrap();
-            if el >= *nd {
-                println!(
-                    "{:>6.2}s  frame #{n}  {}x{}  pts {:.3}s",
-                    t0.elapsed().as_secs_f32(),
-                    f.width,
-                    f.height,
-                    f.pts as f64 / 90_000.0
-                );
-                if let Some(d) = &dump {
-                    write_ppm(&d.join(format!("frame-{el:03}.ppm")), &f);
+        FfmpegSink::new(
+            None,
+            bloom_media::ToneMappingControl::new(bloom_media::ToneMapping {
+                processing: if std::env::var_os("BLOOM_HDR_CPU").is_some() {
+                    bloom_media::HdrProcessing::Cpu
+                } else {
+                    bloom_media::HdrProcessing::Gpu
+                },
+                ..Default::default()
+            }),
+            move |f: bloom_media::VideoFrame| {
+                shown_pts.store(f.pts, Ordering::Relaxed);
+                let n = count.fetch_add(1, Ordering::Relaxed);
+                let el = t0.elapsed().as_secs();
+                let mut nd = next_dump.lock().unwrap();
+                if el >= *nd {
+                    println!(
+                        "{:>6.2}s  frame #{n}  {}x{}  pts {:.3}s",
+                        t0.elapsed().as_secs_f32(),
+                        f.width,
+                        f.height,
+                        f.pts as f64 / 90_000.0
+                    );
+                    if let Some(d) = &dump {
+                        write_ppm(&d.join(format!("frame-{el:03}.ppm")), &f);
+                    }
+                    *nd = el + 1;
                 }
-                *nd = el + 1;
-            }
-        })
+            },
+        )
         .expect("ffmpeg init")
     };
 

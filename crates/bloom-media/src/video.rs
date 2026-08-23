@@ -10,11 +10,11 @@ use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
+use crate::decode::{Msg, to_90k};
 use crate::hdr::{
     CpuToneMap, HdrProcessing, PlaceboGraph, ToneMappingControl, Transfer, VulkanDevice,
     content_peak, hdr_transfer, rgb48_scaler,
 };
-use crate::decode::{Msg, to_90k};
 use crate::input::Generation;
 
 pub(crate) type FrameTx = SyncSender<(u64, VideoFrame)>;
@@ -102,7 +102,8 @@ struct ConvertKey {
 enum ConvertPath {
     Sdr(scaling::Context),
     Gpu(PlaceboGraph),
-    Cpu(scaling::Context),
+    /// `None`: 10-bit 4:2:0, converted directly.
+    Cpu(Option<scaling::Context>),
 }
 
 impl Converter {
@@ -153,7 +154,6 @@ impl Converter {
                 frames.push(packed(&self.out, pts));
             }
             ConvertPath::Cpu(scaler) => {
-                scaler.run(src, &mut self.out)?;
                 let settings = self.tone_mapping.get();
                 let tables = CpuToneMap::for_stream(
                     self.cpu_tables.take(),
@@ -161,11 +161,18 @@ impl Converter {
                     self.peak,
                     settings.mapper,
                 );
+                let bgra = match scaler {
+                    Some(scaler) => {
+                        scaler.run(src, &mut self.out)?;
+                        tables.frame(&self.out)
+                    }
+                    None => tables.yuv420p10(src),
+                };
                 frames.push(VideoFrame {
-                    width: self.out.width(),
-                    height: self.out.height(),
+                    width: src.width(),
+                    height: src.height(),
                     pts,
-                    bgra: tables.frame(&self.out),
+                    bgra,
                 });
                 self.cpu_tables = Some(tables);
             }
@@ -222,12 +229,15 @@ impl Converter {
             }
         }
         tracing::info!(?transfer, peak = ?self.peak, "HDR tone mapping on the CPU");
-        Ok(ConvertPath::Cpu(rgb48_scaler(
+        if key.format == Pixel::YUV420P10LE && w % 2 == 0 {
+            return Ok(ConvertPath::Cpu(None));
+        }
+        Ok(ConvertPath::Cpu(Some(rgb48_scaler(
             key.format,
             (w, h),
             (w, h),
             scaling::Flags::BILINEAR,
-        )?))
+        )?)))
     }
 }
 
