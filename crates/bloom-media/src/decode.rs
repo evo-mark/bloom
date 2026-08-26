@@ -132,20 +132,9 @@ fn demux_segment(
     // Video.
     let mut video_index = None;
     if let Some(stream) = primary_video(&input) {
-        match open_video(&stream.parameters()) {
-            Ok(decoder) => {
-                tracing::debug!(codec = ?decoder.id(), pid = stream.id(), "video decoder opened");
-                video_index = Some(stream.index());
-                let msg = Msg::Start {
-                    generation,
-                    decoder,
-                    time_base: stream.time_base(),
-                };
-                if out.video.send(msg).is_err() {
-                    return false;
-                }
-            }
-            Err(e) => tracing::warn!(error = %e, "cannot decode video stream"),
+        match start_video(&stream, generation, &out.video) {
+            Some(index) => video_index = index,
+            None => return false,
         }
     }
     if video_index.is_none() && out.video.send(Msg::Stop).is_err() {
@@ -153,15 +142,10 @@ fn demux_segment(
     }
 
     // Audio: all candidate streams, so the selection can change mid-segment.
-    let audio: Vec<AudioStream> = input
+    let mut audio: Vec<AudioStream> = input
         .streams()
         .filter(|s| s.parameters().medium() == media::Type::Audio)
-        .map(|s| AudioStream {
-            index: s.index(),
-            pid: s.id(),
-            time_base: s.time_base(),
-            parameters: s.parameters(),
-        })
+        .map(|s| AudioStream::of(&s))
         .collect();
     let best_audio = input.streams().best(media::Type::Audio).map(|s| s.index());
     let mut selected = None; // (selection value, stream index)
@@ -178,8 +162,34 @@ fn demux_segment(
             selected = Some((wanted, index));
         }
 
-        // A failed send means the decoder threads have shut down.
+        // A stream that wasn't there when the segment opened: libbluray
+        // ran one clip straight into the next (e.g. a silent menu clip into
+        // the film), and FFmpeg adds the new clip's streams as they appear.
         let index = stream.index();
+        if Some(index) != video_index && !audio.iter().any(|a| a.index == index) {
+            let medium = stream.parameters().medium();
+            if medium == media::Type::Audio {
+                tracing::debug!(
+                    pid = stream.id(),
+                    index,
+                    "audio stream appeared mid-segment"
+                );
+                audio.push(AudioStream::of(&stream));
+                if selected.is_some_and(|(_, i)| i.is_none()) {
+                    selected = None; // look for the wanted stream again
+                }
+            } else if medium == media::Type::Video
+                && video_index.is_none()
+                && stream.id() == PRIMARY_VIDEO_PID
+            {
+                match start_video(&stream, generation, &out.video) {
+                    Some(i) => video_index = i,
+                    None => return false,
+                }
+            }
+        }
+
+        // A failed send means the decoder threads have shut down.
         if Some(index) == video_index {
             if out.video.send(Msg::Packet { generation, packet }).is_err() {
                 return false;
@@ -191,6 +201,41 @@ fn demux_segment(
         }
     }
     true
+}
+
+impl AudioStream {
+    fn of(s: &ffmpeg::format::stream::Stream<'_>) -> Self {
+        Self {
+            index: s.index(),
+            pid: s.id(),
+            time_base: s.time_base(),
+            parameters: s.parameters(),
+        }
+    }
+}
+
+/// Start decoding `stream`. Returns `None` if the video thread is gone,
+/// else the stream index (if it can be decoded).
+fn start_video(
+    stream: &ffmpeg::format::stream::Stream<'_>,
+    generation: u64,
+    tx: &SyncSender<Msg<decoder::Video>>,
+) -> Option<Option<usize>> {
+    match open_video(&stream.parameters()) {
+        Ok(decoder) => {
+            tracing::debug!(codec = ?decoder.id(), pid = stream.id(), "video decoder opened");
+            let msg = Msg::Start {
+                generation,
+                decoder,
+                time_base: stream.time_base(),
+            };
+            tx.send(msg).ok().map(|()| Some(stream.index()))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot decode video stream");
+            Some(None)
+        }
+    }
 }
 
 /// Start decoding the wanted audio stream. Returns `None` if the audio thread

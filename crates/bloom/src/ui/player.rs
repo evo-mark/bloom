@@ -1777,6 +1777,15 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Leave fullscreen, if in it. Returns whether it was.
+    fn leave_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fullscreen = window.is_fullscreen();
+        if fullscreen {
+            self.toggle_fullscreen(window, cx);
+        }
+        fullscreen
+    }
+
     pub(super) fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
         cx.notify();
@@ -3730,9 +3739,10 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
-            .on_action(cx.listener(|this, _: &StopPlayback, _, cx| {
-                // Esc closes popovers/dialogs before it stops playback.
-                if !this.close_topmost(cx) {
+            .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {
+                // Esc closes popovers/dialogs and leaves fullscreen before
+                // it stops playback.
+                if !this.close_topmost(cx) && !this.leave_fullscreen(window, cx) {
                     this.stop_by_user(cx);
                 }
             }))
@@ -3750,8 +3760,10 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ColorGreen, _, _| this.key(Key::Green)))
             .on_action(cx.listener(|this, _: &ColorYellow, _, _| this.key(Key::Yellow)))
             .on_action(cx.listener(|this, _: &ColorBlue, _, _| this.key(Key::Blue)))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                this.close_topmost(cx);
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if !this.close_topmost(cx) {
+                    this.leave_fullscreen(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SkipBackMicro, _, cx| {
                 this.skip_by(SkipLength::Micro, false, cx)

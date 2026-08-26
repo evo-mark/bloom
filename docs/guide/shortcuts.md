@@ -7,7 +7,7 @@
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Open a folder |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>F11</kbd> | Fullscreen on or off |
-| <kbd>Esc</kbd> | Close the open menu or dialog, otherwise stop playback |
+| <kbd>Esc</kbd> | Close the open menu or dialog, or leave fullscreen; otherwise stop playback |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
 
 ## While playing

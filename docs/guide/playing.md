@@ -27,7 +27,7 @@ You can also give Bloom a drive, a disc image or a folder when you start it:
 
 Discs start the way they would in a living-room player: usually with trailers or logos, then the main menu.
 
-- **Mouse:** point at a menu button to select it and click to press it.
+- **Mouse:** point at a menu button to select it and click to press it. Some discs, often 4K ones, only respond to the keyboard: their menus ignore the mouse.
 - **Keyboard:** use the arrow keys to move and <kbd>Enter</kbd> to press.
 - **Main menu:** press <kbd>M</kbd> at any time to go to the disc's main (top) menu.
 - **Pop-up menu:** press <kbd>P</kbd> during the film to open the disc's pop-up menu, if it has one.
@@ -56,7 +56,7 @@ Click the fullscreen button at the top right, or press <kbd>F11</kbd>. In fullsc
 
 ## Stopping
 
-Press <kbd>Esc</kbd> to stop playback. If a menu or dialog is open, <kbd>Esc</kbd> closes that first.
+Press <kbd>Esc</kbd> to stop playback. If a menu or dialog is open, <kbd>Esc</kbd> closes that first, and in fullscreen it leaves fullscreen first.
 
 ## Carrying on where you left off
 
