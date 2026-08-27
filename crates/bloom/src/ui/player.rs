@@ -30,6 +30,7 @@ use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::hover::{self, HoverFilter};
 use super::insert_prompt;
+use super::key_toast::{self, KeyToast};
 use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
     SubtitlePick, language_name,
@@ -278,6 +279,10 @@ pub struct PlayerView {
     /// the window is back.
     paused_while_hidden: bool,
     _visibility: Subscription,
+    /// The playback command a shortcut just ran, shown briefly.
+    key_toast: Option<KeyToast>,
+    _key_toast_timer: Option<Task<()>>,
+    _keystrokes: Subscription,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
@@ -320,6 +325,7 @@ impl PlayerView {
             view.appearance = window.appearance();
             view.apply_theme(cx);
         });
+        let _keystrokes = cx.observe_keystrokes(|view, ev, _, cx| view.keystroke_done(ev, cx));
         let _visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             view.window_visibility_changed(visibility.is_visible(), cx);
         });
@@ -410,6 +416,9 @@ impl PlayerView {
             _appearance,
             paused_while_hidden: false,
             _visibility,
+            key_toast: None,
+            _key_toast_timer: None,
+            _keystrokes,
             focus,
             engine: None,
             _events: None,
@@ -1449,6 +1458,51 @@ impl PlayerView {
             });
         })
         .detach();
+    }
+
+    /// A keyboard shortcut ran: if it was a playback command, say which.
+    fn keystroke_done(&mut self, ev: &gpui::KeystrokeEvent, cx: &mut Context<Self>) {
+        let Some(action) = &ev.action else { return };
+        let Some(shortcut) = shortcuts::playback_shortcut(action.as_ref()) else {
+            return;
+        };
+        let Some(keys) = shortcuts::from_keystroke(&ev.keystroke) else {
+            return;
+        };
+        if self.source.is_none() || self.overlay_open() {
+            return; // the shortcut did nothing
+        }
+        let label = match shortcut.id {
+            // Say what happened, not "Play / pause". `paused` changes when
+            // the engine confirms, later: for now it's the state before.
+            "play_pause" if self.paused => t!("toast.playing"),
+            "play_pause" => t!("toast.paused"),
+            id => match shortcuts::skip_of(id) {
+                Some((length, _)) => t!(
+                    "toast.skip",
+                    label = shortcut.label(),
+                    amount = match length.secs(&self.config.controls) {
+                        n if n >= 60 && n % 60 == 0 => t!("toast.minutes", n = n / 60),
+                        n => t!("settings.seconds", n = n),
+                    }
+                ),
+                None => shortcut.label(),
+            },
+        };
+        let generation = self.key_toast.as_ref().map_or(0, |t| t.generation + 1);
+        self.key_toast = Some(KeyToast {
+            label: label.into_owned().into(),
+            keys: shortcuts::key_caps(&keys),
+            generation,
+        });
+        cx.notify();
+        self._key_toast_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(key_toast::SHOWN_FOR).await;
+            let _ = this.update(cx, |view, cx| {
+                view.key_toast = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// Show `message` over the video for a few seconds.
@@ -3866,6 +3920,9 @@ impl Render for PlayerView {
                         .opacity(header_opacity)
                         .child(self.header(window, cx)),
                 )
+            })
+            .when_some(self.key_toast.as_ref(), |d, toast| {
+                d.child(key_toast::toast(toast, self.header_space() + 16.))
             })
             // Errors float too, so they never shift the video (which would
             // also throw off menu mouse coordinates).

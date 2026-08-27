@@ -925,3 +925,11 @@ about.crate.thiserror:
   en-GB: "Error types"
 about.crate.rust-i18n:
   en-GB: "Translations"
+toast.minutes:
+  en-GB: "%{n} min"
+toast.paused:
+  en-GB: "Paused"
+toast.playing:
+  en-GB: "Playing"
+toast.skip:
+  en-GB: "%{label} · %{amount}"

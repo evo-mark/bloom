@@ -8,6 +8,7 @@ use std::rc::Rc;
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke};
 use rust_i18n::t;
 
+use super::settings::SkipLength;
 use super::*;
 
 /// Playback shortcuts only apply while no text field has focus, so typing
@@ -126,6 +127,31 @@ pub(super) const SHORTCUTS: &[Shortcut] = &[
     shortcut!("color_yellow", DiscMenus, "f3", ColorYellow),
     shortcut!("color_blue", DiscMenus, "f4", ColorBlue),
 ];
+
+/// The playback shortcut that runs `action`, if any (Stop excepted: it
+/// ends what a toast would be shown over).
+pub(super) fn playback_shortcut(action: &dyn Action) -> Option<&'static Shortcut> {
+    SHORTCUTS
+        .iter()
+        .filter(|s| s.group == Group::Playback && s.id != "stop")
+        .find(|s| (s.action)().partial_eq(action))
+}
+
+/// The skip a playback shortcut makes: its length, and whether forward.
+pub(super) fn skip_of(id: &str) -> Option<(SkipLength, bool)> {
+    let (forward, length) = match id.strip_prefix("skip_forward_") {
+        Some(l) => (true, l),
+        None => (false, id.strip_prefix("skip_back_")?),
+    };
+    let length = match length {
+        "micro" => SkipLength::Micro,
+        "short" => SkipLength::Short,
+        "medium" => SkipLength::Medium,
+        "long" => SkipLength::Long,
+        _ => return None,
+    };
+    Some((length, forward))
+}
 
 /// Replace the app's key bindings with the shortcuts as configured.
 /// Escape always closes dialogs, even when Stop has another key.
@@ -287,6 +313,20 @@ mod tests {
         assert!(!types_text("escape"));
         assert!(!types_text("f11"));
         assert!(!types_text("left"));
+    }
+
+    #[test]
+    fn playback_actions_found() {
+        let s = playback_shortcut(&SkipBackShort).unwrap();
+        assert_eq!(s.id, "skip_back_short");
+        assert!(playback_shortcut(&StopPlayback).is_none());
+        assert!(playback_shortcut(&OpenSettings).is_none());
+        assert!(matches!(skip_of(s.id), Some((SkipLength::Short, false))));
+        assert!(matches!(
+            skip_of("skip_forward_long"),
+            Some((SkipLength::Long, true))
+        ));
+        assert!(skip_of("play_pause").is_none());
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod disc_picker;
 mod frames;
 mod hover;
 mod insert_prompt;
+mod key_toast;
 mod media_menu;
 mod opensubtitles_dialog;
 mod overlay;

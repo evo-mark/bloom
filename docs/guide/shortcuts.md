@@ -12,6 +12,8 @@
 
 ## While playing
 
+When you use one of these, a note in the top-right corner briefly shows what it did and the keys you pressed.
+
 | Key | Action |
 |---|---|
 | <kbd>Space</kbd> | Play or pause |
