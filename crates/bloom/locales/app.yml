@@ -215,6 +215,10 @@ settings.hdr_gamut:
 settings.hdr_gamut_info:
   en-GB: "How the very saturated colours HDR video can hold are brought within what your display shows. \"Perceptual\" keeps them looking natural."
   en-US: "How the very saturated colors HDR video can hold are brought within what your display shows. \"Perceptual\" keeps them looking natural."
+settings.hardware_decoding:
+  en-GB: "Hardware video decoding"
+settings.hardware_decoding_info:
+  en-GB: "Decode video on your graphics card, which uses far less of the processor, especially for 4K discs. Turn off if the picture shows glitches. Takes effect from the next seek or title."
 settings.hdr_peak_detection:
   en-GB: "Adapt to each scene"
 settings.hdr_peak_detection_info:

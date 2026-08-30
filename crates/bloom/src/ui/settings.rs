@@ -514,6 +514,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                 ))
             }
             SettingsPage::Recording => d.child(screenshot_row(config, cx)),
+            SettingsPage::Performance => d.child(setting_row(
+                "hardware-decoding",
+                t!("settings.hardware_decoding"),
+                t!("settings.hardware_decoding_info"),
+                switch(
+                    "hardware-decoding-switch",
+                    config.video.hardware_decoding,
+                    |view, on, cx| view.set_hardware_decoding(on, cx),
+                    cx,
+                ),
+            )),
             SettingsPage::Controls => {
                 let c = &config.controls;
                 let skip_rows: Vec<AnyElement> = SkipLength::ALL

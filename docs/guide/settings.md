@@ -60,6 +60,12 @@ Under **Advanced Options**:
 
 ## System
 
+### Performance
+
+| Setting | What it does |
+|---|---|
+| **Hardware video decoding** | Decodes video on your graphics card, which uses far less of the processor, especially for 4K discs. Bloom falls back to the processor by itself for video the card can't decode. Turn it off if the picture shows glitches. A change takes effect from the next seek or title. |
+
 ### Recording
 
 | Setting | What it does |

@@ -11,6 +11,8 @@ use ffmpeg::format::context::{Input, StreamIo};
 use ffmpeg::{Dictionary, Packet, Rational, media};
 use ffmpeg_next as ffmpeg;
 
+use crate::control::VideoControl;
+use crate::hw::{self, HwDevice};
 use crate::input::{Generation, Inbox, SegmentReader};
 
 /// FFmpeg I/O buffer size (multiple of the 6144-byte aligned unit).
@@ -65,6 +67,7 @@ pub(crate) fn run(
     latest: Arc<Generation>,
     selection: Arc<AudioSelection>,
     out: Outputs,
+    control: Arc<VideoControl>,
 ) {
     loop {
         let generation = {
@@ -81,7 +84,11 @@ pub(crate) fn run(
         };
         match open(reader) {
             Ok(input) => {
-                if !demux_segment(input, generation, &latest, &selection, &out) {
+                let hw = control
+                    .hardware_decoding()
+                    .then(|| control.vaapi())
+                    .flatten();
+                if !demux_segment(input, generation, &latest, &selection, &out, hw) {
                     return; // decoder threads gone: shutting down
                 }
             }
@@ -128,11 +135,12 @@ fn demux_segment(
     latest: &Generation,
     selection: &AudioSelection,
     out: &Outputs,
+    hw: Option<&HwDevice>,
 ) -> bool {
     // Video.
     let mut video_index = None;
     if let Some(stream) = primary_video(&input) {
-        match start_video(&stream, generation, &out.video) {
+        match start_video(&stream, generation, &out.video, hw) {
             Some(index) => video_index = index,
             None => return false,
         }
@@ -182,7 +190,7 @@ fn demux_segment(
                 && video_index.is_none()
                 && stream.id() == PRIMARY_VIDEO_PID
             {
-                match start_video(&stream, generation, &out.video) {
+                match start_video(&stream, generation, &out.video, hw) {
                     Some(i) => video_index = i,
                     None => return false,
                 }
@@ -220,8 +228,9 @@ fn start_video(
     stream: &ffmpeg::format::stream::Stream<'_>,
     generation: u64,
     tx: &SyncSender<Msg<decoder::Video>>,
+    hw: Option<&HwDevice>,
 ) -> Option<Option<usize>> {
-    match open_video(&stream.parameters()) {
+    match open_video(&stream.parameters(), hw) {
         Ok(decoder) => {
             tracing::debug!(codec = ?decoder.id(), pid = stream.id(), "video decoder opened");
             let msg = Msg::Start {
@@ -275,8 +284,16 @@ fn start_audio(
     }
 }
 
-fn open_video(parameters: &codec::Parameters) -> Result<decoder::Video, ffmpeg::Error> {
+/// A decoder for the video stream, on the GPU (`hw`) where it can.
+fn open_video(
+    parameters: &codec::Parameters,
+    hw: Option<&HwDevice>,
+) -> Result<decoder::Video, ffmpeg::Error> {
     let mut ctx = codec::Context::from_parameters(parameters.clone())?;
+    if let Some(device) = hw {
+        // SAFETY: a valid context, not opened yet.
+        unsafe { hw::use_vaapi(ctx.as_mut_ptr(), device, crate::control::RECENT_FRAMES + 2) };
+    }
     // SAFETY: `as_ptr` points at the parameters' live AVCodecParameters.
     let width = unsafe { (*parameters.as_ptr()).width };
     ctx.set_threading(threading::Config {

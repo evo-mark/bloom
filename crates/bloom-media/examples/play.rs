@@ -2,6 +2,8 @@
 //!
 //! `cargo run -p bloom-media --example play -- <disc> [--secs N] [--title N] [--resume TITLE:PLAYLIST:SECS] [--enter-at SECS] [--skip-menus] [--dump DIR]`
 //!
+//! Environment: `BLOOM_OUT=WxH` sizes frames as for a window that big; `BLOOM_NO_HWDEC` decodes on the CPU; `BLOOM_HDR_CPU` tone maps on the CPU.
+//!
 //! Runs the engine with the FFmpeg sink, logs presented frames, and with
 //! `--dump` writes one frame per second as a PPM image.
 
@@ -99,36 +101,45 @@ fn main() {
     let sink = {
         let count = count.clone();
         let shown_pts = shown_pts.clone();
-        FfmpegSink::new(
-            None,
-            bloom_media::ToneMappingControl::new(bloom_media::ToneMapping {
+        let control = bloom_media::VideoControl::new(
+            bloom_media::ToneMapping {
                 processing: if std::env::var_os("BLOOM_HDR_CPU").is_some() {
                     bloom_media::HdrProcessing::Cpu
                 } else {
                     bloom_media::HdrProcessing::Gpu
                 },
                 ..Default::default()
-            }),
-            move |f: bloom_media::VideoFrame| {
-                shown_pts.store(f.pts, Ordering::Relaxed);
-                let n = count.fetch_add(1, Ordering::Relaxed);
-                let el = t0.elapsed().as_secs();
-                let mut nd = next_dump.lock().unwrap();
-                if el >= *nd {
-                    println!(
-                        "{:>6.2}s  frame #{n}  {}x{}  pts {:.3}s",
-                        t0.elapsed().as_secs_f32(),
-                        f.width,
-                        f.height,
-                        f.pts as f64 / 90_000.0
-                    );
-                    if let Some(d) = &dump {
-                        write_ppm(&d.join(format!("frame-{el:03}.ppm")), &f);
-                    }
-                    *nd = el + 1;
-                }
             },
-        )
+            std::env::var_os("BLOOM_NO_HWDEC").is_none(),
+        );
+        // BLOOM_OUT=WxH: frames as for a window that size.
+        if let Some((w, h)) = std::env::var("BLOOM_OUT").ok().and_then(|v| {
+            Some((
+                v.split_once('x')?.0.parse().ok()?,
+                v.split_once('x')?.1.parse().ok()?,
+            ))
+        }) {
+            control.set_output_size(Some((w, h)));
+        }
+        FfmpegSink::new(None, control, move |f: bloom_media::VideoFrame| {
+            shown_pts.store(f.pts, Ordering::Relaxed);
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            let el = t0.elapsed().as_secs();
+            let mut nd = next_dump.lock().unwrap();
+            if el >= *nd {
+                println!(
+                    "{:>6.2}s  frame #{n}  {}x{}  pts {:.3}s",
+                    t0.elapsed().as_secs_f32(),
+                    f.width,
+                    f.height,
+                    f.pts as f64 / 90_000.0
+                );
+                if let Some(d) = &dump {
+                    write_ppm(&d.join(format!("frame-{el:03}.ppm")), &f);
+                }
+                *nd = el + 1;
+            }
+        })
         .expect("ffmpeg init")
     };
 

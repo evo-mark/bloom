@@ -275,6 +275,8 @@ pub struct VideoConfig {
     pub hdr_contrast_recovery: ContrastRecovery,
     pub hdr_gamut_mapping: GamutMapping,
     pub hdr_processing: HdrProcessing,
+    /// Decode video on the graphics card (VA-API) where it can.
+    pub hardware_decoding: bool,
 }
 
 impl Default for VideoConfig {
@@ -287,6 +289,7 @@ impl Default for VideoConfig {
             hdr_contrast_recovery: ContrastRecovery::default(),
             hdr_gamut_mapping: GamutMapping::default(),
             hdr_processing: HdrProcessing::default(),
+            hardware_decoding: true,
         }
     }
 }

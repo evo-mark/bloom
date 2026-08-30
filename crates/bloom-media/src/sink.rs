@@ -10,8 +10,8 @@ use ffmpeg_next as ffmpeg;
 use crate::VideoFrame;
 use crate::audio::{AudioOutput, AudioQueue};
 use crate::clock::Clock;
+use crate::control::VideoControl;
 use crate::decode::{self, AudioSelection, Outputs};
-use crate::hdr::ToneMappingControl;
 use crate::input::{self, Chunk, Generation};
 use crate::secondary::Secondary;
 use crate::{audio_decode, video};
@@ -62,10 +62,11 @@ impl FfmpegSink {
     /// If no audio device can be opened, playback continues silently.
     /// `audio_device` is an [`AudioDevice::id`](crate::AudioDevice) to play
     /// through (`None`, or a device that's gone: the system default).
-    /// `tone_mapping` is how HDR video is shown; changes apply from the next frame.
+    /// `control` carries the video settings (HDR, hardware decoding, the
+    /// size frames are shown at) and full-size frames for screenshots.
     pub fn new(
         audio_device: Option<&str>,
-        tone_mapping: Arc<ToneMappingControl>,
+        control: Arc<VideoControl>,
         on_frame: impl Fn(VideoFrame) + Send + 'static,
     ) -> Result<Self, ffmpeg::Error> {
         ffmpeg::init()?;
@@ -95,16 +96,17 @@ impl FfmpegSink {
         };
         let threads = vec![
             spawn("bloom-demux", {
-                let (latest, selection) = (latest.clone(), selection.clone());
+                let (latest, selection, control) =
+                    (latest.clone(), selection.clone(), control.clone());
                 let out = Outputs {
                     video: video_tx,
                     audio: audio_tx,
                 };
-                Box::new(move || decode::run(inbox, latest, selection, out))
+                Box::new(move || decode::run(inbox, latest, selection, out, control))
             })?,
             spawn("bloom-video", {
                 let latest = latest.clone();
-                Box::new(move || video::run(video_rx, latest, frame_tx, tone_mapping))
+                Box::new(move || video::run(video_rx, latest, frame_tx, control))
             })?,
             spawn("bloom-audiodec", {
                 let (latest, audio) = (latest.clone(), audio.clone());

@@ -10,11 +10,13 @@ use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
+use crate::control::VideoControl;
 use crate::decode::{Msg, to_90k};
 use crate::hdr::{
-    CpuToneMap, HdrProcessing, PlaceboGraph, ToneMappingControl, Transfer, VulkanDevice,
-    content_peak, hdr_transfer, rgb48_scaler,
+    CpuToneMap, HdrProcessing, PlaceboGraph, ToneMapper, Transfer, content_peak, hdr_transfer,
+    rgb48_scaler,
 };
+use crate::hw;
 use crate::input::Generation;
 
 pub(crate) type FrameTx = SyncSender<(u64, VideoFrame)>;
@@ -23,12 +25,15 @@ pub(crate) fn run(
     packets: Receiver<Msg<decoder::Video>>,
     latest: Arc<Generation>,
     frames: FrameTx,
-    tone_mapping: Arc<ToneMappingControl>,
+    control: Arc<VideoControl>,
 ) {
     let mut current: Option<(u64, decoder::Video, Rational)> = None;
-    let mut converter = Converter::new(tone_mapping);
+    let mut converter = Converter::new(control);
     let mut decoded = ffmpeg::frame::Video::empty();
     let mut ready = Vec::new();
+    // Whether the current decoder's frames have been looked at (to log
+    // where decoding happens, once per decoder).
+    let mut reported = false;
 
     while let Ok(msg) = packets.recv() {
         match msg {
@@ -38,6 +43,7 @@ pub(crate) fn run(
                 time_base,
             } => {
                 current = Some((generation, decoder, time_base));
+                reported = false;
             }
             Msg::Stop => current = None,
             Msg::Packet { generation, packet } => {
@@ -57,6 +63,16 @@ pub(crate) fn run(
                     };
                     let pts = to_90k(pts, *time_base);
                     let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
+                    let on_gpu = hw::is_hw_frame(&decoded);
+                    if !reported {
+                        reported = true;
+                        tracing::info!(
+                            codec = ?decoder.id(),
+                            gpu = on_gpu,
+                            "video decoding on the {}",
+                            if on_gpu { "GPU (VA-API)" } else { "CPU" }
+                        );
+                    }
                     if let Err(e) =
                         converter.convert(&mut decoded, pts, rate, generation, &mut ready)
                     {
@@ -74,15 +90,32 @@ pub(crate) fn run(
     }
 }
 
-/// Decoded frame → BGRA: swscale for SDR video; for HDR, tone mapped on
-/// the GPU (libplacebo) or the CPU. Rebuilt when the input format or the
-/// HDR settings change.
+/// The size to show a `size` frame at within `target` (device pixels):
+/// scaled down to fit, keeping its shape, unless that would save little.
+fn fit(size: (u32, u32), target: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((tw, th)) = target else { return size };
+    let (w, h) = size;
+    let scale = (f64::from(tw) / f64::from(w)).min(f64::from(th) / f64::from(h));
+    if scale >= 0.9 {
+        return size;
+    }
+    let even = |v: f64| ((v.round() as u32) & !1).max(2);
+    (even(f64::from(w) * scale), even(f64::from(h) * scale))
+}
+
+/// Decoded frame → BGRA at the size it's shown: swscale for SDR video;
+/// for HDR, tone mapped on the GPU (libplacebo) or the CPU. Rebuilt when
+/// the input format, the HDR settings or the output size change.
 struct Converter {
-    tone_mapping: Arc<ToneMappingControl>,
+    control: Arc<VideoControl>,
     key: Option<ConvertKey>,
     path: Option<ConvertPath>,
-    /// Made on first HDR frame; `Err` once it failed (don't retry).
-    vulkan: Option<Result<VulkanDevice, ()>>,
+    /// libplacebo failed: tone map on the CPU from now on.
+    gpu_failed: bool,
+    /// libplacebo couldn't read GPU frames in place: download them first.
+    direct_failed: bool,
+    /// GPU frames copied to memory, for the paths that need them there.
+    downloaded: ffmpeg::frame::Video,
     /// CPU tone-mapping tables, kept while the stream's peak doesn't change.
     cpu_tables: Option<CpuToneMap>,
     /// The content's peak brightness, from the last frame that said.
@@ -94,6 +127,8 @@ struct Converter {
 struct ConvertKey {
     format: Pixel,
     size: (u32, u32),
+    /// The size frames are produced at.
+    out: (u32, u32),
     hdr: Option<Transfer>,
     settings_version: u64,
     generation: u64,
@@ -102,17 +137,19 @@ struct ConvertKey {
 enum ConvertPath {
     Sdr(scaling::Context),
     Gpu(PlaceboGraph),
-    /// `None`: 10-bit 4:2:0, converted directly.
+    /// `None`: 10-bit 4:2:0 at full size, converted directly.
     Cpu(Option<scaling::Context>),
 }
 
 impl Converter {
-    fn new(tone_mapping: Arc<ToneMappingControl>) -> Self {
+    fn new(control: Arc<VideoControl>) -> Self {
         Self {
-            tone_mapping,
+            control,
             key: None,
             path: None,
-            vulkan: None,
+            gpu_failed: false,
+            direct_failed: false,
+            downloaded: ffmpeg::frame::Video::empty(),
             cpu_tables: None,
             peak: None,
             out: ffmpeg::frame::Video::empty(),
@@ -129,23 +166,67 @@ impl Converter {
         generation: u64,
         frames: &mut Vec<VideoFrame>,
     ) -> Result<(), ffmpeg::Error> {
+        let on_gpu = hw::is_hw_frame(src);
+        // GPU tone mapping reads GPU frames where they are; every other
+        // path needs them in memory.
+        if on_gpu && !(hdr_transfer(src).is_some() && self.tone_maps_in_place()) {
+            let mut copy = std::mem::replace(&mut self.downloaded, ffmpeg::frame::Video::empty());
+            let result = hw::download(src, &mut copy)
+                .and_then(|()| self.convert_frame(&mut copy, pts, rate, generation, frames));
+            self.downloaded = copy;
+            return result;
+        }
+        let in_place_before = !self.direct_failed;
+        match self.convert_frame(src, pts, rate, generation, frames) {
+            // libplacebo couldn't take the GPU frames: download this one.
+            Err(_) if on_gpu && in_place_before && self.direct_failed => {
+                self.key = None;
+                self.convert(src, pts, rate, generation, frames)
+            }
+            result => result,
+        }
+    }
+
+    /// [`Self::convert`], for a frame in a form the conversion takes.
+    fn convert_frame(
+        &mut self,
+        src: &mut ffmpeg::frame::Video,
+        pts: i64,
+        rate: Option<Rational>,
+        generation: u64,
+        frames: &mut Vec<VideoFrame>,
+    ) -> Result<(), ffmpeg::Error> {
         let hdr = hdr_transfer(src);
         if hdr.is_some()
             && let Some(peak) = content_peak(src)
         {
             self.peak = Some(peak);
         }
+        let settings_version = self.control.version();
+        let size = (src.width(), src.height());
         let key = ConvertKey {
             format: src.format(),
-            size: (src.width(), src.height()),
+            size,
+            out: fit(size, self.control.output_size()),
             hdr,
-            settings_version: self.tone_mapping.version(),
+            settings_version,
             // A new segment (seek): the GPU path's queued frames are stale.
             generation,
         };
         if self.key != Some(key) {
-            self.path = Some(self.open(key, rate)?);
+            if key.out == size {
+                self.control.forget(); // shown full size: screenshots use it
+            }
+            self.path = None;
+            self.key = None;
+            // SAFETY: valid frame; the pointer is only used while `src` lives.
+            let hw_frames = hw::is_hw_frame(src).then(|| unsafe { (*src.as_ptr()).hw_frames_ctx });
+            self.path = Some(self.open(key, hw_frames, rate)?);
             self.key = Some(key);
+        }
+        if key.out != size {
+            // Shown smaller: keep the full frame for a screenshot.
+            self.control.remember(pts, src, self.peak);
         }
         let path = self.path.as_mut().expect("path opened above");
         match path {
@@ -154,23 +235,23 @@ impl Converter {
                 frames.push(packed(&self.out, pts));
             }
             ConvertPath::Cpu(scaler) => {
-                let settings = self.tone_mapping.get();
+                let mapper = self.control.tone_mapping().mapper;
                 let tables = CpuToneMap::for_stream(
                     self.cpu_tables.take(),
                     hdr.unwrap_or(Transfer::Pq),
                     self.peak,
-                    settings.mapper,
+                    mapper,
                 );
                 let bgra = match scaler {
                     Some(scaler) => {
                         scaler.run(src, &mut self.out)?;
                         tables.frame(&self.out)
                     }
-                    None => tables.yuv420p10(src),
+                    None => tables.yuv420_10bit(src),
                 };
                 frames.push(VideoFrame {
-                    width: src.width(),
-                    height: src.height(),
+                    width: key.out.0,
+                    height: key.out.1,
                     pts,
                     bgra,
                 });
@@ -181,7 +262,7 @@ impl Converter {
                 if let Err(e) = graph.run(src, pts, &mut out) {
                     // A GPU fault mid-stream: carry on, on the CPU.
                     tracing::warn!(error = %e, "GPU tone mapping failed; using the CPU");
-                    self.vulkan = Some(Err(()));
+                    self.gpu_failed = true;
                     self.key = None;
                     return self.convert(src, pts, rate, generation, frames);
                 }
@@ -191,54 +272,122 @@ impl Converter {
         Ok(())
     }
 
+    /// HDR frames from the GPU decoder go to libplacebo as they are.
+    fn tone_maps_in_place(&self) -> bool {
+        !self.direct_failed
+            && !self.gpu_failed
+            && self.control.tone_mapping().processing == HdrProcessing::Gpu
+    }
+
+    /// `hw_frames`: the frames context of GPU frames (`None`: in memory).
     fn open(
         &mut self,
         key: ConvertKey,
+        hw_frames: Option<*mut ffmpeg::ffi::AVBufferRef>,
         rate: Option<Rational>,
     ) -> Result<ConvertPath, ffmpeg::Error> {
         let (w, h) = key.size;
+        let (out_w, out_h) = key.out;
         let Some(transfer) = key.hdr else {
-            let mut ctx = scaling::Context::get(
-                key.format,
-                w,
-                h,
-                Pixel::BGRA,
-                w,
-                h,
-                scaling::Flags::BILINEAR,
-            )?;
+            let flags = if key.out == key.size {
+                scaling::Flags::BILINEAR
+            } else {
+                scaling::Flags::BICUBIC
+            };
+            let mut ctx =
+                scaling::Context::get(key.format, w, h, Pixel::BGRA, out_w, out_h, flags)?;
             use_bt709(&mut ctx);
             return Ok(ConvertPath::Sdr(ctx));
         };
-        let settings = self.tone_mapping.get();
-        if settings.processing == HdrProcessing::Gpu {
-            if self.vulkan.is_none() {
-                self.vulkan = Some(VulkanDevice::new().ok_or(()));
-            }
-            if let Some(Ok(device)) = &self.vulkan {
-                match PlaceboGraph::new(key.format, key.size, rate, &settings, device) {
-                    Ok(graph) => {
-                        tracing::info!(?transfer, ?settings, "HDR tone mapping on the GPU");
-                        return Ok(ConvertPath::Gpu(graph));
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "libplacebo unavailable; tone mapping on the CPU");
-                        self.vulkan = Some(Err(()));
-                    }
+        let settings = self.control.tone_mapping();
+        if settings.processing == HdrProcessing::Gpu
+            && !self.gpu_failed
+            && let Some(device) = self.control.vulkan()
+        {
+            let in_place = hw_frames.is_some();
+            match PlaceboGraph::new(
+                key.format, hw_frames, key.size, key.out, rate, &settings, device,
+            ) {
+                Ok(graph) => {
+                    tracing::info!(?transfer, ?settings, out = ?key.out, in_place, "HDR tone mapping on the GPU");
+                    return Ok(ConvertPath::Gpu(graph));
+                }
+                Err(e) if in_place => {
+                    // Try again with the frames downloaded first.
+                    tracing::info!(error = %e, "libplacebo can't read decoded frames in place");
+                    self.direct_failed = true;
+                    return Err(e);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "libplacebo unavailable; tone mapping on the CPU");
+                    self.gpu_failed = true;
                 }
             }
         }
-        tracing::info!(?transfer, peak = ?self.peak, "HDR tone mapping on the CPU");
-        if key.format == Pixel::YUV420P10LE && w % 2 == 0 {
+        tracing::info!(?transfer, peak = ?self.peak, out = ?key.out, "HDR tone mapping on the CPU");
+        if key.out == key.size && CpuToneMap::converts_directly(key.format, w) {
             return Ok(ConvertPath::Cpu(None));
         }
+        let flags = if key.out == key.size {
+            scaling::Flags::BILINEAR
+        } else {
+            scaling::Flags::BICUBIC
+        };
         Ok(ConvertPath::Cpu(Some(rgb48_scaler(
             key.format,
             (w, h),
-            (w, h),
-            scaling::Flags::BILINEAR,
+            key.out,
+            flags,
         )?)))
     }
+}
+
+/// `frame` (PTS `pts`) as BGRA at full size, converted on the CPU: for
+/// screenshots while frames are shown scaled down.
+pub(crate) fn full_size(
+    frame: &ffmpeg::frame::Video,
+    pts: i64,
+    peak: Option<f32>,
+    mapper: ToneMapper,
+) -> Result<VideoFrame, ffmpeg::Error> {
+    let mut copy = ffmpeg::frame::Video::empty();
+    let frame = if hw::is_hw_frame(frame) {
+        hw::download(frame, &mut copy)?;
+        &copy
+    } else {
+        frame
+    };
+    let (w, h) = (frame.width(), frame.height());
+    let Some(transfer) = hdr_transfer(frame) else {
+        let mut ctx = scaling::Context::get(
+            frame.format(),
+            w,
+            h,
+            Pixel::BGRA,
+            w,
+            h,
+            scaling::Flags::BICUBIC,
+        )?;
+        use_bt709(&mut ctx);
+        let mut out = ffmpeg::frame::Video::empty();
+        ctx.run(frame, &mut out)?;
+        return Ok(packed(&out, pts));
+    };
+    let tables = CpuToneMap::for_stream(None, transfer, peak, mapper);
+    let bgra = if CpuToneMap::converts_directly(frame.format(), w) {
+        tables.yuv420_10bit(frame)
+    } else {
+        let mut ctx = rgb48_scaler(frame.format(), (w, h), (w, h), scaling::Flags::BICUBIC)?;
+        let mut out = ffmpeg::frame::Video::empty();
+        ctx.run(frame, &mut out)?;
+        tables.frame(&out)
+    };
+    Ok(VideoFrame {
+        width: w,
+        height: h,
+        pts,
+        bgra,
+    })
 }
 
 /// A BGRA frame's pixels, without row padding.
@@ -265,5 +414,23 @@ pub(crate) fn use_bt709(ctx: &mut scaling::Context) {
     unsafe {
         let coeffs = ffi::sws_getCoefficients(ffi::SWS_CS_ITU709);
         ffi::sws_setColorspaceDetails(ctx.as_mut_ptr(), coeffs, 0, coeffs, 1, 0, 1 << 16, 1 << 16);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn fits_to_window() {
+        // No limit, or nearly full size: unchanged.
+        assert_eq!(fit((3840, 2160), None), (3840, 2160));
+        assert_eq!(fit((3840, 2160), Some((3600, 2100))), (3840, 2160));
+        // Half size.
+        assert_eq!(fit((3840, 2160), Some((1920, 1080))), (1920, 1080));
+        // Limited by height; even sizes.
+        assert_eq!(fit((3840, 2160), Some((3000, 1000))), (1778, 1000));
+        // Never larger.
+        assert_eq!(fit((1920, 1080), Some((3840, 2160))), (1920, 1080));
     }
 }

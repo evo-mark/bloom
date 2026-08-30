@@ -16,7 +16,7 @@ use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
-use bloom_media::{AudioDevice, FfmpegSink, ToneMappingControl, VideoFrame};
+use bloom_media::{AudioDevice, FfmpegSink, VideoControl, VideoFrame};
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, ScrollDelta, ScrollEvent, SharedString,
@@ -213,8 +213,9 @@ pub struct PlayerView {
     previews: Option<SeekPreviews>,
     /// Output devices, listed when Settings opens.
     audio_devices: Vec<AudioDevice>,
-    /// HDR settings shared with the video pipeline.
-    tone_mapping: Arc<ToneMappingControl>,
+    /// Video settings shared with the video pipeline (HDR, hardware
+    /// decoding, the size frames are shown at).
+    video_control: Arc<VideoControl>,
     /// The main window (restored when picture-in-picture ends).
     main_window: Option<AnyWindowHandle>,
     /// The picture-in-picture mini-player, while it's open.
@@ -225,7 +226,7 @@ pub struct PlayerView {
     pip_display: Option<gpui::DisplayId>,
     pip_screen: Size<Pixels>,
     /// The video frame last drawn (without overlays), for screenshots.
-    on_screen: Option<Arc<RenderImage>>,
+    on_screen: Option<(Arc<RenderImage>, i64)>,
     /// A brief message shown over the video (e.g. "Screenshot saved").
     notice: Option<SharedString>,
     _notice_timer: Option<Task<()>>,
@@ -334,7 +335,7 @@ impl PlayerView {
             view.save_session();
             async {}
         });
-        let tone_mapping = ToneMappingControl::new(config.video.hdr());
+        let video_control = VideoControl::new(config.video.hdr(), config.video.hardware_decoding);
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
@@ -382,7 +383,7 @@ impl PlayerView {
             seek_hover: None,
             previews: None,
             audio_devices: Vec::new(),
-            tone_mapping,
+            video_control,
             main_window: Some(window.window_handle()),
             pip: None,
             pip_supported: pip::supported(cx),
@@ -481,7 +482,7 @@ impl PlayerView {
         let (frame_tx, frame_rx) = async_channel::bounded::<VideoFrame>(6);
         let sink: Box<dyn StreamSink> = match FfmpegSink::new(
             self.config.audio.device.as_deref(),
-            self.tone_mapping.clone(),
+            self.video_control.clone(),
             move |f| {
                 let _ = frame_tx.try_send(f);
             },
@@ -1410,9 +1411,10 @@ impl PlayerView {
 
     /// Save the video frame on screen (no subtitles or menus) as a PNG.
     pub(super) fn take_screenshot(&mut self, cx: &mut Context<Self>) {
-        let Some(image) = self.on_screen.clone().filter(|_| self.source.is_some()) else {
+        let Some((image, pts)) = self.on_screen.clone().filter(|_| self.source.is_some()) else {
             return;
         };
+        let control = self.video_control.clone();
         let title = self.now_playing_title();
         let at = self
             .position
@@ -1427,6 +1429,10 @@ impl PlayerView {
             return;
         };
         let task = cx.background_executor().spawn(async move {
+            // Shown scaled down to fit the window: save the full-size frame.
+            if let Some(full) = control.full_size_frame(pts) {
+                return screenshot::save_in(&dir, &full.bgra, full.width, full.height, &title, at);
+            }
             let size = image.size(0);
             let bytes = image
                 .as_bytes(0)
@@ -2056,8 +2062,18 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         change(&mut self.config.video);
-        self.tone_mapping.set(self.config.video.hdr());
+        self.video_control.set_tone_mapping(self.config.video.hdr());
         self.save_settings();
+        cx.notify();
+    }
+
+    /// Applies from the next seek or title change.
+    pub(super) fn set_hardware_decoding(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.config.video.hardware_decoding != on {
+            self.config.video.hardware_decoding = on;
+            self.video_control.set_hardware_decoding(on);
+            self.save_settings();
+        }
         cx.notify();
     }
 
@@ -3456,6 +3472,7 @@ impl PlayerView {
         if self.pip.is_some() {
             return self.pip_placeholder(cx).into_any_element();
         }
+        self.show_video_at(fw, fh, window);
         let has_picture = !self.frames.is_empty() || self.overlays.iter().any(Option::is_some);
         let video = self.current_frame(window, cx);
         // Subtitles (PG plane) rise above the controller while it shows, in
@@ -3496,11 +3513,24 @@ impl PlayerView {
             .into_any_element()
     }
 
+    /// The picture is `w` × `h` (logical pixels) in `window`: have frames
+    /// made no bigger than that, so large video stays cheap to draw.
+    /// Rounded up a little, so resizing the window rebuilds the scaler only
+    /// now and then.
+    fn show_video_at(&mut self, w: f32, h: f32, window: &Window) {
+        const STEP: u32 = 128;
+        let device = |v: f32| ((v * window.scale_factor()).ceil() as u32).div_ceil(STEP) * STEP;
+        let (w, h) = (device(w), device(h));
+        if w > 0 && h > 0 {
+            self.video_control.set_output_size(Some((w, h)));
+        }
+    }
+
     /// The video frame due now (blended with the next one if configured),
     /// filling its parent. Advances the frame queue for `window`.
     fn current_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let shown = self.shown_frames(window, cx)?;
-        self.on_screen = Some(shown.base.clone());
+        self.on_screen = Some((shown.base.clone(), shown.base_pts));
         Some(
             div()
                 .absolute()
@@ -3549,6 +3579,7 @@ impl PlayerView {
     ) -> Option<AnyElement> {
         self.source.as_ref()?;
         let scale = (w / FRAME_W).min(h / FRAME_H);
+        self.show_video_at(FRAME_W * scale, FRAME_H * scale, window);
         let video = self.current_frame(window, cx);
         Some(
             div()

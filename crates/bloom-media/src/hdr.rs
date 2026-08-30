@@ -9,13 +9,13 @@
 //! - **CPU**: a lookup-table BT.2390 curve on the mastering peak, used when
 //!   Vulkan isn't available (or chosen in settings), and for thumbnails.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-
 use ffmpeg::color::TransferCharacteristic;
 use ffmpeg::format::Pixel;
 use ffmpeg::software::scaling;
+use ffmpeg::util::mathematics::Rescale;
 use ffmpeg_next as ffmpeg;
+
+use crate::hw::HwDevice;
 
 /// Tone-mapping curve: how HDR brightness is fitted to the display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,39 +107,6 @@ impl Default for ToneMapping {
             gamut: GamutMapping::Perceptual,
             processing: HdrProcessing::Gpu,
         }
-    }
-}
-
-/// Shared HDR settings: the UI sets them, the video thread picks up the
-/// change at the next frame.
-#[derive(Debug, Default)]
-pub struct ToneMappingControl {
-    settings: Mutex<ToneMapping>,
-    version: AtomicU64,
-}
-
-impl ToneMappingControl {
-    pub fn new(settings: ToneMapping) -> Arc<Self> {
-        Arc::new(Self {
-            settings: Mutex::new(settings),
-            version: AtomicU64::new(0),
-        })
-    }
-
-    pub fn set(&self, settings: ToneMapping) {
-        let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        if *current != settings {
-            *current = settings;
-            self.version.fetch_add(1, Ordering::Release);
-        }
-    }
-
-    pub fn get(&self) -> ToneMapping {
-        *self.settings.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub(crate) fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
     }
 }
 
@@ -387,10 +354,20 @@ impl CpuToneMap {
         })
     }
 
-    /// Convert a 10-bit 4:2:0 BT.2020 frame (UHD Blu-ray's format) straight
-    /// to BGRA, without swscale: one pass over the pixels.
-    pub(crate) fn yuv420p10(&self, src: &ffmpeg::frame::Video) -> Vec<u8> {
+    /// Whether [`Self::yuv420_10bit`] can convert frames of `format`.
+    pub(crate) fn converts_directly(format: Pixel, width: u32) -> bool {
+        matches!(format, Pixel::YUV420P10LE | Pixel::P010LE) && width % 2 == 0
+    }
+
+    /// Convert a 10-bit 4:2:0 BT.2020 frame (UHD Blu-ray's format: planar
+    /// from the CPU decoder, P010 from the GPU's) straight to BGRA, without
+    /// swscale: one pass over the pixels.
+    pub(crate) fn yuv420_10bit(&self, src: &ffmpeg::frame::Video) -> Vec<u8> {
         let (w, h) = (src.width() as usize, src.height() as usize);
+        // P010 keeps the 10 bits at the top of each sample, and Cb/Cr
+        // interleaved in one plane.
+        let p010 = src.format() == Pixel::P010LE;
+        let shift = if p010 { 6 } else { 0 };
         let plane = |i: usize, y: usize, len: usize| -> &[u16] {
             let (stride, data) = (src.stride(i), src.data(i));
             let bytes = &data[y * stride..y * stride + len * 2];
@@ -401,21 +378,28 @@ impl CpuToneMap {
             samples
         };
         let yuv = YuvTables::get();
+        let sample = |v: u16| usize::from((v >> shift) & 0x3ff);
         self.rows(w, h, |y, dst| {
             let luma = plane(0, y, w);
-            let (cb, cr) = (plane(1, y / 2, w / 2), plane(2, y / 2, w / 2));
-            for (((out, l), &u), &v) in dst
-                .chunks_exact_mut(8)
-                .zip(luma.chunks_exact(2))
-                .zip(cb)
-                .zip(cr)
-            {
-                let (u, v) = (usize::from(u & 0x3ff), usize::from(v & 0x3ff));
+            let pixel_pair = |out: &mut [u8], l: &[u16], u: u16, v: u16| {
+                let (u, v) = (sample(u), sample(v));
                 let (dr, dg, db) = (yuv.cr_r[v], yuv.cb_g[u] + yuv.cr_g[v], yuv.cb_b[u]);
                 for (out, &l) in out.chunks_exact_mut(4).zip(l) {
-                    let l = yuv.luma[usize::from(l & 0x3ff)];
+                    let l = yuv.luma[sample(l)];
                     let code = |c: i32| (l + c).clamp(0, LUT as i32 - 1) as usize;
                     self.pixel(code(dr), code(dg), code(db), out);
+                }
+            };
+            let pairs = dst.chunks_exact_mut(8).zip(luma.chunks_exact(2));
+            if p010 {
+                let uv = plane(1, y / 2, w);
+                for ((out, l), c) in pairs.zip(uv.chunks_exact(2)) {
+                    pixel_pair(out, l, c[0], c[1]);
+                }
+            } else {
+                let (cb, cr) = (plane(1, y / 2, w / 2), plane(2, y / 2, w / 2));
+                for (((out, l), &u), &v) in pairs.zip(cb).zip(cr) {
+                    pixel_pair(out, l, u, v);
                 }
             }
         })
@@ -490,52 +474,23 @@ pub(crate) fn rgb48_scaler(
 
 // --- GPU tone mapping (libplacebo) -------------------------------------------
 
-/// A Vulkan device for libplacebo, made once per video thread: libplacebo
-/// would otherwise make its own each time the filter is rebuilt (every
-/// seek), which takes a noticeable fraction of a second.
-pub(crate) struct VulkanDevice(*mut ffmpeg::ffi::AVBufferRef);
-
-impl VulkanDevice {
-    pub(crate) fn new() -> Option<Self> {
-        use ffmpeg::ffi;
-        let mut device = std::ptr::null_mut();
-        // SAFETY: out-pointer to a fresh reference; no options.
-        let err = unsafe {
-            ffi::av_hwdevice_ctx_create(
-                &mut device,
-                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if err < 0 || device.is_null() {
-            tracing::info!(error = %ffmpeg::Error::from(err), "no Vulkan device for HDR tone mapping");
-            return None;
-        }
-        Some(Self(device))
-    }
-}
-
-impl Drop for VulkanDevice {
-    fn drop(&mut self) {
-        // SAFETY: we own this reference.
-        unsafe { ffmpeg::ffi::av_buffer_unref(&mut self.0) };
-    }
-}
-
 /// `buffer → libplacebo → buffersink`, producing BGRA BT.709 frames.
 pub(crate) struct PlaceboGraph {
     graph: ffmpeg::filter::Graph,
 }
 
 impl PlaceboGraph {
+    /// `hw_frames`: for GPU frames (VA-API), their frames context, so
+    /// libplacebo reads them in place (its device must be derived from
+    /// theirs).
     pub(crate) fn new(
         format: Pixel,
+        hw_frames: Option<*mut ffmpeg::ffi::AVBufferRef>,
         (w, h): (u32, u32),
+        (out_w, out_h): (u32, u32),
         rate: Option<ffmpeg::Rational>,
         settings: &ToneMapping,
-        device: &VulkanDevice,
+        device: &HwDevice,
     ) -> Result<Self, ffmpeg::Error> {
         use ffmpeg::ffi;
         // libplacebo times its output by the frame rate; film if unknown.
@@ -560,10 +515,26 @@ impl PlaceboGraph {
                 )?
                 .as_mut_ptr()
         };
+        if let Some(frames) = hw_frames {
+            // SAFETY: `src` is the buffer source just made; the parameters
+            // take their own reference to the frames context.
+            unsafe {
+                let params = ffi::av_buffersrc_parameters_alloc();
+                if params.is_null() {
+                    return Err(ffmpeg::Error::Bug);
+                }
+                (*params).format = ffi::AVPixelFormat::from(format) as i32;
+                (*params).hw_frames_ctx = frames;
+                let err = ffi::av_buffersrc_parameters_set(src, params);
+                ffi::av_free(params.cast());
+                check(err)?;
+            }
+        }
         let out = unsafe { graph.add(&sink, "out", "")?.as_mut_ptr() };
 
         let args = std::ffi::CString::new(format!(
-            "format=bgra:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc:\
+            "w={out_w}:h={out_h}:format=bgra:colorspace=bt709:color_primaries=bt709:\
+             color_trc=bt709:range=pc:\
              tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}",
             settings.mapper.placebo_name(),
             settings.gamut.placebo_name(),
@@ -583,7 +554,7 @@ impl PlaceboGraph {
             if ctx.is_null() {
                 return Err(ffmpeg::Error::Bug);
             }
-            (*ctx).hw_device_ctx = ffi::av_buffer_ref(device.0);
+            (*ctx).hw_device_ctx = device.new_ref();
             check(ffi::avfilter_init_str(ctx, args.as_ptr()))?;
             check(ffi::avfilter_link(src, 0, ctx, 0))?;
             check(ffi::avfilter_link(ctx, 0, out, 0))?;
@@ -607,10 +578,28 @@ impl PlaceboGraph {
             .source()
             .add(src)?;
         let mut sink = self.graph.get("out").ok_or(ffmpeg::Error::Bug)?;
+        // libplacebo picks its own output time base: back to 90 kHz, so
+        // frames can be matched with their source (e.g. for screenshots).
+        // SAFETY: a configured buffersink in a validated graph.
+        let time_base: ffmpeg::Rational =
+            unsafe { ffmpeg::ffi::av_buffersink_get_time_base(sink.as_ptr()) }.into();
         loop {
             let mut frame = ffmpeg::frame::Video::empty();
             match sink.sink().frame(&mut frame) {
-                Ok(()) => out.push((frame.pts().unwrap_or(pts), frame)),
+                Ok(()) => {
+                    // From GPU input, libplacebo's output stays on the GPU.
+                    let frame = if crate::hw::is_hw_frame(&frame) {
+                        let mut copy = ffmpeg::frame::Video::empty();
+                        crate::hw::download(&frame, &mut copy)?;
+                        copy
+                    } else {
+                        frame
+                    };
+                    let at = frame
+                        .pts()
+                        .map_or(pts, |p| p.rescale(time_base, ffmpeg::Rational(1, 90_000)));
+                    out.push((at, frame));
+                }
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => {
                     return Ok(());
                 }
@@ -671,7 +660,7 @@ mod tests {
         let map = CpuToneMap::for_stream(None, Transfer::Pq, Some(1000.0), ToneMapper::Auto);
         let t = std::time::Instant::now();
         for _ in 0..10 {
-            std::hint::black_box(map.yuv420p10(&frame));
+            std::hint::black_box(map.yuv420_10bit(&frame));
         }
         println!("4K frame: {:?}", t.elapsed() / 10);
     }

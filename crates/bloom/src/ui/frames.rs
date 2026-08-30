@@ -19,6 +19,8 @@ const MAX_FRAMES: usize = 8;
 /// What to draw: `base`, with `next` over it at the given opacity.
 pub(super) struct Shown<I> {
     pub base: I,
+    /// `base`'s PTS, 90 kHz.
+    pub base_pts: i64,
     pub next: Option<(I, f32)>,
 }
 
@@ -80,8 +82,15 @@ impl<I: Clone> FrameQueue<I> {
             while self.frames.len() > 1 {
                 evicted.extend(self.frames.pop_front().map(|(_, i)| i));
             }
-            let base = self.frames[0].1.clone();
-            return (Some(Shown { base, next: None }), evicted);
+            let (base_pts, base) = self.frames[0].clone();
+            return (
+                Some(Shown {
+                    base,
+                    base_pts,
+                    next: None,
+                }),
+                evicted,
+            );
         };
 
         // The frame on screen at the start of the refresh (blending), or the
@@ -90,7 +99,7 @@ impl<I: Clone> FrameQueue<I> {
         while self.frames.len() > 1 && self.frames[1].0 <= due {
             evicted.extend(self.frames.pop_front().map(|(_, i)| i));
         }
-        let base = self.frames[0].1.clone();
+        let (base_pts, base) = self.frames[0].clone();
         let next = self
             .frames
             .get(1)
@@ -99,7 +108,14 @@ impl<I: Clone> FrameQueue<I> {
                 let covered = (t0 + vsync - pts) as f32 / vsync as f32;
                 (image.clone(), covered.clamp(0.0, 1.0))
             });
-        (Some(Shown { base, next }), evicted)
+        (
+            Some(Shown {
+                base,
+                base_pts,
+                next,
+            }),
+            evicted,
+        )
     }
 }
 
