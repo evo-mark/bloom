@@ -19,6 +19,7 @@ mod audio_decode;
 mod clock;
 mod control;
 mod decode;
+mod dovi;
 mod frame;
 mod hdr;
 mod hw;

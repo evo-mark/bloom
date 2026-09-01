@@ -5,6 +5,8 @@
 | Key | Action |
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Open a folder |
+| <kbd>Ctrl</kbd>+<kbd>D</kbd> | Open a disc from a drive |
+| <kbd>Ctrl</kbd>+<kbd>E</kbd> | Eject the disc (stops playback if it's the one playing) |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>F11</kbd> | Fullscreen on or off |
 | <kbd>Esc</kbd> | Close the open menu or dialog, or leave fullscreen; otherwise stop playback |

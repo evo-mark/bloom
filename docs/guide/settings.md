@@ -48,9 +48,10 @@ Under **Advanced Options**:
 | Setting | What it does |
 |---|---|
 | **Adapt to each scene** | Measures how bright each scene really is, so dark scenes aren't dimmed for highlights they don't have. |
+| **Use Dolby Vision** | On discs with Dolby Vision, follows the brightness information it gives for every scene, so each is fitted to your display as the film-makers intended. Turn it off to fit the picture the same way as discs without it. |
 | **Highlight contrast** | Brings back fine detail in bright highlights. Higher is crisper, but can look sharpened. |
 | **Colour fitting** | How very saturated HDR colours are brought within what your display shows. |
-| **HDR processing** | Whether HDR video is converted on the graphics card (faster, better) or the processor. Bloom uses the processor automatically if the graphics card can't, but then only the basic curve is available and the two settings above have no effect. |
+| **HDR processing** | Whether HDR video is converted on the graphics card (faster, better) or the processor. Bloom uses the processor automatically if the graphics card can't, but then only the basic curve is available, and **Adapt to each scene**, **Use Dolby Vision** and **Highlight contrast** have no effect. |
 
 ### Audio
 

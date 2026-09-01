@@ -54,16 +54,19 @@ impl InsertWatch {
         self.loaded.contains(device)
     }
 
-    /// Blu-rays inserted since the last poll.
-    pub fn poll(&mut self) -> Vec<DriveMedia> {
+    /// Blu-rays inserted since the last poll, and drives whose Blu-ray was
+    /// taken out (or ejected).
+    pub fn poll(&mut self) -> (Vec<DriveMedia>, Vec<PathBuf>) {
         let now = blu_rays();
         let inserted = now
             .iter()
             .filter(|m| !self.loaded.contains(&m.device))
             .cloned()
             .collect();
-        self.loaded = now.into_iter().map(|m| m.device).collect();
-        inserted
+        let now: HashSet<PathBuf> = now.into_iter().map(|m| m.device).collect();
+        let removed = self.loaded.difference(&now).cloned().collect();
+        self.loaded = now;
+        (inserted, removed)
     }
 }
 
@@ -165,6 +168,70 @@ pub fn eject(device: &Path) -> Result<(), String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+/// The optical drive `source` is read from: the device node itself, or the
+/// drive whose disc is mounted where `source` lies (e.g.
+/// `/media/me/FILM/BDMV`). `None` for files and folders on other disks.
+pub fn drive_of(source: &Path) -> Option<PathBuf> {
+    if is_optical(source) {
+        return Some(source.to_path_buf());
+    }
+    let source = source.canonicalize().ok()?;
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    optical_mount_of(&mounts, &source)
+}
+
+/// `/dev/sr0`, `/dev/sr1`, …
+fn is_optical(path: &Path) -> bool {
+    path.parent() == Some(Path::new("/dev"))
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("sr"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The optical drive mounted deepest above `path`, from `mountinfo`
+/// (`/proc/self/mountinfo` format).
+fn optical_mount_of(mountinfo: &str, path: &Path) -> Option<PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            // id parent major:minor root mount-point options… - type source …
+            let mount_point = unescape(line.split(' ').nth(4)?);
+            let (_, after) = line.split_once(" - ")?;
+            let device = PathBuf::from(unescape(after.split(' ').nth(1)?));
+            Some((PathBuf::from(mount_point), device))
+        })
+        .filter(|(mount_point, _)| path.starts_with(mount_point))
+        .max_by_key(|(mount_point, _)| mount_point.components().count())
+        .map(|(_, device)| device)
+        .filter(|device| is_optical(device))
+}
+
+/// mountinfo escapes space, tab, newline and backslash as `\ooo` octal.
+fn unescape(field: &str) -> String {
+    let mut out = Vec::with_capacity(field.len());
+    let bytes = field.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = bytes
+            .get(i + 1..i + 4)
+            .filter(|d| bytes[i] == b'\\' && d.iter().all(|b| (b'0'..=b'7').contains(b)))
+            .and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+        match octal {
+            Some(b) => {
+                out.push(b);
+                i += 4;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// What a udev record says is loaded.
@@ -271,6 +338,31 @@ mod tests {
             media_of("E:ID_CDROM_MEDIA=1\nE:ID_CDROM_MEDIA_BD_R=1\n"),
             Media::BluRay { label: None }
         );
+    }
+
+    #[test]
+    fn drive_of_device_and_mounted_disc() {
+        assert!(is_optical(Path::new("/dev/sr0")));
+        assert!(is_optical(Path::new("/dev/sr12")));
+        assert!(!is_optical(Path::new("/dev/sda")));
+        assert!(!is_optical(Path::new("/dev/sr")));
+        assert!(!is_optical(Path::new("/media/sr0")));
+
+        let mountinfo = "\
+22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+30 22 0:40 / /media/me rw shared:2 - tmpfs tmpfs rw
+91 30 11:0 / /media/me/PROJECT_HAIL_MARY ro,nosuid shared:3 - udf /dev/sr0 ro,uid=1000
+92 30 11:1 / /media/me/My\\040Film ro shared:4 - udf /dev/sr1 ro
+";
+        let of = |p: &str| optical_mount_of(mountinfo, Path::new(p));
+        assert_eq!(
+            of("/media/me/PROJECT_HAIL_MARY/BDMV"),
+            Some(PathBuf::from("/dev/sr0"))
+        );
+        assert_eq!(of("/media/me/My Film"), Some(PathBuf::from("/dev/sr1")));
+        // Folders on other disks, including beside a mounted disc.
+        assert_eq!(of("/home/me/Rips/FILM"), None);
+        assert_eq!(of("/media/me/PROJECT_HAIL_MARY_COPY"), None);
     }
 
     #[test]

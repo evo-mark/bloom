@@ -12,6 +12,7 @@ use ffmpeg::{Dictionary, Packet, Rational, media};
 use ffmpeg_next as ffmpeg;
 
 use crate::control::VideoControl;
+use crate::dovi;
 use crate::hw::{self, HwDevice};
 use crate::input::{Generation, Inbox, SegmentReader};
 
@@ -157,6 +158,9 @@ fn demux_segment(
         .collect();
     let best_audio = input.streams().best(media::Type::Audio).map(|s| s.index());
     let mut selected = None; // (selection value, stream index)
+    // Dolby Vision metadata from the enhancement layer, into the video.
+    let mut dovi = dovi::Merger::default();
+    let mut ready = Vec::new();
 
     for (stream, packet) in input.packets() {
         if latest.get() != generation {
@@ -199,12 +203,23 @@ fn demux_segment(
 
         // A failed send means the decoder threads have shut down.
         if Some(index) == video_index {
-            if out.video.send(Msg::Packet { generation, packet }).is_err() {
-                return false;
-            }
+            dovi.base(packet, &mut ready);
+        } else if video_index.is_some() && stream.id() == dovi::ENHANCEMENT_LAYER_PID {
+            dovi.enhancement(&packet, &mut ready);
         } else if selected.is_some_and(|(_, a)| a == Some(index))
             && out.audio.send(Msg::Packet { generation, packet }).is_err()
         {
+            return false;
+        }
+        for packet in ready.drain(..) {
+            if out.video.send(Msg::Packet { generation, packet }).is_err() {
+                return false;
+            }
+        }
+    }
+    dovi.finish(&mut ready);
+    for packet in ready {
+        if out.video.send(Msg::Packet { generation, packet }).is_err() {
             return false;
         }
     }

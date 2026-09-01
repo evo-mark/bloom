@@ -10,6 +10,7 @@ bloom-engine.workspace = true
 ffmpeg-next.workspace = true
 cpal.workspace = true
 tracing.workspace = true
+dolby_vision = { version = "3.4", default-features = false }
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

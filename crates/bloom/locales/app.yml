@@ -53,6 +53,8 @@ quick.open_folder:
   en-GB: "Open Folder"
 quick.open_disc:
   en-GB: "Open Disc"
+quick.eject:
+  en-GB: "Eject Disc"
 quick.open_recent:
   en-GB: "Open Recent"
 quick.shortcuts:
@@ -219,6 +221,10 @@ settings.hardware_decoding:
   en-GB: "Hardware video decoding"
 settings.hardware_decoding_info:
   en-GB: "Decode video on your graphics card, which uses far less of the processor, especially for 4K discs. Turn off if the picture shows glitches. Takes effect from the next seek or title."
+settings.hdr_dolby_vision:
+  en-GB: "Use Dolby Vision"
+settings.hdr_dolby_vision_info:
+  en-GB: "On discs with Dolby Vision, follow the brightness information it gives for every scene. GPU only."
 settings.hdr_peak_detection:
   en-GB: "Adapt to each scene"
 settings.hdr_peak_detection_info:
@@ -467,6 +473,10 @@ discs.needs_java:
   en-GB: "Its menus need Java: install a Java runtime to use them."
 discs.eject_failed:
   en-GB: "Couldn't eject %{device}: %{error}"
+discs.removed:
+  en-GB: "The disc was taken out, so playback stopped."
+discs.removed_resume:
+  en-GB: "The disc was taken out, so playback stopped. Put it back in to carry on where you left off."
 insert.title:
   en-GB: "Play this disc?"
 insert.detail:
@@ -580,6 +590,8 @@ shortcut.open_folder:
   en-GB: "Open folder"
 shortcut.open_disc:
   en-GB: "Open disc"
+shortcut.eject:
+  en-GB: "Eject disc"
 shortcut.open_settings:
   en-GB: "Open settings"
 shortcut.edit_shortcuts:

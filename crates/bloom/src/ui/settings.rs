@@ -464,6 +464,18 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         )
                         .into_any_element(),
                         setting_row(
+                            "hdr-dolby-vision",
+                            t!("settings.hdr_dolby_vision"),
+                            t!("settings.hdr_dolby_vision_info"),
+                            switch(
+                                "hdr-dolby-vision-switch",
+                                v.hdr_dolby_vision,
+                                |view, on, cx| view.update_hdr(|v| v.hdr_dolby_vision = on, cx),
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                        setting_row(
                             "hdr-contrast",
                             t!("settings.hdr_contrast"),
                             t!("settings.hdr_contrast_info"),

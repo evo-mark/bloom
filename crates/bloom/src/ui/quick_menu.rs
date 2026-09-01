@@ -74,6 +74,13 @@ pub(super) fn menu(
             action: Some(|v, _, cx| v.open_disc_picker(cx)),
         }),
         Some(Entry {
+            id: "qm-eject",
+            icon: "icons/eject.svg",
+            label: t!("quick.eject").into(),
+            trailing: Shortcut("Ctrl+E"),
+            action: Some(|v, _, cx| v.eject(cx)),
+        }),
+        Some(Entry {
             id: "qm-open-recent",
             icon: "icons/clock.svg",
             label: t!("quick.open_recent").into(),

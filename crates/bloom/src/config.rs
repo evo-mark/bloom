@@ -275,6 +275,8 @@ pub struct VideoConfig {
     pub hdr_contrast_recovery: ContrastRecovery,
     pub hdr_gamut_mapping: GamutMapping,
     pub hdr_processing: HdrProcessing,
+    /// Follow Dolby Vision metadata where the disc has it.
+    pub hdr_dolby_vision: bool,
     /// Decode video on the graphics card (VA-API) where it can.
     pub hardware_decoding: bool,
 }
@@ -289,6 +291,7 @@ impl Default for VideoConfig {
             hdr_contrast_recovery: ContrastRecovery::default(),
             hdr_gamut_mapping: GamutMapping::default(),
             hdr_processing: HdrProcessing::default(),
+            hdr_dolby_vision: true,
             hardware_decoding: true,
         }
     }
@@ -326,6 +329,7 @@ impl VideoConfig {
                 HdrProcessing::Gpu => bloom_media::HdrProcessing::Gpu,
                 HdrProcessing::Cpu => bloom_media::HdrProcessing::Cpu,
             },
+            dolby_vision: self.hdr_dolby_vision,
         }
     }
 }

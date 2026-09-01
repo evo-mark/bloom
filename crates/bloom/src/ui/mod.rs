@@ -38,6 +38,7 @@ actions!(
     [
         OpenFolder,
         OpenDisc,
+        Eject,
         OpenSettings,
         EditShortcuts,
         TogglePause,

@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p bloom-media --example play -- <disc> [--secs N] [--title N] [--resume TITLE:PLAYLIST:SECS] [--enter-at SECS] [--skip-menus] [--dump DIR]`
 //!
-//! Environment: `BLOOM_OUT=WxH` sizes frames as for a window that big; `BLOOM_NO_HWDEC` decodes on the CPU; `BLOOM_HDR_CPU` tone maps on the CPU.
+//! Environment: `BLOOM_OUT=WxH` sizes frames as for a window that big; `BLOOM_NO_HWDEC` decodes on the CPU; `BLOOM_HDR_CPU` tone maps on the CPU; `BLOOM_NO_DOVI` ignores Dolby Vision metadata.
 //!
 //! Runs the engine with the FFmpeg sink, logs presented frames, and with
 //! `--dump` writes one frame per second as a PPM image.
@@ -108,6 +108,7 @@ fn main() {
                 } else {
                     bloom_media::HdrProcessing::Gpu
                 },
+                dolby_vision: std::env::var_os("BLOOM_NO_DOVI").is_none(),
                 ..Default::default()
             },
             std::env::var_os("BLOOM_NO_HWDEC").is_none(),

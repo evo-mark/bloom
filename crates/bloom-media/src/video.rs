@@ -120,6 +120,8 @@ struct Converter {
     cpu_tables: Option<CpuToneMap>,
     /// The content's peak brightness, from the last frame that said.
     peak: Option<f32>,
+    /// Logged that frames carry Dolby Vision metadata.
+    dovi_seen: bool,
     out: ffmpeg::frame::Video,
 }
 
@@ -152,6 +154,7 @@ impl Converter {
             downloaded: ffmpeg::frame::Video::empty(),
             cpu_tables: None,
             peak: None,
+            dovi_seen: false,
             out: ffmpeg::frame::Video::empty(),
         }
     }
@@ -166,6 +169,10 @@ impl Converter {
         generation: u64,
         frames: &mut Vec<VideoFrame>,
     ) -> Result<(), ffmpeg::Error> {
+        if !self.dovi_seen && has_dovi_metadata(src) {
+            self.dovi_seen = true;
+            tracing::info!("frames carry Dolby Vision metadata");
+        }
         let on_gpu = hw::is_hw_frame(src);
         // GPU tone mapping reads GPU frames where they are; every other
         // path needs them in memory.
@@ -391,6 +398,19 @@ pub(crate) fn full_size(
 }
 
 /// A BGRA frame's pixels, without row padding.
+/// Whether the decoder attached Dolby Vision metadata (libplacebo applies
+/// it; the CPU path doesn't).
+fn has_dovi_metadata(frame: &ffmpeg::frame::Video) -> bool {
+    // SAFETY: valid frame; only looks the side data up.
+    unsafe {
+        !ffmpeg::ffi::av_frame_get_side_data(
+            frame.as_ptr(),
+            ffmpeg::ffi::AVFrameSideDataType::AV_FRAME_DATA_DOVI_METADATA,
+        )
+        .is_null()
+    }
+}
+
 fn packed(frame: &ffmpeg::frame::Video, pts: i64) -> VideoFrame {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let stride = frame.stride(0);

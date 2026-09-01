@@ -58,6 +58,12 @@ Click the fullscreen button at the top right, or press <kbd>F11</kbd>. In fullsc
 
 Press <kbd>Esc</kbd> to stop playback. If a menu or dialog is open, <kbd>Esc</kbd> closes that first, and in fullscreen it leaves fullscreen first.
 
+## Ejecting
+
+Press <kbd>Ctrl</kbd>+<kbd>E</kbd>, or choose **Eject Disc** from the **⋯** menu, to stop playback and open the drive's tray. With nothing playing, it ejects the first drive with a disc in it. Each drive in **Open Disc** (<kbd>Ctrl</kbd>+<kbd>D</kbd>) also has its own **Eject** button.
+
+If the disc comes out while it's playing (for example, you press the button on the drive), Bloom stops and remembers the place. With **Play disc on insert** set to **Always** or **Ask**, putting the same disc back in the same drive carries on from there.
+
 ## Carrying on where you left off
 
 Bloom remembers where you stopped each disc.

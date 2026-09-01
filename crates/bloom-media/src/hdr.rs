@@ -96,6 +96,8 @@ pub struct ToneMapping {
     pub contrast_recovery: f32,
     pub gamut: GamutMapping,
     pub processing: HdrProcessing,
+    /// Follow Dolby Vision metadata where the disc has it (GPU only).
+    pub dolby_vision: bool,
 }
 
 impl Default for ToneMapping {
@@ -106,6 +108,7 @@ impl Default for ToneMapping {
             contrast_recovery: 0.3,
             gamut: GamutMapping::Perceptual,
             processing: HdrProcessing::Gpu,
+            dolby_vision: true,
         }
     }
 }
@@ -535,11 +538,13 @@ impl PlaceboGraph {
         let args = std::ffi::CString::new(format!(
             "w={out_w}:h={out_h}:format=bgra:colorspace=bt709:color_primaries=bt709:\
              color_trc=bt709:range=pc:\
-             tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}",
+             tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}:\
+             apply_dolbyvision={}",
             settings.mapper.placebo_name(),
             settings.gamut.placebo_name(),
             u8::from(settings.peak_detection),
             settings.contrast_recovery,
+            u8::from(settings.dolby_vision),
         ))
         .map_err(|_| ffmpeg::Error::Bug)?;
         // SAFETY: the graph owns every filter context; the device reference

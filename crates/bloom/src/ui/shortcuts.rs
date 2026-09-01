@@ -78,6 +78,7 @@ macro_rules! shortcut {
 pub(super) const SHORTCUTS: &[Shortcut] = &[
     shortcut!("open_folder", General, "ctrl-f", OpenFolder, true),
     shortcut!("open_disc", General, "ctrl-d", OpenDisc, true),
+    shortcut!("eject", General, "ctrl-e", Eject, true),
     shortcut!("open_settings", General, "ctrl-,", OpenSettings, true),
     shortcut!("edit_shortcuts", General, "ctrl-/", EditShortcuts, true),
     shortcut!("fullscreen", General, "f11", ToggleFullscreen, true),

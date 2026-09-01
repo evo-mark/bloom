@@ -194,6 +194,12 @@ pub struct PlayerView {
     insert_prompt: Option<DriveMedia>,
     /// Watches the drives for Blu-rays being put in.
     _insert_watch: Task<()>,
+    /// The optical drive the disc playing is in, with the disc's label
+    /// (`None`: not playing from a drive).
+    drive: Option<DriveMedia>,
+    /// A disc taken out mid-film, and where: put back in the same drive, it
+    /// resumes there.
+    removed: Option<(DriveMedia, PlaybackPosition)>,
     /// "Open Disc", while open.
     disc_picker: Option<DiscPicker>,
     /// What's on the disc in each drive, as last read.
@@ -373,6 +379,8 @@ impl PlayerView {
             resume_prompt: None,
             insert_prompt: None,
             _insert_watch,
+            drive: None,
+            removed: None,
             disc_picker: None,
             disc_probes: Probes::default(),
             position: None,
@@ -536,6 +544,14 @@ impl PlayerView {
             self.restore_subtitles(&source, cx);
             self.restore_audio(&source);
         }
+        self.drive = drives::drive_of(&source).map(|device| DriveMedia {
+            label: drives::blu_rays()
+                .into_iter()
+                .find(|m| m.device == device)
+                .and_then(|m| m.label),
+            device,
+        });
+        self.removed = None;
         self.source = Some(source);
         self.save_session();
         cx.notify();
@@ -2601,14 +2617,21 @@ impl PlayerView {
             let mut watch = cx.background_spawn(async { InsertWatch::new() }).await;
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let inserted;
-                (inserted, watch) = cx
+                let (inserted, removed);
+                ((inserted, removed), watch) = cx
                     .background_spawn(async move {
-                        let inserted = watch.poll();
-                        (inserted, watch)
+                        let changes = watch.poll();
+                        (changes, watch)
                     })
                     .await;
                 let alive = this.update(cx, |view, cx| {
+                    if view
+                        .drive
+                        .as_ref()
+                        .is_some_and(|d| removed.contains(&d.device))
+                    {
+                        view.disc_removed(cx);
+                    }
                     // The offered disc was taken out: nothing left to play.
                     if view
                         .insert_prompt
@@ -2632,6 +2655,64 @@ impl PlayerView {
         })
     }
 
+    /// The disc playing was taken out of its drive (e.g. with the drive's
+    /// own button): stop, keeping the place to resume from.
+    fn disc_removed(&mut self, cx: &mut Context<Self>) {
+        tracing::info!(drive = ?self.drive, "disc removed during playback");
+        let resume_at = self
+            .position
+            .filter(|p| p.is_resumable() && self.config.privacy.remember_position);
+        let drive = self.drive.take();
+        self.save_session();
+        self.reset(cx);
+        self.removed = drive.zip(resume_at);
+        let message = if self.removed.is_some()
+            && self.config.general.play_on_insert != PlayOnInsert::Never
+        {
+            t!("discs.removed_resume")
+        } else {
+            t!("discs.removed")
+        };
+        self.show_notice(message, cx);
+    }
+
+    /// How to start `media`, just put in: where it was taken out, if it's
+    /// the same disc back in the same drive.
+    fn start_for_inserted(&mut self, media: &DriveMedia) -> StartMode {
+        match self.removed.take() {
+            Some((disc, at)) if disc == *media => StartMode::Resume(at),
+            _ => StartMode::FirstPlay,
+        }
+    }
+
+    /// Whether the drive the disc was playing from is empty now.
+    fn drive_emptied(&self) -> bool {
+        self.drive.as_ref().is_some_and(|playing| {
+            drives::drives()
+                .iter()
+                .find(|d| d.device == playing.device)
+                .is_none_or(|d| !matches!(d.media, drives::Media::BluRay { .. }))
+        })
+    }
+
+    /// Eject (Ctrl+E): the drive playing, else the first drive holding a
+    /// disc, else the first drive (to open its tray for one).
+    pub(super) fn eject(&mut self, cx: &mut Context<Self>) {
+        self.quick_menu = None;
+        let target = self.drive.as_ref().map(|d| d.device.clone()).or_else(|| {
+            let drives = drives::drives();
+            drives
+                .iter()
+                .find(|d| d.media != drives::Media::Empty)
+                .or(drives.first())
+                .map(|d| d.device.clone())
+        });
+        match target {
+            Some(device) => self.eject_drive(&device, cx),
+            None => self.show_notice(t!("discs.no_drives"), cx),
+        }
+    }
+
     /// A Blu-ray was put in a drive: "Play disc on insert".
     fn disc_inserted(&mut self, media: DriveMedia, cx: &mut Context<Self>) {
         tracing::info!(?media, "Blu-ray inserted");
@@ -2641,7 +2722,10 @@ impl PlayerView {
                 self.insert_prompt = Some(media);
                 cx.notify();
             }
-            PlayOnInsert::Always => self.open(media.device, StartMode::FirstPlay, cx),
+            PlayOnInsert::Always => {
+                let start = self.start_for_inserted(&media);
+                self.open(media.device, start, cx);
+            }
         }
     }
 
@@ -2650,7 +2734,8 @@ impl PlayerView {
             return;
         };
         if play {
-            self.open(media.device, StartMode::FirstPlay, cx);
+            let start = self.start_for_inserted(&media);
+            self.open(media.device, start, cx);
         } else {
             cx.notify();
         }
@@ -2689,7 +2774,7 @@ impl PlayerView {
             // drive seek back and forth under the film).
             .filter(|(device, label)| {
                 self.disc_probes.get(device).is_none_or(|(l, _)| l != label)
-                    && self.source.as_ref() != Some(device)
+                    && self.drive.as_ref().is_none_or(|d| &d.device != device)
             })
             .collect();
         for (device, label) in to_read {
@@ -2763,7 +2848,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         self.disc_picker = None;
-        if self.source.as_deref() == Some(device) && resume.is_none() {
+        if self.drive.as_ref().is_some_and(|d| d.device == device) && resume.is_none() {
             cx.notify(); // already playing
             return;
         }
@@ -2773,7 +2858,8 @@ impl PlayerView {
 
     /// "Open Disc" → Eject. Stops playback first if it's this drive's.
     pub(super) fn eject_drive(&mut self, device: &Path, cx: &mut Context<Self>) {
-        if self.source.as_deref() == Some(device) {
+        if self.drive.as_ref().is_some_and(|d| d.device == device) {
+            self.save_session(); // keep the place, to resume when it's back
             self.reset(cx);
         }
         if let Some(picker) = self.disc_picker.as_mut() {
@@ -2880,6 +2966,7 @@ impl PlayerView {
         self.on_screen = None;
         self.disc = None;
         self.source = None;
+        self.drive = None;
         self.choice = None;
         self.nav = NavState::default();
         self.error = None;
@@ -2978,6 +3065,8 @@ impl PlayerView {
                     cx.drop_image(old.image, None);
                 }
             }
+            // Reads fail once the disc is out: say that, not the error.
+            EngineEvent::Error(_) if self.drive_emptied() => self.disc_removed(cx),
             EngineEvent::Error(message) => self.error = Some(message.into()),
             EngineEvent::Playlist(info) => {
                 self.start_previews(&info, cx);
@@ -3816,6 +3905,7 @@ impl Render for PlayerView {
             .text_color(colors().text)
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &OpenDisc, _, cx| this.open_disc_picker(cx)))
+            .on_action(cx.listener(|this, _: &Eject, _, cx| this.eject(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &EditShortcuts, window, cx| {
                 this.open_shortcut_editor(window, cx)
