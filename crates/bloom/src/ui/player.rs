@@ -271,6 +271,9 @@ pub struct PlayerView {
     seek_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
     /// Whether the sidebar rail is open (and its toggle's animation).
     sidebar: SidebarToggle,
+    /// Whether nothing was playing at the last frame: the rail opens by
+    /// itself when playback stops, and closes when it starts.
+    idle: Option<bool>,
     /// The rail's selected section.
     sidebar_item: SidebarItem,
     /// Width the rail takes from the window this frame (it slides).
@@ -416,6 +419,7 @@ impl PlayerView {
             volume_bounds: Rc::default(),
             seek_bounds: Rc::default(),
             sidebar: SidebarToggle::default(),
+            idle: None,
             sidebar_item: SidebarItem::default(),
             rail_space: 0.0,
             quick_menu: None,
@@ -3874,6 +3878,13 @@ impl Render for PlayerView {
             self.controls_activity(cx);
         }
         let header_opacity = self.fullscreen_header_opacity();
+        // Nothing playing: show the rail; playing: hide it. Only on the
+        // change, so the toggle still works either way.
+        let idle = self.source.is_none();
+        if self.idle != Some(idle) {
+            self.sidebar.set_open(idle, self.idle.is_some());
+            self.idle = Some(idle);
+        }
         // The rail is under the header, so not in fullscreen. It slides as
         // it opens and closes; keep drawing until it settles.
         let (openness, sliding) = self.sidebar.openness(Instant::now());

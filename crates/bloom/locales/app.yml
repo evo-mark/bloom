@@ -677,6 +677,8 @@ settings.token_help.copy:
   en-GB: "Copy the user token and paste it into the field above."
 settings.token_help.reset:
   en-GB: "You can also reset your token with the \"Reset token\" button on the settings page. Bloom will then need the new one."
+settings.decryption:
+  en-GB: "Decryption"
 settings.history:
   en-GB: "History"
 settings.save_recent:

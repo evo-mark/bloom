@@ -31,6 +31,19 @@ impl SidebarToggle {
         self.toggled_at = Some(Instant::now());
     }
 
+    /// Open or close it: sliding, unless it's never been drawn yet (e.g.
+    /// at start-up), when it's simply shown that way.
+    pub(super) fn set_open(&mut self, open: bool, animate: bool) {
+        if self.open == open {
+            return;
+        }
+        if animate {
+            self.toggle();
+        } else {
+            self.open = open;
+        }
+    }
+
     /// How far open the rail is at `now`, 0 (closed) to 1 (open), and
     /// whether it's still sliding.
     pub(super) fn openness(&self, now: Instant) -> (f32, bool) {

@@ -934,8 +934,8 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
-                .child(div().h(px(1.)).bg(colors().border))
                 // Decryption keys: what makes discs playable.
+                .child(section_heading(t!("settings.decryption")))
                 .child(keys_page(config, keys_state, cx)),
             _ => d.child(div().text_color(colors().muted).child(t!("settings.empty"))),
         });
@@ -1632,6 +1632,8 @@ fn setting_row_with_detail(
 }
 
 const SELECT_W: f32 = 150.;
+/// The widest a drop-down's option list grows to fit its options.
+const SELECT_LIST_MAX_W: f32 = 640.0;
 const WIDE_SELECT_W: f32 = 260.;
 /// Fits "English (British)" and similar language names.
 const LANGUAGE_SELECT_W: f32 = 200.;
@@ -1753,8 +1755,9 @@ fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
                 .cursor_pointer()
                 .flex()
                 .items_center()
+                .gap_2()
                 .hover(|s| s.bg(colors().hover))
-                .child(div().flex_1().child(label))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                 .when(selected, |d| {
                     d.child(div().text_color(colors().highlight).child("✓"))
                 })
@@ -1771,7 +1774,10 @@ fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
                     div()
                         .id("select-options")
                         .occlude()
-                        .w(px(width))
+                        // As wide as the longest option (e.g. a long sound
+                        // device name), within reason.
+                        .min_w(px(width))
+                        .max_w(px(SELECT_LIST_MAX_W.max(width)))
                         .p_1()
                         .flex()
                         .flex_col()
@@ -1788,10 +1794,13 @@ fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
         .with_priority(1)
     });
 
-    // Column layout puts the anchored list's origin just below the button.
+    // Column layout puts the anchored list just below the button, its
+    // right edge lined up with the button's: lists wider than the button
+    // grow leftwards, into the dialog rather than out of it.
     div()
         .flex()
         .flex_col()
+        .items_end()
         .child(button)
         .children(list)
         .into_any_element()
