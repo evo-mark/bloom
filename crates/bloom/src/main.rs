@@ -1,10 +1,13 @@
 mod bdplus;
 mod config;
+mod desktop;
 mod disc_probe;
 mod drives;
 mod history;
 mod keys;
+mod makemkv;
 mod opensubtitles;
+mod regions;
 mod screenshot;
 mod session;
 mod subtitles;

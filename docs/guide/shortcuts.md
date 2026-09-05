@@ -23,6 +23,10 @@ When you use one of these, a note in the top-right corner briefly shows what it 
 | <kbd>Page Down</kbd> | Next chapter |
 | <kbd>S</kbd> | Take a screenshot |
 
+### Media keys
+
+Your keyboard's media keys work even when Bloom isn't the window in front: play/pause, stop, and next and previous (which move by chapter). Bloom also shows up in your desktop's media controls (on COSMIC, the sound menu in the panel), with the disc's name, and you can pause, skip chapters and seek from there.
+
 ## Disc menus
 
 | Key | Action |

@@ -17,6 +17,11 @@ pub trait StreamSink: Send + 'static {
     /// Drop all queued data (seek, playlist change, discontinuity).
     fn flush(&mut self);
 
+    /// No more data is coming for now (a still, or a menu with nothing
+    /// playing): finish probing and decoding what's been pushed, so its
+    /// last pictures are shown instead of waiting for more.
+    fn end_of_data(&mut self) {}
+
     /// Decode the primary audio stream on this MPEG-TS PID (`None` = no audio).
     fn select_audio(&mut self, _pid: Option<u16>) {}
 

@@ -52,6 +52,9 @@ pub(super) struct Palette {
     /// Background of selected chips and drop targets.
     pub highlight_tint: Rgba,
     pub logo: Rgba,
+    /// The two-tone glow behind the logo on the home page.
+    pub glow: Rgba,
+    pub glow_alt: Rgba,
     pub success: Rgba,
     pub error: Rgba,
     /// Error banner.

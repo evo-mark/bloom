@@ -44,6 +44,8 @@ pub(crate) fn run(
             Msg::Stop => {
                 current = None;
             }
+            // Its last few milliseconds of audio aren't worth draining.
+            Msg::End { .. } => {}
             Msg::Packet { generation, packet } => {
                 let Some((active, decoder, time_base)) = current.as_mut() else {
                     continue;

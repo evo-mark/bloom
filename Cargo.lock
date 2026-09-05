@@ -834,6 +834,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "wayland-client",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -842,6 +843,7 @@ version = "0.1.0"
 dependencies = [
  "libbluray-sys",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

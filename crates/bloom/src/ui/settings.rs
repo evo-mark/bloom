@@ -21,9 +21,10 @@ use super::overlay::{
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig, DoubleClickAction, FitToVideo,
-    GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS,
-    PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
+    AUTO_REGION, AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig,
+    DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction, Language,
+    MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
+    UnlockDrive,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::screenshot;
@@ -121,6 +122,8 @@ impl SettingsPage {
 /// Identifies which select's option list is open.
 pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
+pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
+pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
 pub(super) const THEME: &str = "theme";
 pub(super) const FIT_TO_VIDEO: &str = "fit-to-video";
@@ -913,6 +916,25 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ),
                 ))
                 .child(setting_row(
+                    "region",
+                    t!("settings.region"),
+                    t!("settings.region_info"),
+                    select(
+                        REGION,
+                        &[AUTO_REGION, "A", "B", "C"]
+                            .map(|v| (t!(format!("settings.region_{v}")), v)),
+                        config
+                            .player
+                            .fixed_region()
+                            .map_or(AUTO_REGION, |r| r.letter()),
+                        open_select == Some(REGION),
+                        |view, value, cx| {
+                            view.update_config(|c| c.player.region = value.into(), cx)
+                        },
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
                     "skip-menus-bluray",
                     t!("settings.skip_menus_bluray"),
                     t!("settings.skip_menus_bluray_info"),
@@ -936,6 +958,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                 ))
                 // Decryption keys: what makes discs playable.
                 .child(section_heading(t!("settings.decryption")))
+                .child(setting_row(
+                    "unlock-drive",
+                    t!("settings.unlock_drive"),
+                    t!("settings.unlock_drive_info"),
+                    select(
+                        UNLOCK_DRIVE,
+                        &UnlockDrive::ALL.map(|v| (unlock_drive_label(v), v)),
+                        config.player.unlock_drive,
+                        open_select == Some(UNLOCK_DRIVE),
+                        |view, value, cx| view.update_config(|c| c.player.unlock_drive = value, cx),
+                        cx,
+                    ),
+                ))
                 .child(keys_page(config, keys_state, cx)),
             _ => d.child(div().text_color(colors().muted).child(t!("settings.empty"))),
         });
@@ -1867,6 +1902,14 @@ fn section_heading(title: Cow<'static, str>) -> impl IntoElement {
 }
 
 /// Shown name of a "Restart playback" choice.
+fn unlock_drive_label(value: UnlockDrive) -> Cow<'static, str> {
+    match value {
+        UnlockDrive::Never => t!("settings.restart.never"),
+        UnlockDrive::Ask => t!("settings.restart.ask"),
+        UnlockDrive::Always => t!("settings.restart.always"),
+    }
+}
+
 fn play_on_insert_label(value: PlayOnInsert) -> Cow<'static, str> {
     match value {
         PlayOnInsert::Never => t!("settings.restart.never"),

@@ -17,6 +17,27 @@ impl Region {
             Region::C => 4,
         }
     }
+
+    pub const ALL: [Self; 3] = [Self::A, Self::B, Self::C];
+
+    /// "A", "B" or "C".
+    pub fn letter(self) -> &'static str {
+        match self {
+            Region::A => "A",
+            Region::B => "B",
+            Region::C => "C",
+        }
+    }
+
+    /// From "A", "B" or "C" (any case).
+    pub fn from_letter(letter: &str) -> Option<Self> {
+        match letter.trim().to_ascii_uppercase().as_str() {
+            "A" => Some(Region::A),
+            "B" => Some(Region::B),
+            "C" => Some(Region::C),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

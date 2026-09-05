@@ -646,6 +646,21 @@ impl<'de> Deserialize<'de> for RestartPlayback {
     }
 }
 
+/// Whether to run MakeMKV to put a drive in LibreDrive mode, which 4K discs
+/// need to be readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlockDrive {
+    Never,
+    Ask,
+    #[default]
+    Always,
+}
+
+impl UnlockDrive {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Ask, Self::Always];
+}
+
 /// What to do when a Blu-ray is put in a drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -663,7 +678,9 @@ impl PlayOnInsert {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayerConfig {
-    /// "A", "B" or "C".
+    /// "auto", "A", "B" or "C". Automatic starts from the system's
+    /// country, tries the others when a disc shows a region warning, and
+    /// remembers what each disc needed.
     pub region: String,
     pub audio_language: String,
     pub subtitle_language: String,
@@ -675,13 +692,16 @@ pub struct PlayerConfig {
     pub skip_menus_bluray: bool,
     /// The same for 4K UHD discs.
     pub skip_menus_uhd: bool,
+    /// When a 4K disc can't be decrypted because the drive isn't in
+    /// LibreDrive mode: switch it on with MakeMKV.
+    pub unlock_drive: UnlockDrive,
 }
 
 impl Default for PlayerConfig {
     fn default() -> Self {
         let d = PlayerSettings::default();
         Self {
-            region: "A".into(),
+            region: AUTO_REGION.into(),
             audio_language: d.audio_language,
             subtitle_language: d.subtitle_language,
             menu_language: d.menu_language,
@@ -690,11 +710,20 @@ impl Default for PlayerConfig {
             uhd: d.uhd,
             skip_menus_bluray: false,
             skip_menus_uhd: false,
+            unlock_drive: UnlockDrive::default(),
         }
     }
 }
 
+pub const AUTO_REGION: &str = "auto";
+
 impl PlayerConfig {
+    /// The region chosen in Settings; `None` for Automatic (anything that
+    /// isn't A, B or C).
+    pub fn fixed_region(&self) -> Option<Region> {
+        Region::from_letter(&self.region)
+    }
+
     pub fn skip_menus(&self) -> SkipMenus {
         SkipMenus {
             bluray: self.skip_menus_bluray,
@@ -703,11 +732,9 @@ impl PlayerConfig {
     }
 
     pub fn to_settings(&self) -> PlayerSettings {
-        let region = match self.region.trim().to_ascii_uppercase().as_str() {
-            "B" => Region::B,
-            "C" => Region::C,
-            _ => Region::A,
-        };
+        let region = self
+            .fixed_region()
+            .unwrap_or_else(crate::regions::from_locale);
         PlayerSettings {
             region,
             audio_language: self.audio_language.clone(),

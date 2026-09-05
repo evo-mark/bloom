@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p bloom-media --example play -- <disc> [--secs N] [--title N] [--resume TITLE:PLAYLIST:SECS] [--enter-at SECS] [--skip-menus] [--dump DIR]`
 //!
-//! Environment: `BLOOM_OUT=WxH` sizes frames as for a window that big; `BLOOM_NO_HWDEC` decodes on the CPU; `BLOOM_HDR_CPU` tone maps on the CPU; `BLOOM_NO_DOVI` ignores Dolby Vision metadata.
+//! Environment: `BLOOM_OUT=WxH` sizes frames as for a window that big; `BLOOM_NO_HWDEC` decodes on the CPU; `BLOOM_HDR_CPU` tone maps on the CPU; `BLOOM_NO_DOVI` ignores Dolby Vision metadata; `BLOOM_REGION=A|B|C` sets the player's region.
 //!
 //! Runs the engine with the FFmpeg sink, logs presented frames, and with
 //! `--dump` writes one frame per second as a PPM image.
@@ -149,8 +149,15 @@ fn main() {
             source,
             keydb: None,
             storage_root: None,
-            settings: PlayerSettings::default(),
+            settings: PlayerSettings {
+                region: std::env::var("BLOOM_REGION")
+                    .ok()
+                    .and_then(|r| bloom_engine::disc::Region::from_letter(&r))
+                    .unwrap_or_default(),
+                ..PlayerSettings::default()
+            },
             start,
+            disc_regions: Default::default(),
             skip_menus,
         },
         Box::new(sink),

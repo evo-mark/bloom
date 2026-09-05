@@ -34,6 +34,8 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 | Setting | What it does |
 |---|---|
 | **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. |
+| **Blu-ray region** | The region Bloom tells Blu-ray discs it's in. **Automatic** (the default) starts with your country's region; if a disc stops at a region warning, Bloom plays it again in the next region and remembers which one the disc needs. Or choose **A** (the Americas, East Asia), **B** (Europe, Africa, Oceania) or **C** (Central and South Asia, China, Russia). 4K discs have no region. Takes effect the next time you open a disc. |
+| **Unlock drive for 4K discs** | When a 4K disc can't be read because the drive isn't in LibreDrive mode, switch it on with MakeMKV and carry on: **Always**, **Ask** (you choose each time) or **Never**. Needs MakeMKV installed. See [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode). |
 | **AACS key file** and **BD+ files** | Your decryption keys. See [Adding your keys](./keys). |
 
 ### Video
@@ -75,7 +77,7 @@ Under **Advanced Options**:
 
 ## The settings file
 
-Bloom saves your settings in `~/.config/bloom/config.toml`. You don't normally need to edit it, but a few things can only be set there, such as your [OpenSubtitles API key](./audio-and-subtitles#searching-opensubtitles) and your preferred disc languages and region:
+Bloom saves your settings in `~/.config/bloom/config.toml`. You don't normally need to edit it, but a few things can only be set there, such as your [OpenSubtitles API key](./audio-and-subtitles#searching-opensubtitles) and your preferred disc languages:
 
 ```toml
 [player]

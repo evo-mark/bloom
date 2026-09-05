@@ -15,6 +15,8 @@ common.unknown:
   en-GB: "Unknown"
 common.loading:
   en-GB: "Loading…"
+common.ok:
+  en-GB: "OK"
 common.cancel:
   en-GB: "Cancel  (Esc)"
 common.earlier:
@@ -31,12 +33,16 @@ header.playback:
 header.no_jvm:
   en-GB: "BD-J (no JVM)"
 
+start.subtitle:
+  en-GB: "Blu-ray and 4K UHD Blu-ray for Linux"
+start.tagline:
+  en-GB: "Play your discs, menus and all."
 start.prompt:
-  en-GB: "Open a Blu-ray / UHD folder (containing BDMV) to begin."
+  en-GB: "Open Folder also plays copies of discs saved on your computer."
 start.open_folder:
-  en-GB: "Open Folder…  (Ctrl+F)"
+  en-GB: "Open Folder…"
 start.open_disc:
-  en-GB: "Open Disc…  (Ctrl+D)"
+  en-GB: "Open Disc…"
 start.many_discs:
   en-GB: "%{folder} contains %{count} discs"
 start.no_bluray:
@@ -389,6 +395,28 @@ settings.restart_playback:
   en-GB: "Restart playback"
 settings.restart_playback_info:
   en-GB: "Pick up where you left off when you open Bloom. \"Ask\" lets you choose each time."
+settings.unlock_drive:
+  en-GB: "Unlock drive for 4K discs"
+settings.unlock_drive_info:
+  en-GB: "4K discs can only be read from a drive in LibreDrive mode, which MakeMKV can switch on (it lasts until the disc comes out). When a 4K disc can't be read, use MakeMKV to switch it on and carry on. Needs MakeMKV installed."
+settings.region:
+  en-GB: "Blu-ray region"
+settings.region_info:
+  en-GB: "The region Bloom tells Blu-ray discs it's in. A disc for another region may stop at a region warning. \"Automatic\" starts with your country's region and, if a disc shows a region warning, tries the others and remembers which one the disc needs. 4K discs have no region. Applies to the next disc you open."
+settings.region_auto:
+  en-GB: "Automatic"
+settings.region_A:
+  en-GB: "A: the Americas, East Asia"
+settings.region_B:
+  en-GB: "B: Europe, Africa, Oceania"
+settings.region_C:
+  en-GB: "C: Central & South Asia, China, Russia"
+region.trying:
+  en-GB: "This disc is for another region: trying region %{region}"
+region.none_worked:
+  en-GB: "No region got past this disc's region warning"
+region.wrong:
+  en-GB: "This disc may be for another region than %{region}. Choose its region, or Automatic, in Settings → Playback."
 settings.play_on_insert:
   en-GB: "Play disc on insert"
 settings.play_on_insert_info:
@@ -710,7 +738,7 @@ settings.add:
 settings.clear_history:
   en-GB: "Clear history now"
 settings.clear_history_info:
-  en-GB: "Forget everything Bloom remembers about what you've watched: recently played items, playback positions, the disc to restart with and downloaded subtitles. Your settings and keys are kept."
+  en-GB: "Forget everything Bloom remembers about what you've watched: recently played items, playback positions, the disc to restart with, the regions discs needed and downloaded subtitles. Your settings and keys are kept."
 settings.clear:
   en-GB: "Clear"
 settings.history_cleared:
@@ -951,3 +979,33 @@ toast.playing:
   en-GB: "Playing"
 toast.skip:
   en-GB: "%{label} · %{amount}"
+unlock.ask_title:
+  en-GB: "Unlock the drive for this 4K disc?"
+unlock.ask_detail:
+  en-GB: "The drive is sending the disc's data encrypted, which only works in LibreDrive mode. MakeMKV can switch it on; it takes up to a minute, then the disc carries on where it was."
+unlock.unlock:
+  en-GB: "Unlock"
+unlock.not_now:
+  en-GB: "Not now"
+unlock.running_title:
+  en-GB: "Unlocking the drive…"
+unlock.running_detail:
+  en-GB: "MakeMKV is switching the drive into LibreDrive mode so this 4K disc can be read. This can take up to a minute; the disc carries on afterwards."
+unlock.failed_title:
+  en-GB: "This disc can't be read"
+unlock.needed:
+  en-GB: "The drive is sending the disc's data encrypted. 4K discs need the drive in LibreDrive mode: open the disc in MakeMKV once, or set Settings → Playback → \"Unlock drive for 4K discs\" to Always."
+unlock.not_installed:
+  en-GB: "The drive is sending the disc's data encrypted. 4K discs need the drive in LibreDrive mode, which MakeMKV can switch on, but MakeMKV isn't installed (Bloom looks for makemkvcon)."
+unlock.still_encrypted:
+  en-GB: "MakeMKV ran, but the drive is still sending the disc's data encrypted. The drive may not support LibreDrive mode; check the drive's status in MakeMKV."
+unlock.makemkv_failed:
+  en-GB: "MakeMKV couldn't unlock the drive: %{message}"
+unlock.makemkv_failed_silent:
+  en-GB: "MakeMKV couldn't unlock the drive. Open the disc in MakeMKV to see why."
+unlock.no_libredrive:
+  en-GB: "MakeMKV read the disc but couldn't switch the drive into LibreDrive mode, so this 4K disc can't be read. The drive or its firmware may not support it; MakeMKV's forum lists drives that do."
+unlock.timed_out:
+  en-GB: "MakeMKV took too long to read the disc, so Bloom stopped it. Try opening the disc in MakeMKV yourself."
+unlock.cannot_decrypt:
+  en-GB: "This disc can't be decrypted. Check that your key file has this disc's keys."

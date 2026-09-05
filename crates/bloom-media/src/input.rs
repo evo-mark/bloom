@@ -9,6 +9,9 @@ pub(crate) enum Chunk {
     Data(Vec<u8>),
     /// Everything queued before this is stale; end the current segment.
     Flush,
+    /// No more data for now (a still, or a menu with nothing playing): end
+    /// the current segment so what's been sent is probed and decoded.
+    End,
 }
 
 /// Shared flush generation: bumped by the producer on every flush.
@@ -61,8 +64,8 @@ impl Inbox {
         self.seen
     }
 
-    /// Read for the current segment. Returns `Ok(0)` (EOF) at a flush
-    /// marker or when the producer is gone.
+    /// Read for the current segment. Returns `Ok(0)` (EOF) at a flush or
+    /// end marker or when the producer is gone.
     fn read_segment(&mut self, out: &mut [u8], latest: &Generation) -> std::io::Result<usize> {
         loop {
             if self.pos < self.leftover.len() {
@@ -79,6 +82,7 @@ impl Inbox {
                         self.pos = 0;
                     }
                 }
+                Ok(Chunk::End) => return Ok(0),
                 Ok(Chunk::Flush) => {
                     self.seen += 1;
                     self.leftover.clear();
@@ -119,6 +123,27 @@ impl Read for SegmentReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_keeps_data_and_ends_segment() {
+        let (tx, inbox) = channel(16);
+        let inbox = Arc::new(Mutex::new(inbox));
+        let latest = Arc::new(Generation::default());
+        tx.send(Chunk::Data(b"clip".to_vec())).unwrap();
+        tx.send(Chunk::End).unwrap();
+        tx.send(Chunk::Data(b"next".to_vec())).unwrap();
+
+        let mut buf = [0u8; 16];
+        let mut r = reader(&inbox, &latest);
+        let n = r.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"clip");
+        assert_eq!(r.read(&mut buf).unwrap(), 0, "segment ends at the marker");
+
+        let mut r = reader(&inbox, &latest);
+        let n = r.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"next", "same generation carries on");
+        assert_eq!(inbox.lock().unwrap().generation(), 0);
+    }
 
     fn reader(inbox: &Arc<Mutex<Inbox>>, latest: &Arc<Generation>) -> SegmentReader {
         SegmentReader {

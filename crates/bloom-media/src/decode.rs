@@ -33,6 +33,10 @@ pub(crate) enum Msg<D> {
         generation: u64,
         packet: Packet,
     },
+    /// The segment's data has ended: output whatever is still decoding.
+    End {
+        generation: u64,
+    },
 }
 
 pub(crate) struct Outputs {
@@ -223,7 +227,7 @@ fn demux_segment(
             return false;
         }
     }
-    true
+    video_index.is_none() || out.video.send(Msg::End { generation }).is_ok()
 }
 
 impl AudioStream {

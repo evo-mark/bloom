@@ -2,7 +2,9 @@
 
 ## Opening a disc
 
-Click **Open Folder** on the start screen, or choose **Open Folder** from the **⋯** menu at the top left (<kbd>Ctrl</kbd>+<kbd>F</kbd>). What you choose depends on what you're playing:
+To play a disc in your drive, click **Open Disc** on the home page (<kbd>Ctrl</kbd>+<kbd>D</kbd>), then **Play** beside it. The home page is what Bloom shows when nothing is playing; the **Home** button at the top of the sidebar takes you back to it, stopping the film and remembering where you were.
+
+To open a folder instead, click **Open Folder** on the home page, or choose **Open Folder** from the **⋯** menu at the top left (<kbd>Ctrl</kbd>+<kbd>F</kbd>). What you choose depends on what you're playing:
 
 | To play… | Choose… |
 |---|---|
@@ -53,6 +55,8 @@ The **Playback** menu at the top of the window has the same actions, plus Stop, 
 ## Fullscreen
 
 Click the fullscreen button at the top right, or press <kbd>F11</kbd>. In fullscreen, move the pointer to the top of the screen to bring back the top bar.
+
+While a film plays, Bloom keeps your screen from dimming or locking. Pause it, or go back to the disc's menu, and your screen goes back to its usual timings.
 
 ## Stopping
 

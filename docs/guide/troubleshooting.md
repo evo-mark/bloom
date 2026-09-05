@@ -18,7 +18,14 @@ When a disc is open, labels at the top right of the window show what protection 
 - Check that you've [added your key file](./keys) and that it's up to date. Newer discs need newer keys.
 - If you've just added or replaced your keys, open the disc again: keys are only read when a disc is opened.
 - 4K UHD discs only play if your key file has a key for that particular disc.
+- 4K UHD discs also need the drive in LibreDrive mode, which Bloom switches on with MakeMKV. If Bloom says it can't, see [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode).
 - Check that `libaacs` is installed (see [Installing Bloom](./getting-started#install-the-system-packages)).
+
+## The disc stops at a region warning, or shows a black screen
+
+Blu-ray discs are made for one of three regions, and a disc for another region may stop at a warning or never get past a dark screen. With **Settings → Media → Playback → Blu-ray region** set to **Automatic**, Bloom notices most region warnings and plays the disc again in another region; it remembers the region for next time. If you've chosen a region yourself, Bloom suggests changing it instead.
+
+Bloom can't spot every region warning. If a disc still stops at one, choose its region yourself and open the disc again. A disc bought in the UK or Europe is usually region **B**; in North America, region **A**.
 
 ## The label says BD+ ✗
 

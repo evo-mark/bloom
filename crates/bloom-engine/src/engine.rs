@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -7,7 +9,7 @@ use std::time::{Duration, Instant};
 use bloom_disc::overlay::OverlayUpdate;
 use bloom_disc::{
     ALIGNED_UNIT_SIZE, AudioTrack, Disc, DiscInfo, Event, Key, PlayerSettings, PlaylistInfo,
-    ReadOutcome, SubtitleTrack, VideoTrack,
+    ReadOutcome, Region, SubtitleTrack, VideoTrack,
 };
 
 use crate::StreamSink;
@@ -15,6 +17,9 @@ use crate::overlay_schedule::OverlayScheduler;
 
 /// How often `EngineEvent::Position` is emitted during playback.
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+/// Units that failed to decrypt before playback is reported undecryptable:
+/// a scratch or two fails a few; a drive sending encrypted data fails all.
+const UNDECRYPTABLE_UNITS: u64 = 64;
 /// "Previous chapter" restarts the current one if this far into it.
 const RESTART_CHAPTER_AFTER: Duration = Duration::from_secs(3);
 /// libbluray's title number for First Play.
@@ -85,6 +90,9 @@ pub struct EngineConfig {
     pub start: StartMode,
     /// Play the main title without menus on these discs.
     pub skip_menus: SkipMenus,
+    /// Regions to play particular discs with (by [`DiscInfo::key`]),
+    /// overriding `settings.region`.
+    pub disc_regions: HashMap<String, Region>,
 }
 
 /// Requests from the UI to the engine thread.
@@ -159,6 +167,14 @@ pub enum EngineEvent {
     /// Result of `SetSecondaryAudio`: the loaded file's name, or an error.
     SecondaryAudio(Result<Option<String>, String>),
     Paused(bool),
+    /// The disc's data can't be decrypted (many units in a row failed): for
+    /// a UHD disc, usually a drive that isn't in LibreDrive mode. Sent once.
+    CannotDecrypt,
+    /// The disc seems to have stopped at a region warning: before anything
+    /// with sound has played, a short silent clip ran into an endless still
+    /// with no menu graphics. Playing it with another region may help. Sent
+    /// at most once.
+    RegionWarning,
     /// The engine thread has exited.
     Stopped,
 }
@@ -242,14 +258,26 @@ fn run(
         tracing::warn!("disc uses BD+ which libbdplus cannot handle; playback may fail");
     }
     let index_uhd = info.uhd;
+    let disc_key = info.key();
     emit(EngineEvent::Opened(info));
 
-    disc.apply_settings(&config.settings, config.storage_root.as_deref())
+    let mut settings = config.settings.clone();
+    if let Some(&region) = disc_key.and_then(|k| config.disc_regions.get(&k)) {
+        tracing::info!(?region, "playing with the region remembered for this disc");
+        settings.region = region;
+    }
+    disc.apply_settings(&settings, config.storage_root.as_deref())
         .map_err(|e| e.to_string())?;
     // Graphics are decoded ahead of presentation: show them on time.
+    // Planes showing graphics now (bit per plane): a menu, not a warning.
+    let graphics = Arc::new(AtomicU8::new(0));
     let overlays = {
         let emit = emit.clone();
-        OverlayScheduler::start(sink.clock(), move |u| emit(EngineEvent::Overlay(u)))
+        let graphics = graphics.clone();
+        OverlayScheduler::start(sink.clock(), move |u| {
+            note_graphics(&graphics, &u);
+            emit(EngineEvent::Overlay(u));
+        })
     };
     disc.set_overlay_sink(Box::new(overlays.sender()));
 
@@ -283,10 +311,24 @@ fn run(
 
     let mut buf = vec![0u8; READ_SIZE];
     let mut idle = false;
+    // Data pushed since the sink last finished a segment: when the disc goes
+    // quiet (a still, or a menu with nothing playing) the sink is told, so a
+    // short menu clip's pictures appear instead of waiting for more data.
+    let mut unfinished = false;
     // Deadline of a timed still (libbluray re-sends `StillTime` on every read
     // while the still lasts; the player must call `bd_read_skip_still` itself).
     let mut still: Option<Still> = None;
     let mut last_position = Instant::now();
+    // Units libbluray couldn't decrypt, counted from here: a drive sending
+    // bus-encrypted data fails every one.
+    let decrypt_base = bloom_disc::decrypt_failures();
+    let mut decrypt_reported = false;
+    // Region warning detection: whether anything with sound has played,
+    // when a suspicious still is checked (time for menu graphics to appear
+    // first), and whether it's been reported.
+    let mut heard_audio = false;
+    let mut region_check: Option<Instant> = None;
+    let mut region_reported = false;
     let mut paused = false;
     let mut playlist_info: Option<PlaylistInfo> = None;
     let mut current_streams = Streams::default();
@@ -314,6 +356,15 @@ fn run(
                 if let Err(e) = disc.skip_still() {
                     tracing::warn!(error = %e, "bd_read_skip_still failed");
                 }
+            }
+        }
+
+        if region_check.is_some_and(|at| Instant::now() >= at) {
+            region_check = None;
+            if matches!(still, Some(Still::Infinite)) && graphics.load(Ordering::Acquire) == 0 {
+                tracing::info!("the disc seems to be showing a region warning");
+                region_reported = true;
+                emit(EngineEvent::RegionWarning);
             }
         }
 
@@ -430,6 +481,7 @@ fn run(
                 // with them; First Play leads to the menu.
                 tracing::info!("switching to menu playback");
                 sink.flush();
+                unfinished = false;
                 overlays.flush();
                 streams = StreamState::default();
                 if let Err(e) = disc.play() {
@@ -451,7 +503,16 @@ fn run(
             ReadOutcome::Data(n) => {
                 idle = false;
                 still = None;
+                region_check = None;
+                if !decrypt_reported
+                    && bloom_disc::decrypt_failures() - decrypt_base >= UNDECRYPTABLE_UNITS
+                {
+                    decrypt_reported = true;
+                    tracing::warn!("the disc's data can't be decrypted");
+                    emit(EngineEvent::CannotDecrypt);
+                }
                 sink.push(&buf[..n]);
+                unfinished = true;
                 if last_position.elapsed() >= POSITION_INTERVAL {
                     last_position = Instant::now();
                     if let (Some(title), Some(playlist)) = (streams.title, streams.playlist) {
@@ -464,14 +525,25 @@ fn run(
                     }
                 }
             }
-            ReadOutcome::Empty => idle = true,
+            ReadOutcome::Empty => {
+                idle = true;
+                end_of_data(&mut *sink, &mut unfinished);
+            }
             ReadOutcome::Event(event) => {
                 if let Event::StillTime(secs) = event {
                     // Repeated on every read during a still: start it once,
                     // then just wait for input or the deadline.
                     idle = true;
+                    end_of_data(&mut *sink, &mut unfinished);
                     if still.is_none() {
                         tracing::debug!(secs, "still");
+                        let short_and_silent = playlist_info
+                            .as_ref()
+                            .is_some_and(|p| p.duration <= REGION_WARNING_MAX)
+                            && current_streams.audio.is_empty();
+                        if secs == 0 && !heard_audio && !region_reported && short_and_silent {
+                            region_check = Some(Instant::now() + REGION_WARNING_WAIT);
+                        }
                         still = Some(if secs == 0 {
                             Still::Infinite
                         } else {
@@ -529,6 +601,7 @@ fn run(
                     let now = read_streams(&mut disc, &streams);
                     if now != current_streams {
                         current_streams = now;
+                        heard_audio |= !current_streams.audio.is_empty();
                         emit(EngineEvent::Streams(current_streams.clone()));
                     }
                     if let Event::PlayItem(i) = event {
@@ -553,10 +626,19 @@ fn run(
                     Event::Encrypted => {
                         return Err("stream is encrypted and no usable key was found".into());
                     }
-                    Event::Idle => idle = true,
-                    Event::Still(on) => sink.set_still(on),
+                    Event::Idle => {
+                        idle = true;
+                        end_of_data(&mut *sink, &mut unfinished);
+                    }
+                    Event::Still(on) => {
+                        if on {
+                            end_of_data(&mut *sink, &mut unfinished);
+                        }
+                        sink.set_still(on);
+                    }
                     e if e.requires_flush() => {
                         sink.flush();
+                        unfinished = false;
                         overlays.flush();
                     }
                     _ => {}
@@ -712,6 +794,34 @@ fn preferred_audio(disc: &mut Disc, streams: &StreamState, language: &str) -> Op
         .find(|t| t.language.eq_ignore_ascii_case(language))
         .or_else(|| tracks.first())
         .map(|t| t.pid)
+}
+
+/// A region warning is a clip at most this long...
+const REGION_WARNING_MAX: Duration = Duration::from_secs(60);
+/// ...held on a still that has no menu graphics this long after it starts.
+const REGION_WARNING_WAIT: Duration = Duration::from_secs(2);
+
+/// Keep `shown` (a bit per plane) up to date with an overlay update.
+fn note_graphics(shown: &AtomicU8, update: &OverlayUpdate) {
+    let (plane, visible) = match update {
+        // Fully transparent counts as nothing drawn.
+        OverlayUpdate::Frame(image) => (image.plane, image.pixels.iter().any(|p| p >> 24 != 0)),
+        OverlayUpdate::Closed { plane, .. } => (*plane, false),
+    };
+    let bit = 1 << plane as u8;
+    if visible {
+        shown.fetch_or(bit, Ordering::AcqRel);
+    } else {
+        shown.fetch_and(!bit, Ordering::AcqRel);
+    }
+}
+
+/// Tell the sink the data has paused, once per stretch of data.
+fn end_of_data(sink: &mut dyn StreamSink, unfinished: &mut bool) {
+    if std::mem::take(unfinished) {
+        tracing::debug!("end of data for now");
+        sink.end_of_data();
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

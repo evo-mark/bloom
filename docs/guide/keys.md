@@ -32,3 +32,11 @@ New or replaced keys are used **the next time you open a disc**. If a disc is al
 ## 4K UHD discs
 
 4K UHD discs use a newer version of AACS. Bloom can only play them if your `KEYDB.cfg` contains a key for that particular disc. If a UHD disc won't open, check that your key file includes it.
+
+### Your drive needs LibreDrive mode
+
+4K discs also encrypt the data on its way from the drive to your computer, and no Linux software can undo that. Instead, drives that support **LibreDrive** mode can be switched into it, and then send the data without it. [MakeMKV](https://www.makemkv.com) switches it on when it opens a disc, and it lasts until the disc comes out or the drive is reset.
+
+So you don't have to, Bloom runs MakeMKV for you when a 4K disc can't be read: you'll see **Unlocking the drive…** for up to a minute, then the disc carries on where it was. This needs MakeMKV installed (Bloom uses its `makemkvcon` command). To be asked first, or to turn this off, change **Unlock drive for 4K discs** in **Settings → Media → Playback**.
+
+MakeMKV may go online when it opens a disc, for example to look up keys or to send information about discs it can't read. You can turn that off in MakeMKV's own preferences.

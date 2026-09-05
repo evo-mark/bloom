@@ -11,16 +11,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bloom_disc::overlay::{OverlayUpdate, Plane, PlaneImage};
-use bloom_disc::{DiscInfo, Event, Key, find_discs};
+use bloom_disc::{DiscInfo, Event, Key, Region, find_discs};
 use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
 use bloom_media::{AudioDevice, FfmpegSink, VideoControl, VideoFrame};
 use gpui::{
-    AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, ScrollDelta, ScrollEvent, SharedString,
-    Size, Subscription, Task, Window, WindowHandle, div, img, prelude::*, px, svg,
+    AnyElement, AnyWindowHandle, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, Rgba, ScrollDelta,
+    ScrollEvent, SharedString, Size, Subscription, Task, Window, WindowHandle, div, img, point,
+    prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
@@ -51,15 +52,19 @@ use super::shortcuts;
 use super::sidebar::{self, SidebarItem};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
+use super::unlock::{self, Unlock};
 use super::*;
 use crate::config::{
     AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion, HorizontalScrollAction,
-    Language, PlayOnInsert, RestartPlayback, SKIP_SECS, ScrollAction, Theme,
+    Language, PlayOnInsert, RestartPlayback, SKIP_SECS, ScrollAction, Theme, UnlockDrive,
 };
+use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
 use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
+use crate::makemkv::{self, UnlockError};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
+use crate::regions::DiscRegions;
 use crate::screenshot;
 use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
@@ -197,6 +202,20 @@ pub struct PlayerView {
     /// The optical drive the disc playing is in, with the disc's label
     /// (`None`: not playing from a drive).
     drive: Option<DriveMedia>,
+    /// Unlocking the drive for a 4K disc (MakeMKV), if under way.
+    unlock: Option<Unlock>,
+    /// Drives MakeMKV has unlocked since their disc went in: if the disc
+    /// still can't be decrypted, unlocking again won't help.
+    unlock_tried: std::collections::HashSet<PathBuf>,
+    /// What to reopen once the drive is unlocked.
+    unlock_resume: Option<(PathBuf, StartMode)>,
+    /// Regions that discs turned out to need (Automatic region), and where
+    /// they're saved.
+    disc_regions: DiscRegions,
+    disc_regions_path: Option<PathBuf>,
+    /// The disc being tried in other regions after a region warning, and
+    /// the regions tried so far.
+    region_tries: Option<(String, Vec<Region>)>,
     /// A disc taken out mid-film, and where: put back in the same drive, it
     /// resumes there.
     removed: Option<(DriveMedia, PlaybackPosition)>,
@@ -293,6 +312,9 @@ pub struct PlayerView {
     key_toast: Option<KeyToast>,
     _key_toast_timer: Option<Task<()>>,
     _keystrokes: Subscription,
+    /// Media keys, the panel's media controls, keeping the screen on.
+    desktop: Desktop,
+    _media_commands: Task<()>,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
@@ -336,6 +358,18 @@ impl PlayerView {
             view.apply_theme(cx);
         });
         let _keystrokes = cx.observe_keystrokes(|view, ev, _, cx| view.keystroke_done(ev, cx));
+        let (media_tx, media_rx) = async_channel::unbounded();
+        let desktop = Desktop::start(media_tx);
+        let _media_commands = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(command) = media_rx.recv().await {
+                let handled = this.update_in(cx, |view, window, cx| {
+                    view.media_command(command, window, cx);
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        });
         let _visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             view.window_visibility_changed(visibility.is_visible(), cx);
         });
@@ -348,6 +382,7 @@ impl PlayerView {
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
+        let disc_regions_path = DiscRegions::default_path();
         Self {
             config,
             config_path,
@@ -384,6 +419,15 @@ impl PlayerView {
             _insert_watch,
             drive: None,
             removed: None,
+            unlock: None,
+            unlock_tried: std::collections::HashSet::new(),
+            unlock_resume: None,
+            disc_regions: disc_regions_path
+                .as_deref()
+                .map(DiscRegions::load)
+                .unwrap_or_default(),
+            disc_regions_path,
+            region_tries: None,
             disc_picker: None,
             disc_probes: Probes::default(),
             position: None,
@@ -432,6 +476,8 @@ impl PlayerView {
             key_toast: None,
             _key_toast_timer: None,
             _keystrokes,
+            desktop,
+            _media_commands,
             focus,
             engine: None,
             _events: None,
@@ -486,6 +532,11 @@ impl PlayerView {
             settings: self.config.player.to_settings(),
             start,
             skip_menus: self.config.player.skip_menus(),
+            disc_regions: if self.config.player.fixed_region().is_none() {
+                self.disc_regions.all()
+            } else {
+                Default::default()
+            },
         };
 
         let (tx, rx) = async_channel::unbounded();
@@ -524,7 +575,10 @@ impl PlayerView {
         self._events = Some(cx.spawn(async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
                 if this
-                    .update(cx, |view, cx| view.on_engine_event(ev, cx))
+                    .update(cx, |view, cx| {
+                        view.on_engine_event(ev, cx);
+                        view.publish_to_desktop();
+                    })
                     .is_err()
                 {
                     break;
@@ -674,19 +728,101 @@ impl PlayerView {
             return;
         };
         let step = Duration::from_secs(secs.unsigned_abs());
-        // Stop short of the very end, which would end the title.
-        let last = info.duration.saturating_sub(Duration::from_secs(1));
         let target = if secs < 0 {
             now.saturating_sub(step)
         } else {
-            (now + step).min(last)
+            now + step
         };
+        self.seek_to(target);
+    }
+
+    /// Where in the playing title playback is, as the engine last said.
+    fn title_time(&self) -> Option<Duration> {
+        let info = self.playlist.as_ref()?;
+        self.position
+            .filter(|p| p.playlist == info.playlist)
+            .map(|p| p.time)
+    }
+
+    /// Jump to `target` in the playing title.
+    fn seek_to(&mut self, target: Duration) {
+        let Some(info) = &self.playlist else { return };
+        // Stop short of the very end, which would end the title.
+        let target = target.min(info.duration.saturating_sub(Duration::from_secs(1)));
         self.send(Command::Seek(target));
         // Move the bar now (and let repeated clicks add up); the engine's
         // next position confirms it.
         if let Some(p) = &mut self.position {
             p.time = target;
         }
+        self.publish_to_desktop();
+    }
+
+    /// A request from the desktop: media keys, the panel's controls.
+    fn media_command(
+        &mut self,
+        command: MediaCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let playing = self.engine.is_some();
+        match command {
+            MediaCommand::Play if playing && self.paused => self.toggle_pause_any(cx),
+            MediaCommand::Pause if playing && !self.paused => self.toggle_pause_any(cx),
+            MediaCommand::PlayPause if playing => self.toggle_pause_any(cx),
+            MediaCommand::Stop if playing => self.stop_by_user(cx),
+            MediaCommand::Next if playing => self.next_chapter(cx),
+            MediaCommand::Previous if playing => self.previous_chapter(cx),
+            MediaCommand::SeekBy(micros) => {
+                if let Some(now) = self.title_time() {
+                    let step = Duration::from_micros(micros.unsigned_abs());
+                    self.seek_to(if micros < 0 {
+                        now.saturating_sub(step)
+                    } else {
+                        now + step
+                    });
+                }
+            }
+            MediaCommand::SeekTo(target) => self.seek_to(target),
+            MediaCommand::SetVolume(v) => {
+                self.config.audio.volume = v as f32;
+                self.config.audio.muted = false;
+                self.apply_volume(cx);
+                self.save_settings();
+            }
+            MediaCommand::Raise => window.activate_window(),
+            MediaCommand::Quit => cx.quit(),
+            _ => {}
+        }
+    }
+
+    /// Tell the desktop what's playing, and keep the screen on while a film
+    /// plays (not paused, not a disc menu). Only changes go out.
+    fn publish_to_desktop(&mut self) {
+        let playing = self.source.is_some() && self.engine.is_some();
+        let film = playing && !self.in_menu();
+        let status = match (playing, self.paused) {
+            (false, _) => desktop::Status::Stopped,
+            (true, true) => desktop::Status::Paused,
+            (true, false) => desktop::Status::Playing,
+        };
+        let audio = &self.config.audio;
+        let state = MediaState {
+            status,
+            title: playing.then(|| self.now_playing_title()),
+            length: self.playlist.as_ref().filter(|_| film).map(|p| p.duration),
+            position: self.title_time().unwrap_or_default(),
+            track: self.position.map_or(0, |p| p.playlist),
+            volume: if audio.muted {
+                0.0
+            } else {
+                f64::from(audio.volume)
+            },
+            can_seek: film && self.playlist.is_some(),
+        };
+        self.desktop
+            .keep_awake(film && status == desktop::Status::Playing);
+        self.desktop.update(state);
     }
 
     pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
@@ -708,6 +844,7 @@ impl PlayerView {
 
     fn apply_volume(&mut self, cx: &mut Context<Self>) {
         self.send(Command::SetVolume(self.config.audio.gain()));
+        self.publish_to_desktop();
         self.controls_activity(cx);
         cx.notify();
     }
@@ -1851,9 +1988,15 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Pick a section in the sidebar rail (they don't lead anywhere yet).
+    /// Pick a section in the sidebar rail. Home is the home page: from a
+    /// film, that stops it (keeping the place, to carry on later). The
+    /// others don't lead anywhere yet.
     pub(super) fn select_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
         self.sidebar_item = item;
+        if item == SidebarItem::Home && self.source.is_some() {
+            self.save_session();
+            self.reset(cx);
+        }
         cx.notify();
     }
 
@@ -1905,6 +2048,7 @@ impl PlayerView {
             || self.reset_confirm
             || self.resume_prompt.is_some()
             || self.insert_prompt.is_some()
+            || self.unlock.is_some()
             || self.disc_picker.is_some()
     }
 
@@ -1920,6 +2064,8 @@ impl PlayerView {
             self.close_media_menu(cx);
         } else if self.open_select.is_some() {
             self.close_select(cx);
+        } else if self.unlock.is_some() {
+            self.answer_unlock(false, cx);
         } else if self.insert_prompt.is_some() {
             self.answer_insert(false, cx);
         } else if self.disc_picker.is_some() {
@@ -2564,6 +2710,10 @@ impl PlayerView {
     /// session and downloaded subtitles.
     pub(super) fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.recent.clear();
+        self.disc_regions.clear();
+        if let Some(path) = &self.disc_regions_path {
+            self.disc_regions.save(path);
+        }
         if let Some(path) = &self.recent_path {
             self.recent.save(path);
         }
@@ -2629,6 +2779,10 @@ impl PlayerView {
                     })
                     .await;
                 let alive = this.update(cx, |view, cx| {
+                    // A new disc: unlocking may be needed (and may work) again.
+                    view.unlock_tried.retain(|d| {
+                        !removed.contains(d) && !inserted.iter().any(|m| &m.device == d)
+                    });
                     if view
                         .drive
                         .as_ref()
@@ -2657,6 +2811,140 @@ impl PlayerView {
                 }
             }
         })
+    }
+
+    /// The disc can't be decrypted. From a drive, that's usually a 4K disc
+    /// in a drive not in LibreDrive mode: stop, and (per Settings →
+    /// Playback) have MakeMKV unlock it, then carry on.
+    fn cannot_decrypt(&mut self, cx: &mut Context<Self>) {
+        let (Some(source), Some(drive)) = (self.source.clone(), self.drive.clone()) else {
+            // A folder or image: nothing to unlock; the keys are the problem.
+            self.error = Some(t!("unlock.cannot_decrypt").into());
+            return;
+        };
+        let device = drive.device;
+        let start = self
+            .position
+            .filter(|p| p.is_resumable())
+            .map_or(StartMode::FirstPlay, StartMode::Resume);
+        self.save_session();
+        self.reset(cx);
+        if self.unlock_tried.contains(&device) {
+            self.unlock = Some(Unlock::Failed(t!("unlock.still_encrypted").into()));
+            return;
+        }
+        self.unlock_resume = Some((source, start));
+        match self.config.player.unlock_drive {
+            UnlockDrive::Never => {
+                self.unlock = Some(Unlock::Failed(t!("unlock.needed").into()));
+            }
+            UnlockDrive::Ask => self.unlock = Some(Unlock::Asking { device }),
+            UnlockDrive::Always => self.run_unlock(device, cx),
+        }
+        cx.notify();
+    }
+
+    /// The disc seems to be showing a region warning. With Automatic region,
+    /// play it again with the next region not yet tried (remembering it for
+    /// this disc); with a region chosen in Settings, suggest changing it.
+    fn region_warning(&mut self, cx: &mut Context<Self>) {
+        let (Some(source), Some(disc)) = (
+            self.source.clone(),
+            self.disc.as_ref().and_then(|d| d.key()),
+        ) else {
+            return;
+        };
+        let player = &self.config.player;
+        if let Some(region) = player.fixed_region() {
+            self.show_notice(t!("region.wrong", region = region.letter()), cx);
+            return;
+        }
+        let current = self
+            .disc_regions
+            .get(&disc)
+            .unwrap_or_else(crate::regions::from_locale);
+        let tried = match &mut self.region_tries {
+            Some((d, tried)) if *d == disc => tried,
+            other => &mut other.insert((disc.clone(), Vec::new())).1,
+        };
+        if !tried.contains(&current) {
+            tried.push(current);
+        }
+        let next = Region::ALL.into_iter().find(|r| !tried.contains(r));
+        // Remember the one to try: if it plays, that's this disc's region.
+        self.disc_regions.set(disc, next);
+        if self.config.privacy.save_recent {
+            if let Some(path) = &self.disc_regions_path {
+                self.disc_regions.save(path);
+            }
+        }
+        match next {
+            Some(region) => {
+                tracing::info!(?region, "region warning: trying another region");
+                self.start(source, StartMode::FirstPlay, cx);
+                self.show_notice(t!("region.trying", region = region.letter()), cx);
+            }
+            None => {
+                tracing::info!("region warning in every region");
+                self.region_tries = None;
+                self.show_notice(t!("region.none_worked"), cx);
+            }
+        }
+    }
+
+    /// Have MakeMKV put `device` in LibreDrive mode, then reopen the disc.
+    fn run_unlock(&mut self, device: PathBuf, cx: &mut Context<Self>) {
+        if !makemkv::installed() {
+            self.unlock = Some(Unlock::Failed(t!("unlock.not_installed").into()));
+            cx.notify();
+            return;
+        }
+        tracing::info!(device = %device.display(), "unlocking the drive with MakeMKV");
+        self.unlock = Some(Unlock::Running);
+        self.unlock_tried.insert(device.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { makemkv::unlock(&device) })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.unlock = None;
+                        if let Some((source, start)) = view.unlock_resume.take() {
+                            view.open(source, start, cx);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = ?e, "MakeMKV couldn't unlock the drive");
+                        let why = match e {
+                            UnlockError::NotInstalled => t!("unlock.not_installed"),
+                            UnlockError::TimedOut => t!("unlock.timed_out"),
+                            UnlockError::NoLibreDrive => t!("unlock.no_libredrive"),
+                            UnlockError::Failed(Some(message)) => {
+                                t!("unlock.makemkv_failed", message = message)
+                            }
+                            UnlockError::Failed(None) => t!("unlock.makemkv_failed_silent"),
+                        };
+                        view.unlock = Some(Unlock::Failed(why.into()));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The unlock dialog's buttons: unlock now, or not (also closes an
+    /// explanation). Ignored while MakeMKV runs.
+    pub(super) fn answer_unlock(&mut self, unlock: bool, cx: &mut Context<Self>) {
+        match self.unlock.take() {
+            Some(Unlock::Asking { device }) if unlock => self.run_unlock(device, cx),
+            Some(Unlock::Running) => self.unlock = Some(Unlock::Running),
+            _ => self.unlock_resume = None,
+        }
+        cx.notify();
     }
 
     /// The disc playing was taken out of its drive (e.g. with the drive's
@@ -2973,6 +3261,7 @@ impl PlayerView {
         self.drive = None;
         self.choice = None;
         self.nav = NavState::default();
+        self.publish_to_desktop();
         self.error = None;
         self.last_mouse = None;
         self.hover.reset();
@@ -3072,6 +3361,8 @@ impl PlayerView {
             // Reads fail once the disc is out: say that, not the error.
             EngineEvent::Error(_) if self.drive_emptied() => self.disc_removed(cx),
             EngineEvent::Error(message) => self.error = Some(message.into()),
+            EngineEvent::CannotDecrypt => self.cannot_decrypt(cx),
+            EngineEvent::RegionWarning => self.region_warning(cx),
             EngineEvent::Playlist(info) => {
                 self.start_previews(&info, cx);
                 self.playlist = Some(info);
@@ -3404,49 +3695,143 @@ impl PlayerView {
             )
     }
 
+    /// The home page: what shows when nothing is playing.
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const LOGO: f32 = 160.0;
+        const GLOW: f32 = 48.0;
+        let shortcut = |id: &str| {
+            shortcuts::SHORTCUTS
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| shortcuts::key_caps(s.keys(&self.config.controls.shortcuts)))
+                .filter(|caps| caps.iter().any(|k| !k.is_empty()))
+                .unwrap_or_default()
+        };
+        // Two soft teal glows, offset either way, behind the logo.
+        let glow = |color: Rgba, toward: f32| BoxShadow {
+            color: color.into(),
+            offset: point(px(toward), px(toward)),
+            blur_radius: px(GLOW),
+            spread_radius: px(-GLOW / 4.),
+            inset: false,
+        };
+        let logo = div()
+            .relative()
+            .size(px(LOGO))
+            .child(div().absolute().inset_0().rounded_full().shadow(vec![
+                glow(colors().glow, -GLOW / 2.),
+                glow(colors().glow_alt, GLOW / 2.),
+            ]))
+            .child(
+                svg()
+                    .path("logo.svg")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .text_color(colors().logo),
+            );
+        let button = |id: &'static str, icon: &'static str, label, keys: Vec<String>, primary| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_5()
+                .py_2p5()
+                .rounded_full()
+                .cursor_pointer()
+                .map(|d| {
+                    if primary {
+                        d.bg(colors().accent)
+                            .text_color(colors().on_accent)
+                            .hover(|s| s.bg(colors().accent_hover))
+                    } else {
+                        d.bg(colors().control)
+                            .text_color(colors().text)
+                            .hover(|s| s.bg(colors().hover))
+                    }
+                })
+                .child(svg().path(icon).size(px(16.)).text_color(if primary {
+                    colors().on_accent
+                } else {
+                    colors().text
+                }))
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .when(!keys.is_empty(), |d| {
+                    d.child(div().ml_1().opacity(0.75).child(key_toast::key_caps(
+                        &keys,
+                        if primary {
+                            colors().on_accent
+                        } else {
+                            colors().muted
+                        },
+                    )))
+                })
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_4()
-            .child(div().text_2xl().child("Bloom"))
-            .child(div().text_color(colors().muted).child(t!("start.prompt")))
+            .p_8()
+            .child(logo)
             .child(
                 div()
-                    .id("open-folder")
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(colors().accent)
-                    .text_color(colors().on_accent)
-                    .hover(|s| s.bg(colors().accent_hover))
-                    .cursor_pointer()
-                    .child(t!("start.open_folder"))
-                    .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
+                    .mt_8()
+                    .text_size(px(44.))
+                    .line_height(px(52.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(colors().highlight)
+                    .child("Bloom"),
             )
             .child(
                 div()
-                    .id("open-disc")
+                    .mt_1()
+                    .text_xl()
+                    .text_color(colors().text)
+                    .child(t!("start.subtitle")),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .text_color(colors().muted)
+                    .child(t!("start.tagline")),
+            )
+            .child(
+                div()
+                    .mt_8()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(colors().control)
-                    .hover(|s| s.bg(colors().hover))
-                    .cursor_pointer()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_3()
                     .child(
-                        svg()
-                            .path("icons/disc.svg")
-                            .size(px(16.))
-                            .text_color(colors().text),
+                        button(
+                            "open-disc",
+                            "icons/disc.svg",
+                            t!("start.open_disc"),
+                            shortcut("open_disc"),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_disc_picker(cx))),
                     )
-                    .child(t!("start.open_disc"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_disc_picker(cx))),
+                    .child(
+                        button(
+                            "open-folder",
+                            "icons/folder.svg",
+                            t!("start.open_folder"),
+                            shortcut("open_folder"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_4()
+                    .text_sm()
+                    .text_color(colors().faint)
+                    .child(t!("start.prompt")),
             )
     }
 
@@ -4132,6 +4517,9 @@ impl Render for PlayerView {
             })
             .when_some(self.insert_prompt.as_ref(), |d, media| {
                 d.child(insert_prompt::dialog(media, cx))
+            })
+            .when_some(self.unlock.as_ref(), |d, state| {
+                d.child(unlock::dialog(state, cx))
             })
             .when_some(self.disc_picker.as_ref(), |d, picker| {
                 let model = PickerModel {

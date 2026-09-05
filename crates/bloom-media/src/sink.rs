@@ -166,6 +166,12 @@ impl StreamSink for FfmpegSink {
         }
     }
 
+    fn end_of_data(&mut self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Chunk::End);
+        }
+    }
+
     fn set_timeline(&mut self, offset: Option<i64>) {
         if let Some(audio) = &self.audio {
             audio.set_timeline(offset);

@@ -66,6 +66,19 @@ pub struct DiscInfo {
 
 impl DiscInfo {
     /// Can on-disc menus be used at all?
+    /// Identifies the disc (not the drive it's in) well enough to remember
+    /// things about it: its name and volume label.
+    pub fn key(&self) -> Option<String> {
+        if self.disc_name.is_none() && self.udf_volume_id.is_none() {
+            return None;
+        }
+        Some(format!(
+            "{}|{}",
+            self.udf_volume_id.as_deref().unwrap_or_default(),
+            self.disc_name.as_deref().unwrap_or_default()
+        ))
+    }
+
     pub fn menus_playable(&self) -> bool {
         !self.no_menu_support && (!self.bdj_detected || self.bdj_handled)
     }
@@ -330,6 +343,7 @@ impl Disc {
         let path = path.as_ref().to_path_buf();
         let c_path = to_cstring(&path)?;
         let c_keydb = keydb.map(to_cstring).transpose()?;
+        crate::log::install();
 
         // SAFETY: both strings are valid NUL-terminated C strings for the call.
         let raw = unsafe {

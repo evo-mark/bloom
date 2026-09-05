@@ -17,6 +17,7 @@ mod event;
 pub mod java;
 mod key;
 mod locate;
+mod log;
 pub mod overlay;
 mod settings;
 
@@ -28,6 +29,7 @@ pub use error::{Error, Result};
 pub use event::Event;
 pub use key::Key;
 pub use locate::{find_discs, is_disc_root};
+pub use log::decrypt_failures;
 pub use settings::{PlayerSettings, Region};
 
 /// libbluray reads (and expects reads to be) in multiples of one "aligned

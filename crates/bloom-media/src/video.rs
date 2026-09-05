@@ -36,7 +36,7 @@ pub(crate) fn run(
     let mut reported = false;
 
     while let Ok(msg) = packets.recv() {
-        match msg {
+        let (generation, packet) = match msg {
             Msg::Start {
                 generation,
                 decoder,
@@ -44,46 +44,54 @@ pub(crate) fn run(
             } => {
                 current = Some((generation, decoder, time_base));
                 reported = false;
+                continue;
             }
-            Msg::Stop => current = None,
-            Msg::Packet { generation, packet } => {
-                let Some((active, decoder, time_base)) = current.as_mut() else {
-                    continue;
-                };
-                if *active != generation || generation != latest.get() {
-                    continue; // stale
-                }
-                if let Err(e) = decoder.send_packet(&packet) {
-                    tracing::trace!(error = %e, "video send_packet");
-                    continue;
-                }
-                while decoder.receive_frame(&mut decoded).is_ok() {
-                    let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
-                        continue;
-                    };
-                    let pts = to_90k(pts, *time_base);
-                    let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
-                    let on_gpu = hw::is_hw_frame(&decoded);
-                    if !reported {
-                        reported = true;
-                        tracing::info!(
-                            codec = ?decoder.id(),
-                            gpu = on_gpu,
-                            "video decoding on the {}",
-                            if on_gpu { "GPU (VA-API)" } else { "CPU" }
-                        );
-                    }
-                    if let Err(e) =
-                        converter.convert(&mut decoded, pts, rate, generation, &mut ready)
-                    {
-                        tracing::warn!(error = %e, "frame conversion failed");
-                        continue;
-                    }
-                    for frame in ready.drain(..) {
-                        if frames.send((generation, frame)).is_err() {
-                            return; // presenter gone: shutting down
-                        }
-                    }
+            Msg::Stop => {
+                current = None;
+                continue;
+            }
+            Msg::Packet { generation, packet } => (generation, Some(packet)),
+            // The segment ended (e.g. a menu clip ran into a still): the
+            // decoder gives up the frames it's still holding.
+            Msg::End { generation } => (generation, None),
+        };
+        let Some((active, decoder, time_base)) = current.as_mut() else {
+            continue;
+        };
+        if *active != generation || generation != latest.get() {
+            continue; // stale
+        }
+        let sent = match &packet {
+            Some(packet) => decoder.send_packet(packet),
+            None => decoder.send_eof(),
+        };
+        if let Err(e) = sent {
+            tracing::trace!(error = %e, "video send_packet");
+            continue;
+        }
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
+                continue;
+            };
+            let pts = to_90k(pts, *time_base);
+            let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
+            let on_gpu = hw::is_hw_frame(&decoded);
+            if !reported {
+                reported = true;
+                tracing::info!(
+                    codec = ?decoder.id(),
+                    gpu = on_gpu,
+                    "video decoding on the {}",
+                    if on_gpu { "GPU (VA-API)" } else { "CPU" }
+                );
+            }
+            if let Err(e) = converter.convert(&mut decoded, pts, rate, generation, &mut ready) {
+                tracing::warn!(error = %e, "frame conversion failed");
+                continue;
+            }
+            for frame in ready.drain(..) {
+                if frames.send((generation, frame)).is_err() {
+                    return; // presenter gone: shutting down
                 }
             }
         }

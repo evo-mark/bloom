@@ -23,6 +23,7 @@ mod shortcuts;
 mod sidebar;
 mod theme;
 mod title_bar;
+mod unlock;
 
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 

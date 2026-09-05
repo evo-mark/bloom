@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, ElementId, SharedString, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, Div, ElementId, Rgba, SharedString, div, prelude::*, px};
 
 use super::theme::colors;
 
@@ -21,12 +21,13 @@ pub(super) struct KeyToast {
     pub generation: u64,
 }
 
-pub(super) fn toast(toast: &KeyToast, top: f32) -> impl IntoElement {
-    let caps = div()
+/// Small outlined key caps, e.g. Ctrl and D, in `color`.
+pub(super) fn key_caps(keys: &[String], color: Rgba) -> Div {
+    div()
         .flex()
         .items_center()
         .gap_1()
-        .children(toast.keys.iter().map(|k| {
+        .children(keys.iter().map(|k| {
             div()
                 .px_1p5()
                 .min_w(px(18.))
@@ -36,9 +37,13 @@ pub(super) fn toast(toast: &KeyToast, top: f32) -> impl IntoElement {
                 .border_1()
                 .border_color(colors().popover_border)
                 .text_xs()
-                .text_color(colors().muted)
+                .text_color(color)
                 .child(k.clone())
-        }));
+        }))
+}
+
+pub(super) fn toast(toast: &KeyToast, top: f32) -> impl IntoElement {
+    let caps = key_caps(&toast.keys, colors().muted);
     div()
         .absolute()
         .top(px(top))
