@@ -1,0 +1,1191 @@
+//! The Music tab: the albums and artists in the audio folders, as a grid
+//! of covers or a list, sorted as chosen, with the background indexing's
+//! progress at the top; and an artist's page, with a section for each of
+//! their albums. Opening an artist flies their picture from the grid or
+//! list to its place on the page (and back again on the way out).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, ObjectFit, Pixels,
+    ScrollHandle, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
+    img, percentage, point, prelude::*, px, size, svg, uniform_list,
+};
+use rust_i18n::t;
+
+use super::PlayerView;
+use super::settings::select_sized;
+use super::theme::colors;
+use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView};
+use crate::library::{AlbumEntry, ArtistEntry, Snapshot, Status, TrackEntry};
+
+/// Identifies the sort select's option list.
+pub(super) const MUSIC_SORT: &str = "music-sort";
+const SORT_W: f32 = 190.;
+/// A grid tile's cover, and the space between tiles.
+const TILE: f32 = 168.;
+const TILE_GAP: f32 = 24.;
+/// A grid row: cover, two lines of text, gap.
+const GRID_ROW_H: f32 = TILE + 72.;
+const LIST_ROW_H: f32 = 60.;
+const LIST_ART: f32 = 44.;
+/// Space either side of the content.
+const PAD: f32 = 24.;
+/// The picture on an artist's page, and an album's cover there.
+const HERO: f32 = 192.;
+const SECTION_COVER: f32 = 160.;
+/// How long the picture takes to fly between the list and the page.
+const FLIGHT: Duration = Duration::from_millis(420);
+
+/// Where each artist's picture was last drawn, by artist key (window
+/// coordinates): where a flight starts or lands.
+type ArtBounds = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
+
+/// Moving between the albums and artists and an artist's page.
+#[derive(Default)]
+pub(super) struct MusicNav {
+    /// The artist whose page is showing (their key) and their picture.
+    pub artist: Option<(String, Option<PathBuf>)>,
+    flight: Option<Flight>,
+    art_bounds: ArtBounds,
+    /// Where the page's picture is drawn.
+    hero_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Kept so the grid is where it was on the way back.
+    list_scroll: UniformListScrollHandle,
+    page_scroll: ScrollHandle,
+}
+
+/// The artist's picture, flying between the grid or list and their page.
+struct Flight {
+    key: String,
+    picture: Option<PathBuf>,
+    /// To the page (else back to the grid or list).
+    opening: bool,
+    from: Bounds<Pixels>,
+    /// `None` until where it lands is known (it's laid out a frame later).
+    started: Option<Instant>,
+}
+
+impl MusicNav {
+    /// Show `key`'s page, their picture flying there from the grid or list.
+    pub(super) fn open(&mut self, key: String, picture: Option<PathBuf>) {
+        let from = self.art_bounds.borrow().get(&key).copied();
+        self.flight = from.map(|from| Flight {
+            key: key.clone(),
+            picture: picture.clone(),
+            opening: true,
+            from,
+            started: None,
+        });
+        self.hero_bounds.set(None);
+        self.page_scroll = ScrollHandle::new();
+        self.artist = Some((key, picture));
+    }
+
+    /// Back to the grid or list: the picture flies back if `animate` (and
+    /// it's on screen).
+    pub(super) fn close(&mut self, animate: bool) {
+        let Some((key, picture)) = self.artist.take() else {
+            return;
+        };
+        self.flight = None;
+        if let Some(from) = self.hero_bounds.get().filter(|_| animate) {
+            self.flight = Some(Flight {
+                key,
+                picture,
+                opening: false,
+                from,
+                started: None,
+            });
+        }
+    }
+
+    /// The flying picture now: where it is and what it shows. `None` once
+    /// it has landed.
+    pub(super) fn flight_frame(&mut self, now: Instant) -> Option<FlightFrame> {
+        let flight = self.flight.as_mut()?;
+        let to = if flight.opening {
+            self.hero_bounds.get()
+        } else {
+            self.art_bounds.borrow().get(&flight.key).copied()
+        };
+        let bounds = match (to, flight.started) {
+            // Where it lands isn't laid out yet: wait where it took off.
+            (None, _) => {
+                flight.started = None;
+                flight.from
+            }
+            // Laid out now: take off.
+            (Some(_), None) => {
+                flight.started = Some(now);
+                flight.from
+            }
+            (Some(to), Some(at)) => {
+                let t = now.saturating_duration_since(at).as_secs_f32() / FLIGHT.as_secs_f32();
+                if t >= 1.0 {
+                    self.flight = None;
+                    return None;
+                }
+                lerp_bounds(flight.from, to, ease_out(t))
+            }
+        };
+        Some(FlightFrame {
+            bounds,
+            picture: flight.picture.clone(),
+        })
+    }
+
+    /// The artist whose picture is in flight, and whether to the page.
+    fn flying(&self) -> Option<(&str, bool)> {
+        self.flight.as_ref().map(|f| (f.key.as_str(), f.opening))
+    }
+}
+
+pub(super) struct FlightFrame {
+    pub bounds: Bounds<Pixels>,
+    pub picture: Option<PathBuf>,
+}
+
+/// Off at once, settling gently (so it answers the click straight away).
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
+
+fn lerp_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    let mix = |a: Pixels, b: Pixels| px(f32::from(a) + (f32::from(b) - f32::from(a)) * t);
+    Bounds {
+        origin: point(mix(a.origin.x, b.origin.x), mix(a.origin.y, b.origin.y)),
+        size: size(
+            mix(a.size.width, b.size.width),
+            mix(a.size.height, b.size.height),
+        ),
+    }
+}
+
+/// The flying picture, drawn over everything at `frame.bounds`.
+pub(super) fn flying_picture(frame: FlightFrame) -> impl IntoElement {
+    let side = f32::from(frame.bounds.size.width);
+    div()
+        .absolute()
+        .left(frame.bounds.origin.x)
+        .top(frame.bounds.origin.y)
+        .child(art(frame.picture.as_deref(), side, true, "icons/user.svg"))
+}
+
+/// Records where an element is drawn (fills it, drawing nothing).
+fn probe(record: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {
+    canvas(move |bounds, _, _| record(bounds), |_, _, _, _| {})
+        .absolute()
+        .size_full()
+}
+
+/// What the Music tab shows.
+pub(super) struct MusicModel {
+    pub config: MusicConfig,
+    pub snapshot: Arc<Snapshot>,
+    /// The shown items (indexes into the snapshot's albums or artists), in
+    /// order.
+    pub order: Arc<[usize]>,
+    pub status: Status,
+    /// No audio folders chosen yet.
+    pub no_folders: bool,
+    pub sort_open: bool,
+    /// Width available, for the number of grid columns.
+    pub width: f32,
+}
+
+/// What the Music tab's grid or list needs from [`MusicNav`].
+pub(super) struct ItemsNav {
+    art_bounds: ArtBounds,
+    list_scroll: UniformListScrollHandle,
+    /// The artist whose picture is flying back here (hidden till it lands).
+    landing: Option<String>,
+}
+
+impl MusicNav {
+    pub(super) fn items_nav(&self) -> ItemsNav {
+        ItemsNav {
+            art_bounds: self.art_bounds.clone(),
+            list_scroll: self.list_scroll.clone(),
+            landing: self
+                .flying()
+                .filter(|(_, opening)| !opening)
+                .map(|(key, _)| key.to_string()),
+        }
+    }
+}
+
+/// Albums in `sort` order (indexes into `albums`).
+pub(super) fn album_order(albums: &[AlbumEntry], sort: AlbumSort) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..albums.len()).collect();
+    let by_title = |a: &AlbumEntry, b: &AlbumEntry| {
+        a.title_sort
+            .cmp(&b.title_sort)
+            .then_with(|| a.artist_sort.cmp(&b.artist_sort))
+    };
+    order.sort_by(|&i, &j| {
+        let (a, b) = (&albums[i], &albums[j]);
+        match sort {
+            AlbumSort::AToZ => by_title(a, b),
+            AlbumSort::ZToA => by_title(b, a),
+            AlbumSort::Artist => a
+                .artist_sort
+                .cmp(&b.artist_sort)
+                .then_with(|| a.year.cmp(&b.year))
+                .then_with(|| a.title_sort.cmp(&b.title_sort)),
+            AlbumSort::RecentlyAdded => b.added.cmp(&a.added).then_with(|| by_title(a, b)),
+            AlbumSort::Year => b.year.cmp(&a.year).then_with(|| by_title(a, b)),
+        }
+    });
+    order
+}
+
+/// Artists in `sort` order (indexes into `artists`).
+pub(super) fn artist_order(artists: &[ArtistEntry], sort: ArtistSort) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..artists.len()).collect();
+    order.sort_by(|&i, &j| {
+        let (a, b) = (&artists[i], &artists[j]);
+        let by_name = || a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name));
+        match sort {
+            ArtistSort::AToZ => by_name(),
+            ArtistSort::ZToA => by_name().reverse(),
+            ArtistSort::RecentlyAdded => b.added.cmp(&a.added).then_with(by_name),
+            ArtistSort::MostAlbums => b
+                .albums
+                .cmp(&a.albums)
+                .then_with(|| b.tracks.cmp(&a.tracks))
+                .then_with(by_name),
+        }
+    });
+    order
+}
+
+pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView>) -> AnyElement {
+    let MusicModel {
+        config,
+        snapshot,
+        order,
+        status,
+        no_folders,
+        sort_open,
+        width,
+    } = model;
+
+    let header = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px(px(PAD))
+        .pt_4()
+        .pb_3()
+        .child(view_switch(config.view, cx))
+        .child(activity(status))
+        .child(div().flex_1())
+        .child(sort_select(&config, sort_open, cx))
+        .child(layout_toggle(config.layout, cx));
+
+    let body = if no_folders {
+        empty(
+            t!("music.no_folders"),
+            Some((t!("music.open_settings"), true)),
+            cx,
+        )
+    } else if order.is_empty() {
+        let message = if status.busy() {
+            t!("music.looking")
+        } else {
+            match config.view {
+                MusicView::Albums => t!("music.no_albums"),
+                MusicView::Artists => t!("music.no_artists"),
+            }
+        };
+        empty(message, None, cx)
+    } else {
+        items(&config, snapshot, order, width, nav, cx)
+    };
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(colors().background)
+        .child(header)
+        .child(progress_bar(status))
+        .child(div().flex_1().min_h(px(0.)).child(body))
+        .into_any_element()
+}
+
+/// "Artists | Albums".
+fn view_switch(current: MusicView, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let option = |view: MusicView, id: &'static str, label: SharedString| {
+        let on = view == current;
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .map(|d| {
+                if on {
+                    d.bg(colors().highlight_tint).text_color(colors().highlight)
+                } else {
+                    d.text_color(colors().muted)
+                        .hover(|s| s.bg(colors().hover).text_color(colors().text))
+                }
+            })
+            .child(label)
+            .on_click(cx.listener(move |view_, _, _, cx| view_.set_music_view(view, cx)))
+    };
+    div()
+        .flex()
+        .gap_1()
+        .p_0p5()
+        .rounded_lg()
+        .border_1()
+        .border_color(colors().border)
+        .child(option(
+            MusicView::Artists,
+            "music-artists",
+            t!("music.artists").into(),
+        ))
+        .child(option(
+            MusicView::Albums,
+            "music-albums",
+            t!("music.albums").into(),
+        ))
+}
+
+/// What's happening in the background: a spinning icon and a word.
+fn activity(status: Status) -> impl IntoElement {
+    let label = if let Some((done, total)) = status.reading {
+        Some(t!("music.reading", done = done, total = total))
+    } else if status.listing {
+        Some(t!("music.listing"))
+    } else {
+        status
+            .art
+            .map(|(done, total)| t!("music.finding_art", done = done, total = total))
+            .or_else(|| {
+                status
+                    .downloading
+                    .map(|(done, total)| t!("music.downloading_art", done = done, total = total))
+            })
+    };
+    div().when_some(label, |d, label| {
+        d.flex()
+            .items_center()
+            .gap_1p5()
+            .text_sm()
+            .text_color(colors().muted)
+            .child(
+                svg()
+                    .path("icons/loader.svg")
+                    .size(px(14.))
+                    .text_color(colors().highlight)
+                    .with_animation(
+                        "music-activity",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |icon, t| icon.with_transformation(Transformation::rotate(percentage(t))),
+                    ),
+            )
+            .child(label)
+    })
+}
+
+/// A thin bar under the header while indexing: how far along, or a short
+/// sweeping band while that can't be told.
+fn progress_bar(status: Status) -> impl IntoElement {
+    let track = div()
+        .flex_none()
+        .h(px(2.))
+        .mx(px(PAD))
+        .rounded_full()
+        .overflow_hidden();
+    if !status.busy() {
+        return track.into_any_element();
+    }
+    let track = track.relative().bg(colors().border);
+    match status.progress() {
+        Some(done) => track
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(gpui::relative(done.clamp(0.0, 1.0)))
+                    .bg(colors().highlight),
+            )
+            .into_any_element(),
+        None => track
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .w(gpui::relative(0.25))
+                    .bg(colors().highlight)
+                    .with_animation(
+                        "music-progress-sweep",
+                        Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                        |bar, t| bar.left(gpui::relative(-0.25 + 1.25 * t)),
+                    ),
+            )
+            .into_any_element(),
+    }
+}
+
+fn sort_select(config: &MusicConfig, open: bool, cx: &mut Context<PlayerView>) -> AnyElement {
+    match config.view {
+        MusicView::Albums => select_sized(
+            MUSIC_SORT,
+            SORT_W,
+            &AlbumSort::ALL.map(|s| (album_sort_label(s), s)),
+            config.album_sort,
+            open,
+            |view, sort, cx| view.set_album_sort(sort, cx),
+            cx,
+        ),
+        MusicView::Artists => select_sized(
+            MUSIC_SORT,
+            SORT_W,
+            &ArtistSort::ALL.map(|s| (artist_sort_label(s), s)),
+            config.artist_sort,
+            open,
+            |view, sort, cx| view.set_artist_sort(sort, cx),
+            cx,
+        ),
+    }
+}
+
+fn album_sort_label(sort: AlbumSort) -> SharedString {
+    match sort {
+        AlbumSort::AToZ => t!("music.sort.a_z"),
+        AlbumSort::ZToA => t!("music.sort.z_a"),
+        AlbumSort::Artist => t!("music.sort.artist"),
+        AlbumSort::RecentlyAdded => t!("music.sort.recently_added"),
+        AlbumSort::Year => t!("music.sort.year"),
+    }
+    .into()
+}
+
+fn artist_sort_label(sort: ArtistSort) -> SharedString {
+    match sort {
+        ArtistSort::AToZ => t!("music.sort.a_z"),
+        ArtistSort::ZToA => t!("music.sort.z_a"),
+        ArtistSort::RecentlyAdded => t!("music.sort.recently_added"),
+        ArtistSort::MostAlbums => t!("music.sort.most_albums"),
+    }
+    .into()
+}
+
+/// Grid and list buttons.
+fn layout_toggle(current: MusicLayout, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let button = |layout: MusicLayout, id: &'static str, icon: &'static str, tip: SharedString| {
+        let on = layout == current;
+        div()
+            .id(id)
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .map(|d| {
+                if on {
+                    d.bg(colors().highlight_tint)
+                } else {
+                    d.hover(|s| s.bg(colors().hover))
+                }
+            })
+            .child(svg().path(icon).size(px(16.)).text_color(if on {
+                colors().highlight
+            } else {
+                colors().muted
+            }))
+            .tooltip(super::overlay::tooltip(tip))
+            .on_click(cx.listener(move |view, _, _, cx| view.set_music_layout(layout, cx)))
+    };
+    div()
+        .flex()
+        .gap_0p5()
+        .child(button(
+            MusicLayout::Grid,
+            "music-grid",
+            "icons/layout-grid.svg",
+            t!("music.grid").into(),
+        ))
+        .child(button(
+            MusicLayout::List,
+            "music-list",
+            "icons/list.svg",
+            t!("music.list").into(),
+        ))
+}
+
+/// A message in the middle, and maybe a button (to Settings → Audio).
+fn empty(
+    message: std::borrow::Cow<'static, str>,
+    button: Option<(std::borrow::Cow<'static, str>, bool)>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_4()
+        .p_6()
+        .child(
+            svg()
+                .path("icons/music.svg")
+                .size(px(48.))
+                .text_color(colors().muted),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .text_color(colors().muted)
+                .child(message),
+        )
+        .when_some(button, |d, (label, _)| {
+            d.child(
+                div()
+                    .id("music-open-settings")
+                    .px_4()
+                    .py_1p5()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(colors().accent)
+                    .text_color(colors().on_accent)
+                    .hover(|s| s.bg(colors().accent_hover))
+                    .child(label)
+                    .on_click(cx.listener(|view, _, _, cx| view.open_audio_settings(cx))),
+            )
+        })
+        .into_any_element()
+}
+
+/// Number of grid columns that fit in `width`.
+fn columns(width: f32) -> usize {
+    (((width - 2. * PAD + TILE_GAP) / (TILE + TILE_GAP)).floor() as usize).max(1)
+}
+
+/// The albums or artists, as a grid or a list: only the rows on screen are
+/// made, so a big library scrolls smoothly.
+fn items(
+    config: &MusicConfig,
+    snapshot: Arc<Snapshot>,
+    order: Arc<[usize]>,
+    width: f32,
+    nav: ItemsNav,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let (view, layout) = (config.view, config.layout);
+    let player = cx.entity().downgrade();
+    let ItemsNav {
+        art_bounds,
+        list_scroll,
+        landing,
+    } = nav;
+    // Only what's drawn this time is kept.
+    art_bounds.borrow_mut().clear();
+    let per_row = match layout {
+        MusicLayout::Grid => columns(width),
+        MusicLayout::List => 1,
+    };
+    let rows = order.len().div_ceil(per_row);
+    uniform_list("music-items", rows, move |range: Range<usize>, _, _| {
+        range
+            .map(|line| {
+                let start = line * per_row;
+                let end = (start + per_row).min(order.len());
+                let row_items = order[start..end].iter().map(|&i| match (view, layout) {
+                    (MusicView::Albums, MusicLayout::Grid) => album_tile(&snapshot.albums[i]),
+                    (MusicView::Albums, MusicLayout::List) => album_row(&snapshot.albums[i]),
+                    (MusicView::Artists, layout) => {
+                        let artist = &snapshot.artists[i];
+                        let hidden = landing.as_deref() == Some(artist.key.as_str());
+                        let picture = artist_picture(
+                            artist,
+                            match layout {
+                                MusicLayout::Grid => TILE,
+                                MusicLayout::List => LIST_ART,
+                            },
+                            hidden,
+                            &art_bounds,
+                        );
+                        let item = match layout {
+                            MusicLayout::Grid => {
+                                tile(picture, artist.name.clone(), artist_detail(artist))
+                            }
+                            MusicLayout::List => row(
+                                picture,
+                                artist.name.clone(),
+                                albums(artist.albums),
+                                tracks(artist.tracks),
+                            ),
+                        };
+                        clickable_artist(item, i, artist, player.clone())
+                    }
+                });
+                div()
+                    .w_full()
+                    .px(px(PAD))
+                    .flex()
+                    .gap(px(TILE_GAP))
+                    .h(px(match layout {
+                        MusicLayout::Grid => GRID_ROW_H,
+                        MusicLayout::List => LIST_ROW_H,
+                    }))
+                    .children(row_items)
+            })
+            .collect()
+    })
+    .track_scroll(&list_scroll)
+    .size_full()
+    .into_any_element()
+}
+
+/// An artist's picture in the grid or list, recording where it's drawn.
+fn artist_picture(artist: &ArtistEntry, side: f32, hidden: bool, art_bounds: &ArtBounds) -> Div {
+    let key = artist.key.clone();
+    let art_bounds = art_bounds.clone();
+    art(artist.picture.as_deref(), side, true, "icons/user.svg")
+        .when(hidden, |d| d.opacity(0.))
+        .child(probe(move |bounds| {
+            art_bounds.borrow_mut().insert(key.clone(), bounds);
+        }))
+}
+
+/// `item`, opening the artist's page when clicked.
+fn clickable_artist(
+    item: Div,
+    index: usize,
+    artist: &ArtistEntry,
+    player: WeakEntity<PlayerView>,
+) -> AnyElement {
+    let key = artist.key.clone();
+    let picture = artist.picture.clone();
+    item.id(ElementId::NamedInteger("music-artist".into(), index as u64))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            let (key, picture) = (key.clone(), picture.clone());
+            let _ = player.update(cx, |view, cx| view.open_artist(key, picture, cx));
+        })
+        .into_any_element()
+}
+
+/// Art (or a stand-in icon) `size` square; round for artists.
+fn art(image: Option<&Path>, size: f32, round: bool, stand_in: &'static str) -> Div {
+    let frame = div()
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .overflow_hidden()
+        .bg(colors().surface)
+        .border_1()
+        .border_color(colors().border)
+        .map(|d| {
+            if round {
+                d.rounded_full()
+            } else {
+                d.rounded_md()
+            }
+        })
+        .flex()
+        .items_center()
+        .justify_center();
+    match image {
+        Some(path) => frame.child(
+            // Clipping is rectangular: the image rounds its own corners.
+            img(path.to_path_buf())
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .map(|i| {
+                    if round {
+                        i.rounded_full()
+                    } else {
+                        i.rounded_md()
+                    }
+                }),
+        ),
+        None => frame.child(
+            svg()
+                .path(stand_in)
+                .size(px(size * 0.35))
+                .text_color(colors().muted),
+        ),
+    }
+}
+
+fn tile(image: impl IntoElement, title: String, detail: String) -> Div {
+    div()
+        .w(px(TILE))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(image)
+        .child(div().pt_1().truncate().child(title))
+        .child(
+            div()
+                .truncate()
+                .text_sm()
+                .text_color(colors().muted)
+                .child(detail),
+        )
+}
+
+fn row(image: impl IntoElement, title: String, detail: String, count: String) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .items_center()
+        .gap_3()
+        .border_b_1()
+        .border_color(colors().border)
+        .child(image)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(div().truncate().child(title))
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(detail),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_sm()
+                .text_color(colors().muted)
+                .child(count),
+        )
+}
+
+fn tracks(n: usize) -> String {
+    if n == 1 {
+        t!("music.one_track").into_owned()
+    } else {
+        t!("music.tracks", count = n).into_owned()
+    }
+}
+
+fn albums(n: usize) -> String {
+    if n == 1 {
+        t!("music.one_album").into_owned()
+    } else {
+        t!("music.albums_count", count = n).into_owned()
+    }
+}
+
+fn album_detail(album: &AlbumEntry) -> String {
+    match album.year {
+        Some(year) => format!("{} · {year}", album.artist),
+        None => album.artist.clone(),
+    }
+}
+
+fn album_tile(album: &AlbumEntry) -> AnyElement {
+    tile(
+        art(album.cover.as_deref(), TILE, false, "icons/music.svg"),
+        album.title.clone(),
+        album_detail(album),
+    )
+    .into_any_element()
+}
+
+fn album_row(album: &AlbumEntry) -> AnyElement {
+    row(
+        art(album.cover.as_deref(), LIST_ART, false, "icons/music.svg"),
+        album.title.clone(),
+        album_detail(album),
+        tracks(album.tracks),
+    )
+    .into_any_element()
+}
+
+fn artist_detail(artist: &ArtistEntry) -> String {
+    if artist.albums > 0 {
+        albums(artist.albums)
+    } else {
+        tracks(artist.tracks)
+    }
+}
+
+/// An artist's page: their picture and name, then a section for each of
+/// their albums (oldest first) with its tracks.
+pub(super) fn artist_page(
+    artist: &ArtistEntry,
+    snapshot: &Snapshot,
+    nav: &MusicNav,
+    playing: Option<&Path>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let mut their_albums: Vec<&AlbumEntry> = snapshot
+        .albums
+        .iter()
+        .filter(|a| a.artist_key == artist.key)
+        .collect();
+    // Undated albums last.
+    their_albums.sort_by(|a, b| {
+        (a.year.is_none(), a.year, &a.title_sort).cmp(&(b.year.is_none(), b.year, &b.title_sort))
+    });
+    let arriving = matches!(nav.flying(), Some((_, true)));
+    let hero_bounds = nav.hero_bounds.clone();
+    let hero = art(artist.picture.as_deref(), HERO, true, "icons/user.svg")
+        .when(arriving, |d| d.opacity(0.))
+        .child(probe(move |bounds| hero_bounds.set(Some(bounds))));
+    let summary = [albums(artist.albums), tracks(artist.tracks)].join(" · ");
+    let header = div().flex().items_end().gap_6().child(hero).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pb_2()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .child(t!("music.artist").to_uppercase()),
+            )
+            .child(div().text_3xl().line_clamp(2).child(artist.name.clone()))
+            .child(div().text_color(colors().muted).child(summary)),
+    );
+    // Everything but the picture fades in as it flies.
+    let sections = div()
+        .flex()
+        .flex_col()
+        .gap_10()
+        .children(
+            their_albums
+                .into_iter()
+                .map(|album| album_section(album, playing, cx)),
+        )
+        .with_animation(
+            ElementId::Name(format!("artist-sections-{}", artist.key).into()),
+            Animation::new(FLIGHT),
+            |d, t| d.opacity(t),
+        );
+    div()
+        .id("artist-page")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&nav.page_scroll)
+        .bg(colors().background)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_10()
+                .px(px(PAD))
+                .pt_6()
+                .pb_12()
+                .child(header)
+                .child(sections),
+        )
+        .into_any_element()
+}
+
+/// An album on its artist's page: the cover beside its tracks.
+fn album_section(
+    album: &AlbumEntry,
+    playing: Option<&Path>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let total: u64 = album.track_list.iter().map(|t| t.duration_ms).sum();
+    let mut detail = Vec::new();
+    if let Some(year) = album.year {
+        detail.push(year.to_string());
+    }
+    detail.push(tracks(album.tracks));
+    if total > 0 {
+        detail.push(duration(total));
+    }
+    let discs = album
+        .track_list
+        .iter()
+        .filter_map(|t| t.disc)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut disc = None;
+    for track in &album.track_list {
+        if discs.len() > 1 && track.disc != disc {
+            disc = track.disc;
+            rows.push(
+                div()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .child(t!("music.disc", number = track.disc.unwrap_or(0)).to_uppercase())
+                    .into_any_element(),
+            );
+        }
+        rows.push(track_row(album, track, playing, cx));
+    }
+    div()
+        .flex()
+        .gap_6()
+        .child(art(
+            album.cover.as_deref(),
+            SECTION_COVER,
+            false,
+            "icons/music.svg",
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(div().text_xl().truncate().child(album.title.clone()))
+                .child(
+                    div()
+                        .pb_3()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(detail.join(" · ")),
+                )
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+/// A track: click to play it. The one playing is highlighted, with a
+/// speaker in place of its number.
+fn track_row(
+    album: &AlbumEntry,
+    track: &TrackEntry,
+    playing: Option<&Path>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let on = playing == Some(track.path.as_path());
+    let number = div()
+        .w(px(28.))
+        .flex_none()
+        .flex()
+        .justify_end()
+        .text_color(colors().muted);
+    let number = if on {
+        number.child(
+            svg()
+                .path("icons/volume.svg")
+                .size(px(14.))
+                .text_color(colors().highlight),
+        )
+    } else {
+        number.child(track.number.map(|n| n.to_string()).unwrap_or_default())
+    };
+    let (song, artist, title, cover) = (
+        track.clone(),
+        album.artist.clone(),
+        album.title.clone(),
+        album.cover.clone(),
+    );
+    div()
+        .id(ElementId::Name(
+            format!("track-{}", track.path.display()).into(),
+        ))
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .py_1p5()
+        .rounded_sm()
+        .border_b_1()
+        .border_color(colors().border)
+        .text_sm()
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().hover))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.play_track(
+                song.clone(),
+                artist.clone(),
+                title.clone(),
+                cover.clone(),
+                cx,
+            )
+        }))
+        .child(number)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .when(on, |d| d.text_color(colors().highlight))
+                .child(track.title.clone()),
+        )
+        .when(track.duration_ms > 0, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_color(colors().muted)
+                    .child(duration(track.duration_ms)),
+            )
+        })
+        .into_any_element()
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour.
+fn duration(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::sort_key;
+
+    fn album(title: &str, artist: &str, year: u32, added: i64) -> AlbumEntry {
+        AlbumEntry {
+            key: format!("{artist}\n{title}"),
+            title: title.into(),
+            artist: artist.into(),
+            artist_key: artist.into(),
+            title_sort: sort_key(title),
+            artist_sort: sort_key(artist),
+            year: Some(year),
+            tracks: 10,
+            added,
+            cover: None,
+            sample: "/x".into(),
+            track_list: Vec::new(),
+        }
+    }
+
+    fn artist(name: &str, albums: usize, added: i64) -> ArtistEntry {
+        ArtistEntry {
+            key: name.into(),
+            name: name.into(),
+            sort: sort_key(name),
+            albums,
+            tracks: albums * 10,
+            added,
+            picture: None,
+        }
+    }
+
+    #[test]
+    fn sorts_artists_ignoring_articles() {
+        let artists = vec![
+            artist("The Strokes", 1, 30),
+            artist("The The", 4, 10),
+            artist("The Hives", 2, 20),
+            artist("Talking Heads", 3, 40),
+        ];
+        let names = |sort| -> Vec<&str> {
+            artist_order(&artists, sort)
+                .into_iter()
+                .map(|i| artists[i].name.as_str())
+                .collect()
+        };
+        assert_eq!(
+            names(ArtistSort::AToZ),
+            ["The Hives", "The Strokes", "Talking Heads", "The The"]
+        );
+        assert_eq!(
+            names(ArtistSort::ZToA),
+            ["The The", "Talking Heads", "The Strokes", "The Hives"]
+        );
+        assert_eq!(
+            names(ArtistSort::RecentlyAdded),
+            ["Talking Heads", "The Strokes", "The Hives", "The The"]
+        );
+        assert_eq!(names(ArtistSort::MostAlbums)[0], "The The");
+    }
+
+    #[test]
+    fn sorts_albums() {
+        let albums = vec![
+            album("The Shape of Punk to Come", "Refused", 1998, 1),
+            album("Is This It", "The Strokes", 2001, 3),
+            album("Veni Vidi Vicious", "The Hives", 2000, 2),
+        ];
+        let titles = |sort| -> Vec<&str> {
+            album_order(&albums, sort)
+                .into_iter()
+                .map(|i| albums[i].title.as_str())
+                .collect()
+        };
+        assert_eq!(
+            titles(AlbumSort::AToZ),
+            [
+                "Is This It",
+                "The Shape of Punk to Come",
+                "Veni Vidi Vicious"
+            ]
+        );
+        assert_eq!(
+            titles(AlbumSort::Artist),
+            [
+                "Veni Vidi Vicious",
+                "The Shape of Punk to Come",
+                "Is This It"
+            ]
+        );
+        assert_eq!(titles(AlbumSort::RecentlyAdded)[0], "Is This It");
+        assert_eq!(titles(AlbumSort::Year)[0], "Is This It");
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(duration(59_999), "0:59");
+        assert_eq!(duration(245_000), "4:05");
+        assert_eq!(duration(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn the_picture_flies_once_it_knows_where_to() {
+        let at = |x: f32| Bounds {
+            origin: point(px(x), px(0.)),
+            size: size(px(100.), px(100.)),
+        };
+        let mut nav = MusicNav::default();
+        nav.art_bounds.borrow_mut().insert("hives".into(), at(0.));
+        nav.open("hives".into(), None);
+        let now = Instant::now();
+        // The page isn't laid out yet: it waits where it took off.
+        assert_eq!(nav.flight_frame(now).unwrap().bounds, at(0.));
+        nav.hero_bounds.set(Some(at(200.)));
+        assert_eq!(nav.flight_frame(now).unwrap().bounds, at(0.), "starts now");
+        let half = nav.flight_frame(now + FLIGHT / 2).unwrap().bounds;
+        assert_eq!(half, at(175.), "most of the way by halfway");
+        assert!(nav.flight_frame(now + FLIGHT).is_none(), "landed");
+
+        // And back, to where it came from.
+        nav.close(true);
+        assert_eq!(nav.flight_frame(now).unwrap().bounds, at(200.));
+        assert!(nav.flight_frame(now + FLIGHT).is_none());
+        assert!(nav.artist.is_none());
+    }
+
+    #[test]
+    fn grid_columns_fit_the_width() {
+        assert_eq!(columns(100.), 1);
+        assert_eq!(columns(2. * PAD + 3. * TILE + 2. * TILE_GAP), 3);
+    }
+}

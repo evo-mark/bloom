@@ -1,3 +1,5 @@
+mod album_art;
+mod audio_files;
 mod bdplus;
 mod config;
 mod desktop;
@@ -5,12 +7,15 @@ mod disc_probe;
 mod drives;
 mod history;
 mod keys;
+mod library;
 mod makemkv;
 mod opensubtitles;
+mod play_stats;
 mod regions;
 mod screenshot;
 mod session;
 mod subtitles;
+mod theaudiodb;
 mod thumbnails;
 mod ui;
 

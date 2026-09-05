@@ -26,7 +26,7 @@ ffmpeg-next = { version = "9.1", default-features = false, features = [
     "software-scaling",
     "software-resampling",
 ] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 
 anyhow = "1"
 thiserror = "2"

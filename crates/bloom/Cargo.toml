@@ -32,3 +32,7 @@ serde_json.workspace = true
 regex.workspace = true
 rust-i18n = "4.2.4"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+lofty = "0.24.0"
+notify = "8.2.1"
+rayon = "1.12.0"
+unicode-normalization = "0.1.26"

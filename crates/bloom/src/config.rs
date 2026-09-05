@@ -23,6 +23,7 @@ pub struct Config {
     pub interface: InterfaceConfig,
     pub video: VideoConfig,
     pub audio: AudioConfig,
+    pub music: MusicConfig,
     pub player: PlayerConfig,
     pub opensubtitles: OpenSubtitlesConfig,
     pub privacy: PrivacyConfig,
@@ -257,6 +258,75 @@ impl OpenSubtitlesConfig {
     }
 }
 
+/// The Music tab: what it shows and how.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicConfig {
+    pub view: MusicView,
+    pub layout: MusicLayout,
+    pub album_sort: AlbumSort,
+    pub artist_sort: ArtistSort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicView {
+    Artists,
+    #[default]
+    Albums,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicLayout {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumSort {
+    /// By title, A to Z.
+    #[default]
+    AToZ,
+    ZToA,
+    /// By artist, then year.
+    Artist,
+    RecentlyAdded,
+    /// Newest release first.
+    Year,
+}
+
+impl AlbumSort {
+    pub const ALL: [Self; 5] = [
+        Self::AToZ,
+        Self::ZToA,
+        Self::Artist,
+        Self::RecentlyAdded,
+        Self::Year,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtistSort {
+    #[default]
+    AToZ,
+    ZToA,
+    RecentlyAdded,
+    MostAlbums,
+}
+
+impl ArtistSort {
+    pub const ALL: [Self; 4] = [
+        Self::AToZ,
+        Self::ZToA,
+        Self::RecentlyAdded,
+        Self::MostAlbums,
+    ];
+}
+
 /// Settings → Video.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -427,6 +497,18 @@ pub struct AudioConfig {
     /// The device's name when it was chosen, shown if it's unplugged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// Folders to find audio files in (commentaries, scores…).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<PathBuf>,
+    /// File types (lowercase extensions) left out of the audio found
+    /// there. Everything else is shown, including types found later.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_extensions: Vec<String>,
+    /// Download covers and artist pictures not found locally, from
+    /// TheAudioDB.
+    pub download_art: bool,
+    /// Draw a song's waveform on the seek bar.
+    pub waveform: bool,
 }
 
 impl Default for AudioConfig {
@@ -436,6 +518,10 @@ impl Default for AudioConfig {
             muted: false,
             device: None,
             device_name: None,
+            folders: Vec::new(),
+            hidden_extensions: Vec::new(),
+            download_art: true,
+            waveform: true,
         }
     }
 }

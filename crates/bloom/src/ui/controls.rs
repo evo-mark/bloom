@@ -147,12 +147,26 @@ pub(super) fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// The song playing, shown at the controller's left (music only).
+pub(super) struct NowPlaying {
+    pub title: SharedString,
+    pub artist: SharedString,
+    pub cover: Option<std::path::PathBuf>,
+}
+
 /// What the controller displays.
 pub(super) struct ControlsModel<'a> {
     pub paused: bool,
     /// Presented playlist time.
     pub time: Option<Duration>,
     pub playlist: Option<&'a PlaylistInfo>,
+    /// Length, when there's no playlist (music).
+    pub duration: Option<Duration>,
+    /// A song's shape, drawn on the seek bar.
+    pub waveform: Option<Arc<[f32]>>,
+    /// Music: what's playing. The disc's audio and subtitle buttons make
+    /// way for it.
+    pub now_playing: Option<NowPlaying>,
     /// Show time remaining instead of the total duration.
     pub remaining: bool,
     /// Pointer position over the seek bar (0..=1), if hovering it.
@@ -189,15 +203,33 @@ pub(super) fn controller(
     visibility: f32,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
-    let duration = model.playlist.map(|p| p.duration).filter(|d| !d.is_zero());
+    let duration = model
+        .playlist
+        .map(|p| p.duration)
+        .or(model.duration)
+        .filter(|d| !d.is_zero());
     let time = model.time.unwrap_or_default();
-    let elapsed: SharedString = model.time.map(format_time).unwrap_or_default().into();
+    // Songs: m:ss unless they run past an hour.
+    let short = model.now_playing.is_some() && duration.is_none_or(|d| d.as_secs() < 3600);
+    let clock = |d: Duration| {
+        if short {
+            format!("{}:{:02}", d.as_secs() / 60, d.as_secs() % 60)
+        } else {
+            format_time(d)
+        }
+    };
+    let elapsed: SharedString = model.time.map(clock).unwrap_or_default().into();
     let total: SharedString = match duration {
-        Some(d) if model.remaining => format!("-{}", format_time(d.saturating_sub(time))).into(),
-        Some(d) => format_time(d).into(),
+        Some(d) if model.remaining => format!("-{}", clock(d.saturating_sub(time))).into(),
+        Some(d) => clock(d).into(),
         None => "".into(),
     };
-    let track = SeekTrack::for_playlist(model.playlist, duration);
+    let music = model.now_playing.is_some();
+    let now_playing = model.now_playing.map(now_playing);
+    let track = match model.waveform {
+        Some(levels) => SeekTrack::Waveform(levels),
+        None => SeekTrack::for_playlist(model.playlist, duration),
+    };
     let mut menu = model.media_menu;
 
     let transport = div()
@@ -274,22 +306,25 @@ pub(super) fn controller(
         ))
         .child(div().w(px(4.)))
         // Columns so the popover opens just above its button.
-        .child(media_button(
-            MediaAnchor::Audio,
-            "icons/audio.svg",
-            model.secondary_on,
-            &mut menu,
-            cx,
-        ))
-        .child(media_button(
-            MediaAnchor::Subtitles,
-            "icons/subtitles.svg",
-            model.subtitles_on,
-            &mut menu,
-            cx,
-        ))
+        .when(!music, |d| {
+            d.child(media_button(
+                MediaAnchor::Audio,
+                "icons/audio.svg",
+                model.secondary_on,
+                &mut menu,
+                cx,
+            ))
+            .child(media_button(
+                MediaAnchor::Subtitles,
+                "icons/subtitles.svg",
+                model.subtitles_on,
+                &mut menu,
+                cx,
+            ))
+            // Not wired up yet.
+            .child(icon_button("playback-settings", "icons/settings.svg", 20.))
+        })
         // Not wired up yet.
-        .child(icon_button("playback-settings", "icons/settings.svg", 20.))
         .child(icon_button("queue", "icons/queue.svg", 20.));
 
     div()
@@ -315,9 +350,63 @@ pub(super) fn controller(
                 view.controls_activity(cx);
             }
         }))
+        .children(now_playing)
         .child(transport)
         .child(timeline)
         .child(media)
+}
+
+/// Width of the song's details at the controller's left.
+const NOW_PLAYING_W: f32 = 240.0;
+const NOW_PLAYING_ART: f32 = 40.0;
+
+/// The song's cover, title and artist.
+fn now_playing(song: NowPlaying) -> impl IntoElement {
+    let cover = div()
+        .flex_none()
+        .size(px(NOW_PLAYING_ART))
+        .rounded_sm()
+        .overflow_hidden()
+        .bg(colors().surface)
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match song.cover {
+            Some(path) => d.child(
+                img(path)
+                    .size_full()
+                    .rounded_sm()
+                    .object_fit(gpui::ObjectFit::Cover),
+            ),
+            None => d.child(
+                svg()
+                    .path("icons/music.svg")
+                    .size(px(18.))
+                    .text_color(colors().overlay_muted),
+            ),
+        });
+    div()
+        .flex_none()
+        .w(px(NOW_PLAYING_W))
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(cover)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(div().text_sm().truncate().child(song.title))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(colors().overlay_muted)
+                        .child(song.artist),
+                ),
+        )
 }
 
 /// Width of the time labels either side of the seek bar (fits `-1:23:45`).
@@ -529,8 +618,7 @@ pub(super) enum SeekTrack {
     /// Blu-ray: one segment per chapter; holds each chapter boundary after
     /// the first as a fraction (0..=1) of the duration.
     Chapters(Vec<f32>),
-    /// Audio: peak level (0..=1) per equal slice of the duration.
-    #[allow(dead_code)] // TODO: audio files
+    /// Audio: level (0..=1) per equal slice of the duration.
     Waveform(Arc<[f32]>),
 }
 
@@ -620,6 +708,58 @@ fn hover_bubble(
         )
 }
 
+/// Room per waveform bar (bar and gap), and the share of it the bar takes.
+const WAVE_PITCH: f32 = 4.0;
+const WAVE_BAR: f32 = 0.6;
+/// Quietest bar height, and the share of the bar's height the loudest
+/// fills.
+const WAVE_MIN_H: f32 = 2.0;
+const WAVE_FILL: f32 = 0.7;
+
+/// A song's waveform across the seek bar: one bar per [`WAVE_PITCH`]
+/// pixels (`levels` merged to fit), centred, teal up to `played`.
+fn waveform_bars(levels: &[f32], played: f32, bar_width: f32) -> impl IntoElement + use<> {
+    let bars = wave_levels(levels, (bar_width / WAVE_PITCH) as usize);
+    let n = bars.len().max(1) as f32;
+    let max_h = ROW_H * WAVE_FILL;
+    div()
+        .absolute()
+        .inset_0()
+        .children(bars.into_iter().enumerate().map(move |(i, level)| {
+            let start = i as f32 / n;
+            let h = (level * max_h).max(WAVE_MIN_H);
+            div()
+                .absolute()
+                .left(gpui::relative(start))
+                .w(gpui::relative(WAVE_BAR / n))
+                .top(px((ROW_H - h) / 2.))
+                .h(px(h))
+                .rounded_full()
+                .bg(if start < played {
+                    colors().waveform_played
+                } else {
+                    colors().waveform
+                })
+        }))
+}
+
+/// `levels` merged into at most `bars` (the loudest of each run).
+pub(super) fn wave_levels(levels: &[f32], bars: usize) -> Vec<f32> {
+    let bars = bars.clamp(1, levels.len().max(1));
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    (0..bars)
+        .map(|i| {
+            levels[i * levels.len() / bars
+                ..((i + 1) * levels.len() / bars).max(i * levels.len() / bars + 1)]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
+        })
+        .collect()
+}
+
 /// Width of the gaps between chapter segments.
 const SEGMENT_GAP: f32 = 2.0;
 
@@ -641,12 +781,17 @@ fn seek_bar(
     let fraction = duration.map_or(0.0, |d| {
         (time.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
     });
+    // A song's waveform: bars, teal up to the playhead.
+    let waveform = match &track {
+        SeekTrack::Waveform(levels) => Some(waveform_bars(levels, fraction, bar_width)),
+        _ => None,
+    };
+    let has_waveform = waveform.is_some();
     // Segment edges (0..=1): one segment per chapter, separated by gaps
     // that show the overlay behind.
     let mut edges = vec![0.0];
     match track {
         SeekTrack::Chapters(starts) => edges.extend(starts),
-        // TODO: draw the waveform's peaks as bars.
         SeekTrack::Waveform(_) | SeekTrack::Plain => {}
     }
     edges.push(1.0);
@@ -674,15 +819,18 @@ fn seek_bar(
                     .size_full()
                     .overflow_hidden()
                     .bg(colors().seek_track)
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(gpui::relative(played))
-                            .bg(colors().seek_fill),
-                    ),
+                    // Under a waveform, its bars show progress.
+                    .when(!has_waveform, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(gpui::relative(played))
+                                .bg(colors().seek_fill),
+                        )
+                    }),
             )
     });
 
@@ -705,6 +853,7 @@ fn seek_bar(
                 .rounded_md()
                 .overflow_hidden()
                 .children(segments)
+                .children(waveform)
                 // Hover position.
                 .children(hover.map(|f| {
                     div()
@@ -786,6 +935,23 @@ mod tests {
         c.settle(later);
         assert_eq!(c.visibility_at(later), 0.0);
         assert!(!c.animating(later));
+    }
+
+    #[test]
+    fn waveform_fits_the_bar() {
+        let levels = [0.1, 0.9, 0.2, 0.4, 1.0, 0.0];
+        assert_eq!(
+            wave_levels(&levels, 3),
+            [0.9, 0.4, 1.0],
+            "loudest of each pair"
+        );
+        assert_eq!(
+            wave_levels(&levels, 100),
+            levels,
+            "never more bars than levels"
+        );
+        assert_eq!(wave_levels(&levels, 0), [1.0], "at least one");
+        assert!(wave_levels(&[], 10).is_empty());
     }
 
     #[test]

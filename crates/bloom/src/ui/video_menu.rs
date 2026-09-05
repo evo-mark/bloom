@@ -1,6 +1,9 @@
-//! The "Playback" header menu: transport controls, Top Menu and fullscreen.
+//! The video's right-click menu: transport controls, screenshot, Top Menu
+//! and fullscreen, opened where the pointer is.
 
-use gpui::{Context, Div, SharedString, Stateful, anchored, deferred, div, point, prelude::*, px};
+use gpui::{
+    Context, Div, Pixels, Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px,
+};
 use rust_i18n::t;
 use std::borrow::Cow;
 
@@ -9,7 +12,7 @@ use super::overlay::card;
 use super::theme::colors;
 
 /// State the menu reflects.
-pub(super) struct PlaybackMenuModel {
+pub(super) struct VideoMenuModel {
     /// Something is loaded (otherwise transport items are disabled).
     pub playing: bool,
     pub paused: bool,
@@ -30,8 +33,13 @@ struct Entry {
     action: Action,
 }
 
-/// Drop-down anchored below the "Playback" button (drawn above the backdrop).
-pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> impl IntoElement {
+/// The menu, its top left corner at `at` (moved to stay in the window;
+/// drawn above its backdrop).
+pub(super) fn menu(
+    model: VideoMenuModel,
+    at: Point<Pixels>,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
     let p = model.playing;
     let entry =
         |id, label: Cow<'static, str>, shortcut: Cow<'static, str>, enabled, action: Action| {
@@ -46,7 +54,7 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
         };
     let entries = [
         entry(
-            "pb-play-pause",
+            "vm-play-pause",
             if model.paused {
                 t!("playback.play")
             } else {
@@ -57,7 +65,7 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
             |v, _, cx| v.toggle_pause(cx),
         ),
         entry(
-            "pb-stop",
+            "vm-stop",
             t!("playback.stop"),
             t!("keys.esc"),
             p,
@@ -65,14 +73,14 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
         ),
         None,
         entry(
-            "pb-prev",
+            "vm-prev",
             t!("playback.previous_chapter"),
             t!("keys.page_up"),
             p,
             |v, _, cx| v.previous_chapter(cx),
         ),
         entry(
-            "pb-next",
+            "vm-next",
             t!("playback.next_chapter"),
             t!("keys.page_down"),
             p,
@@ -80,7 +88,7 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
         ),
         None,
         entry(
-            "pb-screenshot",
+            "vm-screenshot",
             t!("playback.screenshot"),
             "S".into(),
             model.can_screenshot,
@@ -88,14 +96,14 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
         ),
         None,
         entry(
-            "pb-top-menu",
+            "vm-top-menu",
             t!("playback.top_menu"),
             "M".into(),
             p,
             |v, _, cx| v.top_menu(cx),
         ),
         Some(Entry {
-            id: "pb-fullscreen",
+            id: "vm-fullscreen",
             label: t!("playback.fullscreen").into(),
             shortcut: "F11".into(),
             enabled: true,
@@ -116,7 +124,7 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
                 .when(e.enabled, |d| {
                     d.on_click(cx.listener(move |view, _, window, cx| {
                         // Close first: actions are ignored while a popover is open.
-                        view.close_playback_menu(cx);
+                        view.close_video_menu(cx);
                         action(view, window, cx);
                     }))
                 })
@@ -125,16 +133,13 @@ pub(super) fn menu(model: PlaybackMenuModel, cx: &mut Context<PlayerView>) -> im
     });
 
     deferred(
-        anchored()
-            .offset(point(px(0.), px(4.)))
-            .snap_to_window()
-            .child(
-                card("playback-menu")
-                    .w(px(240.))
-                    .flex_col()
-                    .p_1()
-                    .children(items),
-            ),
+        anchored().position(at).snap_to_window().child(
+            card("video-menu")
+                .w(px(240.))
+                .flex_col()
+                .p_1()
+                .children(items),
+        ),
     )
     .with_priority(1)
 }

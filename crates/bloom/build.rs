@@ -20,6 +20,9 @@ const CRATES: &[&str] = &[
     "anyhow",
     "thiserror",
     "rust-i18n",
+    "lofty",
+    "notify",
+    "rayon",
 ];
 
 fn main() {

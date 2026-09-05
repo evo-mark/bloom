@@ -1,0 +1,50 @@
+# Music
+
+The **Music** tab in the sidebar shows the albums and artists in your music folders.
+
+## Adding your music
+
+Go to **Settings → Media → Audio**, click **Add Folders…** and choose the folders your music is in. Bloom looks through them and their subfolders in the background, so you can carry on using it while it does. While it's working, a small progress bar and a spinning icon appear at the top of the Music tab.
+
+Bloom keeps watching the folders: music you add, change or delete shows up in the Music tab by itself, without restarting.
+
+Bloom groups music by the tags in each file (album, artist and album artist), so tidy tags give the best results. To leave out some types of file, such as WAV, untick them under **Show audio types**.
+
+## Browsing
+
+- **Artists** and **Albums** at the top left switch between the two views.
+- The **sort menu** at the top right orders albums A–Z, Z–A, by artist, by date added or newest first, and artists A–Z, Z–A, by date added or by number of albums.
+- The **grid** and **list** buttons beside it switch between large artwork and a compact list.
+
+Alphabetical order works like a record shop: a leading "The", "A" or "An" is skipped, so The Strokes sort under S. A name that's only an article followed by itself, such as The The, sorts under T. Capitals, accents and leading punctuation are ignored too.
+
+Bloom remembers your choices for next time.
+
+Click an artist to open their page: their picture moves up to the top, with a section below for each of their albums (oldest first) listing its tracks. To go back, click **Artists** at the top of the window, press <kbd>Esc</kbd>, or use your mouse's back button.
+
+## Playing music
+
+Click a track on an artist's page to play it. The track playing is highlighted, and the controller stays at the bottom of the window for as long as it plays, wherever you go in Bloom:
+
+- **Play/Pause** in the middle, or press <kbd>Space</kbd>.
+- **Previous** goes back to the start of the track. **Next** stops it. (There's no queue yet: one track plays at a time.)
+- Click the **bar** to jump to any point. It shows the track's waveform, turning teal as it plays (to show a plain bar instead, switch off **Show waveform** in Settings → Media → Audio). Click the length on the right to see the time left instead.
+- **Volume** works as it does for films, and Settings → Media → Audio → **Sound output** chooses the speakers.
+
+Media keys and your desktop's media controls work too. <kbd>Esc</kbd> stops the track (after closing an artist's page). Starting a film stops the music.
+
+Bloom keeps count of how often you've played each song, and when you last did. A play counts once you've listened to half the song or four minutes of it, whichever comes first. Skipping ahead doesn't count as listening, and songs of 30 seconds or less are never counted. Counts belong to the song (its artist, album and title), not the file, so they're kept if you move, rename or re-encode your music. Nothing is counted while Settings → Privacy → **Save recently played items** is off, and **Clear history now** resets the counts.
+
+## Artwork
+
+For each album, Bloom uses the first cover it finds:
+
+1. An image in the album's folder named `cover`, `folder`, `front`, `album` or `albumart` (JPEG, PNG or WebP).
+2. A picture stored inside the music files.
+3. A cover downloaded from [TheAudioDB](https://www.theaudiodb.com), a free, community-made music database.
+
+An artist's picture comes from TheAudioDB, or from one of their album covers if there's none.
+
+Covers already on your computer are found first, all at once, so they appear within seconds. Downloads come after, one at a time, as TheAudioDB asks: the Music tab shows **Downloading artwork** while they're under way. TheAudioDB is credited in **About Bloom**.
+
+Downloading sends only the album and artist names. To turn it off, go to **Settings → Media → Audio** and switch off **Download missing artwork**. Bloom keeps downloaded artwork in `~/.cache/bloom/album-art`, so each piece is downloaded only once. If an album isn't found, Bloom waits 30 days before looking again.

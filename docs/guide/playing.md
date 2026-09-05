@@ -50,7 +50,9 @@ You can also **click the picture itself to pause or play**, except when a disc m
 
 The controls hide when you stop moving the mouse, and the pointer hides with them. You can change when and how quickly this happens in [Settings](./settings#interface).
 
-The **Playback** menu at the top of the window has the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
+**Right-click the picture** for a menu with the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
+
+The top of the window shows where you are, such as **Home › the disc's name**. Click **Home** there to stop the film and go back to the home page. Bloom remembers where you were, so you can carry on later.
 
 ## Fullscreen
 

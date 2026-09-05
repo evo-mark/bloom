@@ -24,6 +24,7 @@ mod frame;
 mod hdr;
 mod hw;
 mod input;
+mod music;
 mod secondary;
 mod sink;
 mod thumbnail;
@@ -33,6 +34,7 @@ pub use audio::{AudioDevice, audio_devices};
 pub use control::VideoControl;
 pub use frame::VideoFrame;
 pub use hdr::{GamutMapping, HdrProcessing, ToneMapper, ToneMapping};
+pub use music::{MusicPlayer, waveform};
 pub use sink::FfmpegSink;
 pub use thumbnail::thumbnail;
 

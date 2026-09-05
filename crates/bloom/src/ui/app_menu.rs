@@ -148,7 +148,15 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                 ),
         )
         .child(table(t!("about.system_libraries"), system))
-        .child(table(t!("about.rust_crates"), crates.collect()));
+        .child(table(t!("about.rust_crates"), crates.collect()))
+        .child(table(
+            t!("about.online_services"),
+            vec![(
+                "TheAudioDB".into(),
+                "theaudiodb.com".into(),
+                t!("about.service.theaudiodb").into(),
+            )],
+        ));
 
     let dialog = card("about-card")
         .w(px(640.))

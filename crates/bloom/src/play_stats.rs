@@ -1,0 +1,228 @@
+//! How often each song has been played, and when it last was. Stored at
+//! `$XDG_STATE_HOME/bloom/plays.json`.
+//!
+//! Songs are known by artist, album and title (not by file), so their
+//! plays survive moving, renaming or re-encoding the files.
+//!
+//! A play counts once it's been listened to for half its length or four
+//! minutes, whichever comes first (the rule scrobblers use). Songs of 30
+//! seconds or less never count.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{project_dirs, write_atomic};
+use crate::theaudiodb::normalise;
+
+/// Songs this short never count.
+const SHORTEST: Duration = Duration::from_secs(30);
+/// Listening this long always counts.
+const ENOUGH: Duration = Duration::from_secs(4 * 60);
+/// A jump forward bigger than this between two looks at the position is a
+/// seek, not listening.
+const MOST_PER_STEP: Duration = Duration::from_secs(2);
+
+/// One song's plays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayRecord {
+    pub count: u32,
+    /// Seconds since 1970.
+    pub last_played: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PlayStats {
+    #[serde(default)]
+    songs: HashMap<String, PlayRecord>,
+}
+
+impl PlayStats {
+    pub fn default_path() -> Option<PathBuf> {
+        let dirs = project_dirs()?;
+        let dir = dirs.state_dir().unwrap_or(dirs.data_local_dir());
+        Some(dir.join("plays.json"))
+    }
+
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| {
+                serde_json::from_str(&t)
+                    .inspect_err(|e| tracing::warn!(error = %e, "ignoring unreadable play counts"))
+                    .ok()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The file's contents, to write with [`save_text`] (off the UI thread).
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    // For showing them; nothing does yet.
+    #[allow(dead_code)]
+    pub fn get(&self, artist: &str, album: &str, title: &str) -> Option<PlayRecord> {
+        self.songs.get(&key(artist, album, title)).copied()
+    }
+
+    /// One more play, now.
+    pub fn record(&mut self, artist: &str, album: &str, title: &str) -> PlayRecord {
+        self.record_at(artist, album, title, now())
+    }
+
+    fn record_at(&mut self, artist: &str, album: &str, title: &str, at: i64) -> PlayRecord {
+        let entry = self.songs.entry(key(artist, album, title)).or_default();
+        entry.count = entry.count.saturating_add(1);
+        entry.last_played = at;
+        *entry
+    }
+
+    pub fn clear(&mut self) {
+        self.songs.clear();
+    }
+}
+
+pub fn save_text(path: &Path, text: &str) {
+    if let Err(e) = write_atomic(path, text) {
+        tracing::warn!(error = %e, "could not save play counts");
+    }
+}
+
+/// `artist`, `album` and `title`, compared loosely ("The Hives" =
+/// "Hives, The"), one per line.
+fn key(artist: &str, album: &str, title: &str) -> String {
+    format!(
+        "{}\n{}\n{}",
+        normalise(artist),
+        normalise(album),
+        normalise(title)
+    )
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// How long a song has been listened to this time, from looks at its
+/// position as it plays: seeks and replays from the start don't add.
+#[derive(Debug, Default)]
+pub struct Listening {
+    last: Option<Duration>,
+    heard: Duration,
+    counted: bool,
+}
+
+impl Listening {
+    /// The song's at `position`. True the once it's been heard long
+    /// enough to count as a play.
+    pub fn at(&mut self, position: Duration, length: Option<Duration>) -> bool {
+        if let Some(last) = self.last.replace(position)
+            && position > last
+            && position - last <= MOST_PER_STEP
+        {
+            self.heard += position - last;
+        }
+        if self.counted || !length.is_some_and(|l| self.heard >= needed(l)) {
+            return false;
+        }
+        self.counted = true;
+        true
+    }
+}
+
+/// How long a song of `length` must be heard for to count (forever, for
+/// one of [`SHORTEST`] or less).
+fn needed(length: Duration) -> Duration {
+    if length <= SHORTEST {
+        Duration::MAX
+    } else {
+        (length / 2).min(ENOUGH)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    /// Plays from `from` to `to`, a second at a time; true if it counted.
+    fn listen(l: &mut Listening, from: u64, to: u64, length: u64) -> bool {
+        (from..=to).any(|s| l.at(secs(s), Some(secs(length))))
+    }
+
+    #[test]
+    fn counts_at_half_or_four_minutes() {
+        assert_eq!(needed(secs(180)), secs(90));
+        assert_eq!(needed(secs(600)), secs(240));
+        assert_eq!(needed(secs(30)), Duration::MAX);
+
+        let mut l = Listening::default();
+        assert!(!listen(&mut l, 0, 89, 180));
+        assert!(listen(&mut l, 90, 90, 180));
+        // Only the once.
+        assert!(!listen(&mut l, 91, 180, 180));
+    }
+
+    #[test]
+    fn seeking_isnt_listening() {
+        let mut l = Listening::default();
+        assert!(!listen(&mut l, 0, 10, 180));
+        // Jump to near the end: the jump doesn't count.
+        assert!(!listen(&mut l, 170, 180, 180));
+        // Back to the start and on: only what's heard adds up.
+        assert!(!listen(&mut l, 0, 68, 180));
+        assert!(listen(&mut l, 69, 70, 180));
+    }
+
+    #[test]
+    fn short_songs_never_count() {
+        let mut l = Listening::default();
+        assert!(!listen(&mut l, 0, 30, 30));
+        assert!(!l.at(secs(10), None), "unknown length");
+    }
+
+    #[test]
+    fn remembers_by_song_not_file() {
+        let mut stats = PlayStats::default();
+        stats.record_at(
+            "The Hives",
+            "Veni Vidi Vicious",
+            "Hate to Say I Told You So",
+            100,
+        );
+        let r = stats.record_at(
+            "Hives, The",
+            "Veni Vidi Vicious",
+            "Hate To Say I Told You So",
+            200,
+        );
+        assert_eq!(
+            r,
+            PlayRecord {
+                count: 2,
+                last_played: 200
+            }
+        );
+        let back: PlayStats = serde_json::from_str(&stats.to_text()).unwrap();
+        assert_eq!(
+            back.get(
+                "The Hives",
+                "Veni Vidi Vicious",
+                "Hate to say I told you so"
+            ),
+            Some(r)
+        );
+        assert_eq!(
+            back.get("The Hives", "Tyrannosaurus Hives", "Walk Idiot Walk"),
+            None
+        );
+    }
+}

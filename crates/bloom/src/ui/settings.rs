@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -134,6 +135,7 @@ pub(super) const HDR_CONTRAST: &str = "hdr-contrast";
 pub(super) const HDR_GAMUT: &str = "hdr-gamut";
 pub(super) const HDR_PROCESSING: &str = "hdr-processing";
 pub(super) const AUDIO_DEVICE: &str = "audio-device";
+pub(super) const AUDIO_TYPES: &str = "audio-types";
 pub(super) const EXCLUSION_KIND: &str = "never-remember-kind";
 pub(super) const CLICK: &str = "click";
 pub(super) const DOUBLE_CLICK: &str = "double-click";
@@ -283,6 +285,9 @@ pub(super) struct PanelModel<'a> {
     pub privacy: &'a PrivacyState,
     /// The "Never remember" field has keyboard focus.
     pub privacy_focused: bool,
+    /// How many audio files of each type the folders hold; `None` while
+    /// first looking.
+    pub audio_types: Option<&'a BTreeMap<String, usize>>,
     pub integrations: &'a IntegrationsState,
     /// The ListenBrainz token field has keyboard focus.
     pub token_focused: bool,
@@ -304,6 +309,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         keys_state,
         privacy,
         privacy_focused,
+        audio_types,
         integrations,
         token_focused,
         skip_fields,
@@ -882,12 +888,49 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ))
             }
-            SettingsPage::Audio => d.child(setting_row(
-                "sound-output",
-                t!("settings.sound_output"),
-                t!("settings.sound_output_info"),
-                output_select(config, audio_devices, open_select == Some(AUDIO_DEVICE), cx),
-            )),
+            SettingsPage::Audio => d
+                .child(audio_folders(config, cx))
+                .when(!config.audio.folders.is_empty(), |d| {
+                    d.child(setting_row(
+                        "audio-types",
+                        t!("settings.audio_types"),
+                        t!("settings.audio_types_info"),
+                        audio_type_select(
+                            config,
+                            audio_types,
+                            open_select == Some(AUDIO_TYPES),
+                            cx,
+                        ),
+                    ))
+                })
+                .child(setting_row(
+                    "download-art",
+                    t!("settings.download_art"),
+                    t!("settings.download_art_info"),
+                    switch(
+                        "download-art-switch",
+                        config.audio.download_art,
+                        |view, on, cx| view.set_download_art(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "waveform",
+                    t!("settings.waveform"),
+                    t!("settings.waveform_info"),
+                    switch(
+                        "waveform-switch",
+                        config.audio.waveform,
+                        |view, on, cx| view.set_show_waveform(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "sound-output",
+                    t!("settings.sound_output"),
+                    t!("settings.sound_output_info"),
+                    output_select(config, audio_devices, open_select == Some(AUDIO_DEVICE), cx),
+                )),
             SettingsPage::Playback => d
                 .child(setting_row(
                     "restart-playback",
@@ -1472,61 +1515,25 @@ fn never_remember(
     kind_open: bool,
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
-    let focus = state.focus.clone();
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let field = div()
-        .id("never-remember-field")
-        .key_context("TextInput")
-        .track_focus(&state.focus)
-        .flex_1()
-        .min_w(px(0.))
-        .h(px(30.))
-        .px_3()
-        .flex()
-        .items_center()
-        .rounded_md()
-        .bg(colors().field)
-        .border_1()
-        .border_color(if focused {
-            colors().highlight
+    let field = text_field(
+        "never-remember-field",
+        &state.focus,
+        &state.text,
+        if state.regex {
+            t!("settings.never_remember_regex_hint")
         } else {
-            colors().border
-        })
-        .hover(|s| s.border_color(colors().highlight))
-        .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&focus, cx))
-        .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.exclusion_key(ev, cx)))
-        .map(|d| {
-            if state.text.is_empty() {
-                d.when(focused, |d| d.child(caret())).child(
-                    div()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(if state.regex {
-                            t!("settings.never_remember_regex_hint")
-                        } else {
-                            t!("settings.never_remember_text_hint")
-                        }),
-                )
-            } else {
-                d.child(div().min_w(px(0.)).truncate().child(state.text.clone()))
-                    .when(focused, |d| d.child(caret().ml(px(1.))))
-            }
-        });
-    let add = div()
-        .id("never-remember-add")
-        .flex_none()
-        .h(px(30.))
-        .px_4()
-        .flex()
-        .items_center()
-        .rounded_md()
-        .bg(colors().accent)
-        .text_color(colors().on_accent)
-        .cursor_pointer()
-        .hover(|s| s.bg(colors().accent_hover))
-        .child(t!("settings.add"))
-        .on_click(cx.listener(|view, _, _, cx| view.add_exclusion(cx)));
+            t!("settings.never_remember_text_hint")
+        },
+        focused,
+        |view, ev, cx| view.exclusion_key(ev, cx),
+        cx,
+    );
+    let add = add_button(
+        "never-remember-add",
+        t!("settings.add"),
+        |view, cx| view.add_exclusion(cx),
+        cx,
+    );
     let input = div()
         .flex()
         .items_center()
@@ -1623,6 +1630,312 @@ fn never_remember(
         .child(list)
 }
 
+/// A one-line text field (as in "Never remember items matching"): `hint`
+/// shows while it's empty; key presses go to `on_key`.
+fn text_field(
+    id: &'static str,
+    focus: &FocusHandle,
+    text: &str,
+    hint: Cow<'static, str>,
+    focused: bool,
+    on_key: impl Fn(&mut PlayerView, &KeyDownEvent, &mut Context<PlayerView>) + 'static,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+    let to_focus = focus.clone();
+    div()
+        .id(id)
+        .key_context("TextInput")
+        .track_focus(focus)
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(30.))
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(if focused {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .hover(|s| s.border_color(colors().highlight))
+        .cursor_text()
+        .on_click(move |_, window, cx| window.focus(&to_focus, cx))
+        .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, _, cx| on_key(view, ev, cx)))
+        .map(|d| {
+            if text.is_empty() {
+                d.when(focused, |d| d.child(caret()))
+                    .child(div().truncate().text_color(colors().muted).child(hint))
+            } else {
+                d.child(div().min_w(px(0.)).truncate().child(text.to_string()))
+                    .when(focused, |d| d.child(caret().ml(px(1.))))
+            }
+        })
+}
+
+/// The "Add" button beside a [`text_field`] (or `label` for another add).
+fn add_button(
+    id: &'static str,
+    label: Cow<'static, str>,
+    on_add: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(30.))
+        .px_4()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(colors().accent)
+        .text_color(colors().on_accent)
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().accent_hover))
+        .child(label)
+        .on_click(cx.listener(move |view, _, _, cx| on_add(view, cx)))
+}
+
+/// Settings → Audio → "Audio folders": the folders so far, and a button
+/// to choose more.
+fn audio_folders(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let add = add_button(
+        "audio-folder-add",
+        t!("settings.audio_folders_add"),
+        |view, cx| view.choose_audio_folders(cx),
+        cx,
+    );
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(title_with_info(
+            "audio-folders",
+            t!("settings.audio_folders"),
+            t!("settings.audio_folders_info"),
+        ))
+        .child(add);
+
+    let folders = &config.audio.folders;
+    let list = div()
+        .flex()
+        .flex_col()
+        .rounded_md()
+        .border_1()
+        .border_color(colors().border)
+        .map(|d| {
+            if folders.is_empty() {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(t!("settings.audio_folders_none")),
+                )
+            } else {
+                d.children(folders.iter().enumerate().map(|(i, folder)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_1()
+                        .when(i > 0, |d| d.border_t_1().border_color(colors().border))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_sm()
+                                .child(folder.display().to_string()),
+                        )
+                        .child(
+                            text_button(("audio-folder-remove", i), t!("common.remove"))
+                                .text_sm()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.remove_audio_folder(i, cx)
+                                })),
+                        )
+                }))
+            }
+        });
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .child(header)
+        .child(list)
+}
+
+/// Settings → Audio → "Show audio types": the types found in the audio
+/// folders, each with a tick; unticked ones are left out.
+fn audio_type_select(
+    config: &Config,
+    found: Option<&BTreeMap<String, usize>>,
+    open: bool,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let hidden = &config.audio.hidden_extensions;
+    let Some(found) = found else {
+        return div()
+            .text_color(colors().muted)
+            .child(t!("settings.audio_types_looking"))
+            .into_any_element();
+    };
+    let mut counts = found.clone();
+    // Unticked types stay listed (to tick again) even if none are found now.
+    for ext in hidden {
+        counts.entry(ext.clone()).or_insert(0);
+    }
+    if counts.is_empty() {
+        return div()
+            .text_color(colors().muted)
+            .child(t!("settings.audio_types_none_found"))
+            .into_any_element();
+    }
+    let options: Vec<(SharedString, String, bool)> = counts
+        .into_iter()
+        .map(|(ext, n)| {
+            let label = t!(
+                "settings.audio_type",
+                ext = ext.to_ascii_uppercase(),
+                count = n
+            );
+            let shown = !hidden.contains(&ext);
+            (label.into(), ext, shown)
+        })
+        .collect();
+    let label: SharedString = if options.iter().all(|(_, _, on)| *on) {
+        t!("settings.audio_types_all").into()
+    } else if options.iter().all(|(_, _, on)| !*on) {
+        t!("settings.audio_types_nothing").into()
+    } else {
+        options
+            .iter()
+            .filter(|(_, _, on)| *on)
+            .map(|(_, ext, _)| ext.to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into()
+    };
+    multi_select(AUDIO_TYPES, AUDIO_TYPES_W, label, &options, open, cx)
+}
+
+/// A select whose options are each ticked or not: picking one toggles it
+/// and leaves the list open. `options` are (label, value, ticked).
+fn multi_select(
+    id: &'static str,
+    width: f32,
+    label: SharedString,
+    options: &[(SharedString, String, bool)],
+    open: bool,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let button = div()
+        .id(id)
+        .w(px(width))
+        .h(px(30.))
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(if open {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .bg(colors().field)
+        .cursor_pointer()
+        .hover(|s| s.border_color(colors().highlight))
+        .gap_2()
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .child(div().text_color(colors().muted).child("▾"))
+        .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
+
+    let list = open.then(|| {
+        let items = options.iter().enumerate().map(|(i, (label, value, on))| {
+            let value = value.clone();
+            div()
+                .id(("multi-select-option", i))
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .hover(|s| s.bg(colors().hover))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if *on {
+                            colors().highlight
+                        } else {
+                            colors().border
+                        })
+                        .when(*on, |d| {
+                            d.bg(colors().accent)
+                                .text_color(colors().on_accent)
+                                .text_xs()
+                                .child("✓")
+                        }),
+                )
+                .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.toggle_audio_extension(&value, cx)),
+                )
+        });
+        deferred(
+            anchored()
+                .offset(point(px(0.), px(4.)))
+                .snap_to_window()
+                .child(
+                    div()
+                        .id("multi-select-options")
+                        .occlude()
+                        .min_w(px(width))
+                        .max_w(px(SELECT_LIST_MAX_W.max(width)))
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .bg(colors().surface)
+                        .border_1()
+                        .border_color(colors().border)
+                        .shadow_lg()
+                        .text_color(colors().text)
+                        .children(items)
+                        .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_select(cx))),
+                ),
+        )
+        .with_priority(1)
+    });
+
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .child(button)
+        .children(list)
+        .into_any_element()
+}
+
 /// A setting with its title (and an "i" explaining it) on the left and its
 /// control on the right.
 /// `id` is a stable name for the row's elements; `title` and `info` are
@@ -1667,6 +1980,8 @@ fn setting_row_with_detail(
 }
 
 const SELECT_W: f32 = 150.;
+/// Wide enough for a few file types ("FLAC, WAV, MP3").
+const AUDIO_TYPES_W: f32 = 200.;
 /// The widest a drop-down's option list grows to fit its options.
 const SELECT_LIST_MAX_W: f32 = 640.0;
 const WIDE_SELECT_W: f32 = 260.;
@@ -1741,7 +2056,7 @@ fn select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
     select_sized(id, SELECT_W, options, current, open, on_pick, cx)
 }
 
-fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
+pub(super) fn select_sized<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>(
     id: &'static str,
     width: f32,
     options: &[(L, T)],

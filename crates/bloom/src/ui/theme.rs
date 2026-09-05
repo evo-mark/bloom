@@ -77,6 +77,9 @@ pub(super) struct Palette {
     pub seek_fill: Rgba,
     pub seek_hover_line: Rgba,
     pub playhead: Rgba,
+    /// A song's waveform on the seek bar: still to play, and played.
+    pub waveform: Rgba,
+    pub waveform_played: Rgba,
     pub play: Rgba,
     pub play_hover: Rgba,
     pub play_icon: Rgba,

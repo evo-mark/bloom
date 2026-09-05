@@ -28,8 +28,16 @@ common.yesterday:
 common.days_ago:
   en-GB: "%{n} days ago"
 
-header.playback:
-  en-GB: "Playback ▾"
+sidebar.home:
+  en-GB: "Home"
+sidebar.videos:
+  en-GB: "Videos"
+sidebar.music:
+  en-GB: "Music"
+sidebar.playlists:
+  en-GB: "Playlists"
+sidebar.recent:
+  en-GB: "Recent"
 header.no_jvm:
   en-GB: "BD-J (no JVM)"
 
@@ -383,6 +391,38 @@ settings.smooth_motion:
   en-GB: "Smooth motion"
 settings.smooth_motion_info:
   en-GB: "Makes movement look smoother, especially when the camera pans. Turn it off if the picture looks blurry to you."
+settings.audio_folders:
+  en-GB: "Audio folders"
+settings.audio_folders_info:
+  en-GB: "Folders (and their subfolders) where you keep your music. The Music tab shows the albums and artists in them, and keeps up as files are added, changed or removed."
+settings.audio_folders_add:
+  en-GB: "Add Folders…"
+settings.audio_folders_prompt:
+  en-GB: "Choose Audio Folders"
+settings.audio_folders_none:
+  en-GB: "No folders yet."
+settings.audio_types:
+  en-GB: "Show audio types"
+settings.audio_types_info:
+  en-GB: "Which types of audio file found in your audio folders to show. Untick a type to leave it out. Types found later are shown until you untick them."
+settings.audio_type:
+  en-GB: "%{ext} (%{count})"
+settings.audio_types_all:
+  en-GB: "All types"
+settings.audio_types_nothing:
+  en-GB: "None"
+settings.audio_types_looking:
+  en-GB: "Looking…"
+settings.audio_types_none_found:
+  en-GB: "No audio found"
+settings.download_art:
+  en-GB: "Download missing artwork"
+settings.waveform:
+  en-GB: "Show waveform"
+settings.waveform_info:
+  en-GB: "While music plays, draw the track's waveform on the seek bar, turning teal as it plays."
+settings.download_art_info:
+  en-GB: "When an album has no cover in its folder or files, or an artist has no picture, look for one on TheAudioDB (theaudiodb.com). Only the album and artist names are sent. TheAudioDB's artwork is made by its users."
 settings.sound_output:
   en-GB: "Sound output"
 settings.sound_output_info:
@@ -712,7 +752,7 @@ settings.history:
 settings.save_recent:
   en-GB: "Save recently played items"
 settings.save_recent_info:
-  en-GB: "Keep a list of the discs and folders you've played, under \"Open Recent\", along with the subtitles and audio you picked for each. When off, nothing new is added and the list is hidden."
+  en-GB: "Keep a list of the discs and folders you've played, under \"Open Recent\", along with the subtitles and audio you picked for each, and count how often you play each song. When off, nothing new is added or counted and the list is hidden."
 settings.remember_position:
   en-GB: "Remember playback position"
 settings.remember_position_info:
@@ -738,7 +778,7 @@ settings.add:
 settings.clear_history:
   en-GB: "Clear history now"
 settings.clear_history_info:
-  en-GB: "Forget everything Bloom remembers about what you've watched: recently played items, playback positions, the disc to restart with, the regions discs needed and downloaded subtitles. Your settings and keys are kept."
+  en-GB: "Forget everything Bloom remembers about what you've watched: recently played items, playback positions, the disc to restart with, the regions discs needed, song play counts and downloaded subtitles. Your settings and keys are kept."
 settings.clear:
   en-GB: "Clear"
 settings.history_cleared:
@@ -971,6 +1011,16 @@ about.crate.thiserror:
   en-GB: "Error types"
 about.crate.rust-i18n:
   en-GB: "Translations"
+about.crate.lofty:
+  en-GB: "Music tags and embedded artwork"
+about.crate.notify:
+  en-GB: "Watching music folders"
+about.crate.rayon:
+  en-GB: "Reading the music library in parallel"
+about.online_services:
+  en-GB: "Online services"
+about.service.theaudiodb:
+  en-GB: "Album covers and artist pictures for the Music tab, made by its community. Only used when Download missing artwork is on."
 toast.minutes:
   en-GB: "%{n} min"
 toast.paused:
@@ -1009,3 +1059,53 @@ unlock.timed_out:
   en-GB: "MakeMKV took too long to read the disc, so Bloom stopped it. Try opening the disc in MakeMKV yourself."
 unlock.cannot_decrypt:
   en-GB: "This disc can't be decrypted. Check that your key file has this disc's keys."
+music.artists:
+  en-GB: "Artists"
+music.albums:
+  en-GB: "Albums"
+music.grid:
+  en-GB: "Grid"
+music.list:
+  en-GB: "List"
+music.sort.a_z:
+  en-GB: "A–Z"
+music.sort.z_a:
+  en-GB: "Z–A"
+music.sort.artist:
+  en-GB: "Artist"
+music.sort.recently_added:
+  en-GB: "Recently added"
+music.sort.year:
+  en-GB: "Newest first"
+music.sort.most_albums:
+  en-GB: "Most albums"
+music.listing:
+  en-GB: "Looking for music…"
+music.reading:
+  en-GB: "Reading %{done} of %{total} files"
+music.finding_art:
+  en-GB: "Finding artwork: %{done} of %{total}"
+music.artist:
+  en-GB: "Artist"
+music.disc:
+  en-GB: "Disc %{number}"
+music.downloading_art:
+  en-GB: "Downloading artwork: %{done} of %{total}"
+music.looking:
+  en-GB: "Looking for music in your audio folders…"
+music.no_folders:
+  en-GB: "Choose the folders your music is in, and Bloom will find your albums and artists."
+music.open_settings:
+  en-GB: "Choose Music Folders"
+music.no_albums:
+  en-GB: "No albums found. Bloom groups music into albums by the album name in each file's tags."
+music.no_artists:
+  en-GB: "No artists found. Bloom finds artists from the artist names in each file's tags."
+music.one_track:
+  en-GB: "1 track"
+music.tracks:
+  en-GB: "%{count} tracks"
+music.one_album:
+  en-GB: "1 album"
+music.albums_count:
+  en-GB: "%{count} albums"

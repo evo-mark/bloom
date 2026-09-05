@@ -33,6 +33,7 @@ export default defineConfig({
         items: [
           { text: 'Playing a disc', link: '/guide/playing' },
           { text: 'Audio and subtitles', link: '/guide/audio-and-subtitles' },
+          { text: 'Music', link: '/guide/music' },
           { text: 'Screenshots and the mini-player', link: '/guide/extras' },
           { text: 'Keyboard shortcuts', link: '/guide/shortcuts' }
         ]

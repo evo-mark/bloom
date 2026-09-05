@@ -2,6 +2,7 @@
 
 mod app_menu;
 mod assets;
+mod breadcrumbs;
 mod controls;
 mod disc_picker;
 mod frames;
@@ -9,10 +10,10 @@ mod hover;
 mod insert_prompt;
 mod key_toast;
 mod media_menu;
+mod music;
 mod opensubtitles_dialog;
 mod overlay;
 mod pip;
-mod playback_menu;
 mod player;
 mod previews;
 mod quick_menu;
@@ -24,6 +25,7 @@ mod sidebar;
 mod theme;
 mod title_bar;
 mod unlock;
+mod video_menu;
 
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 

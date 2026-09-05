@@ -16,16 +16,17 @@ use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
-use bloom_media::{AudioDevice, FfmpegSink, VideoControl, VideoFrame};
+use bloom_media::{AudioDevice, FfmpegSink, MusicPlayer, VideoControl, VideoFrame, waveform};
 use gpui::{
     AnyElement, AnyWindowHandle, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, RenderImage, Rgba, ScrollDelta,
-    ScrollEvent, SharedString, Size, Subscription, Task, Window, WindowHandle, div, img, point,
-    prelude::*, px, svg,
+    MouseDownEvent, MouseMoveEvent, NavigationDirection, PathPromptOptions, Pixels, Point,
+    RenderImage, Rgba, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, Window,
+    WindowHandle, div, img, point, prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
 use super::app_menu::{self, RecentItem};
+use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::frames::{FrameQueue, Refresh, Shown};
@@ -36,10 +37,10 @@ use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
     SubtitlePick, language_name,
 };
+use super::music;
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
-use super::playback_menu::{self, PlaybackMenuModel};
 use super::previews::SeekPreviews;
 use super::quick_menu::{self, QuickMenu};
 use super::resume_prompt;
@@ -53,17 +54,23 @@ use super::sidebar::{self, SidebarItem};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
+use super::video_menu::{self, VideoMenuModel};
 use super::*;
 use crate::config::{
-    AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion, HorizontalScrollAction,
-    Language, PlayOnInsert, RestartPlayback, SKIP_SECS, ScrollAction, Theme, UnlockDrive,
+    AlbumSort, ArtistSort, AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion,
+    HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert, RestartPlayback,
+    SKIP_SECS, ScrollAction, Theme, UnlockDrive,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
 use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
+use crate::library::{
+    Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus, TrackEntry,
+};
 use crate::makemkv::{self, UnlockError};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
+use crate::play_stats::{self, Listening, PlayStats};
 use crate::regions::DiscRegions;
 use crate::screenshot;
 use crate::session::Session;
@@ -156,8 +163,8 @@ pub struct PlayerView {
     recent_path: Option<PathBuf>,
     /// Open settings page, if the settings panel is shown.
     settings: Option<SettingsPage>,
-    /// The "Playback" header dropdown is open.
-    playback_menu_open: bool,
+    /// The video's right-click menu is open, at this point.
+    video_menu: Option<Point<Pixels>>,
     /// Window is fullscreen (cached each render): the header then floats
     /// over the video instead of taking space from it.
     fullscreen: bool,
@@ -183,6 +190,7 @@ pub struct PlayerView {
     keys: KeysState,
     /// Settings → Privacy: the "Never remember" field and "Clear history".
     privacy: PrivacyState,
+    /// Settings → Audio: the folder field and the audio found.
     /// Settings → Integrations: the ListenBrainz token field.
     integrations: IntegrationsState,
     /// Settings → Controls: the skip length fields.
@@ -213,6 +221,9 @@ pub struct PlayerView {
     /// they're saved.
     disc_regions: DiscRegions,
     disc_regions_path: Option<PathBuf>,
+    /// How often each song's been played.
+    play_stats: PlayStats,
+    play_stats_path: Option<PathBuf>,
     /// The disc being tried in other regions after a region warning, and
     /// the regions tried so far.
     region_tries: Option<(String, Vec<Region>)>,
@@ -315,6 +326,24 @@ pub struct PlayerView {
     /// Media keys, the panel's media controls, keeping the screen on.
     desktop: Desktop,
     _media_commands: Task<()>,
+    /// The music library (indexing in the background) and what it last
+    /// sent: the albums and artists, and what it's doing.
+    library: Library,
+    music: Arc<Snapshot>,
+    library_status: LibraryStatus,
+    /// The Music tab's items in order, and what they were sorted for (view,
+    /// sort, snapshot): sorted again only when one changes.
+    music_order: Option<(MusicOrderKey, Arc<[usize]>)>,
+    /// The artist page open, and the picture flying to or from it.
+    music_nav: music::MusicNav,
+    /// The song playing (never alongside a film), and what keeps its time
+    /// moving on screen.
+    song: Option<Song>,
+    _song_ticker: Option<Task<()>>,
+    /// Bumped by each track asked for: one that's overtaken while it opens
+    /// is dropped.
+    song_request: u64,
+    _library_events: Task<()>,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
@@ -360,6 +389,32 @@ impl PlayerView {
         let _keystrokes = cx.observe_keystrokes(|view, ev, _, cx| view.keystroke_done(ev, cx));
         let (media_tx, media_rx) = async_channel::unbounded();
         let desktop = Desktop::start(media_tx);
+        let (library_tx, library_rx) = async_channel::unbounded();
+        let library = Library::start(
+            config.audio.folders.clone(),
+            config.audio.hidden_extensions.clone(),
+            config.audio.download_art,
+            library_tx,
+        );
+        let _library_events = cx.spawn(async move |this, cx| {
+            while let Ok(first) = library_rx.recv().await {
+                // Only the latest of each matters: skip any queued behind.
+                let (mut snapshot, mut status) = (None, None);
+                let mut event = Some(first);
+                while let Some(e) = event.take().or_else(|| library_rx.try_recv().ok()) {
+                    match e {
+                        LibraryEvent::Snapshot(s) => snapshot = Some(s),
+                        LibraryEvent::Status(s) => status = Some(s),
+                    }
+                }
+                let alive = this.update(cx, |view, cx| {
+                    view.library_changed(snapshot, status, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         let _media_commands = cx.spawn_in(window, async move |this, cx| {
             while let Ok(command) = media_rx.recv().await {
                 let handled = this.update_in(cx, |view, window, cx| {
@@ -383,6 +438,7 @@ impl PlayerView {
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
         let disc_regions_path = DiscRegions::default_path();
+        let play_stats_path = PlayStats::default_path();
         Self {
             config,
             config_path,
@@ -390,7 +446,7 @@ impl PlayerView {
             recent,
             recent_path,
             settings: None,
-            playback_menu_open: false,
+            video_menu: None,
             fullscreen: false,
             pointer_at_top: false,
             about_open: false,
@@ -427,6 +483,11 @@ impl PlayerView {
                 .map(DiscRegions::load)
                 .unwrap_or_default(),
             disc_regions_path,
+            play_stats: play_stats_path
+                .as_deref()
+                .map(PlayStats::load)
+                .unwrap_or_default(),
+            play_stats_path,
             region_tries: None,
             disc_picker: None,
             disc_probes: Probes::default(),
@@ -478,6 +539,15 @@ impl PlayerView {
             _keystrokes,
             desktop,
             _media_commands,
+            library,
+            music: Arc::default(),
+            library_status: LibraryStatus::default(),
+            music_order: None,
+            music_nav: Default::default(),
+            song: None,
+            _song_ticker: None,
+            song_request: 0,
+            _library_events,
             focus,
             engine: None,
             _events: None,
@@ -524,6 +594,7 @@ impl PlayerView {
 
     /// Start playback of a disc root.
     fn start(&mut self, source: PathBuf, start: StartMode, cx: &mut Context<Self>) {
+        self.stop_song(cx);
         self.reset(cx);
         let engine_config = EngineConfig {
             source: source.clone(),
@@ -701,13 +772,251 @@ impl PlayerView {
     }
 
     pub(super) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if self.song.is_some() {
+            if !self.overlay_open() {
+                self.toggle_song_pause(cx);
+            }
+            return;
+        }
         self.send(Command::SetPaused(!self.paused));
         self.controls_activity(cx);
     }
 
     pub(super) fn next_chapter(&mut self, cx: &mut Context<Self>) {
+        if self.song.is_some() {
+            // Nothing's queued after it yet: "next" ends it.
+            self.stop_song(cx);
+            return;
+        }
         self.send(Command::NextChapter);
         self.controls_activity(cx);
+    }
+
+    /// Play a song from the library (opened off the UI thread; the one
+    /// playing carries on until it's ready).
+    pub(super) fn play_track(
+        &mut self,
+        track: TrackEntry,
+        artist: String,
+        album: String,
+        cover: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source.is_some() {
+            return;
+        }
+        self.song_request += 1;
+        let request = self.song_request;
+        let path = track.path.clone();
+        let device = self.config.audio.device.clone();
+        let gain = self.config.audio.gain();
+        let opening = cx
+            .background_executor()
+            .spawn(async move { MusicPlayer::open(&path, device.as_deref(), gain) });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |view, cx| {
+                // Overtaken by another track, or a film.
+                if view.song_request != request || view.source.is_some() {
+                    return;
+                }
+                match opened {
+                    Ok(player) => {
+                        view.song = Some(Song {
+                            player,
+                            track,
+                            artist,
+                            album,
+                            cover,
+                            id: request as u32,
+                            waveform: None,
+                            listening: Listening::default(),
+                        });
+                        view.start_song_ticker(cx);
+                        view.measure_waveform(cx);
+                        view.publish_to_desktop();
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, file = %track.path.display(), "can't play");
+                        view.show_notice(t!("music.cant_play", title = track.title), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Measure the song's waveform in the background, if it's wanted and
+    /// not done yet.
+    fn measure_waveform(&mut self, cx: &mut Context<Self>) {
+        let Some(song) = self.song.as_ref().filter(|s| s.waveform.is_none()) else {
+            return;
+        };
+        if !self.config.audio.waveform {
+            return;
+        }
+        let (id, path) = (song.id, song.track.path.clone());
+        let measuring = cx
+            .background_executor()
+            .spawn(async move { waveform(&path, WAVEFORM_SLICES) });
+        cx.spawn(async move |this, cx| {
+            let measured = measuring.await;
+            let _ = this.update(cx, |view, cx| match measured {
+                // Still the same song.
+                Ok(levels) => {
+                    if let Some(song) = view.song.as_mut().filter(|s| s.id == id)
+                        && !levels.is_empty()
+                    {
+                        song.waveform = Some(levels.into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => tracing::debug!(error = %e, "no waveform"),
+            });
+        })
+        .detach();
+    }
+
+    /// Settings → Audio → "Show waveform".
+    pub(super) fn set_show_waveform(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.audio.waveform = on, cx);
+        self.measure_waveform(cx);
+    }
+
+    /// Stop the song (if one's playing).
+    pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
+        self.song_request += 1;
+        if self.song.take().is_some() {
+            self._song_ticker = None;
+            self.seek_hover = None;
+            self.publish_to_desktop();
+            cx.notify();
+        }
+    }
+
+    fn toggle_song_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(song) = &mut self.song {
+            let paused = !song.player.paused();
+            song.player.set_paused(paused);
+            self.publish_to_desktop();
+            cx.notify();
+        }
+    }
+
+    /// Jump to `to` in the song.
+    fn seek_song(&mut self, to: Duration, cx: &mut Context<Self>) {
+        if let Some(song) = &mut self.song {
+            song.player.seek(to);
+            self.publish_to_desktop();
+            cx.notify();
+        }
+    }
+
+    /// The song's time moves on screen; when it ends, it stops.
+    fn start_song_ticker(&mut self, cx: &mut Context<Self>) {
+        if self._song_ticker.is_some() {
+            return;
+        }
+        self._song_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SONG_TICK).await;
+                let carry_on = this.update(cx, |view, cx| {
+                    let Some(song) = &mut view.song else {
+                        view._song_ticker = None;
+                        return false;
+                    };
+                    let heard = song
+                        .listening
+                        .at(song.player.position(), song.player.duration());
+                    if heard {
+                        view.count_play(cx);
+                    }
+                    let Some(song) = &view.song else {
+                        return false;
+                    };
+                    if song.player.finished() {
+                        view.stop_song(cx);
+                        return false;
+                    }
+                    if !song.player.paused() {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(carry_on, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// The song's been listened to long enough to count as a play: add it
+    /// to its play count (unless Settings → Privacy → "Save recently
+    /// played items" is off).
+    fn count_play(&mut self, cx: &mut Context<Self>) {
+        let Some(song) = &self.song else {
+            return;
+        };
+        if !self.config.privacy.save_recent {
+            return;
+        }
+        self.play_stats
+            .record(&song.artist, &song.album, &song.track.title);
+        self.save_play_stats(cx);
+    }
+
+    /// Write the play counts, off the UI thread.
+    fn save_play_stats(&self, cx: &mut Context<Self>) {
+        if let Some(path) = self.play_stats_path.clone() {
+            let text = self.play_stats.to_text();
+            cx.background_executor()
+                .spawn(async move { play_stats::save_text(&path, &text) })
+                .detach();
+        }
+    }
+
+    /// The song's controller, docked at the bottom while it plays.
+    fn song_controls(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let song = self.song.as_ref().filter(|_| self.source.is_none())?;
+        let model = ControlsModel {
+            paused: song.player.paused(),
+            time: Some(song.player.position()),
+            playlist: None,
+            duration: song.player.duration(),
+            waveform: song.waveform.clone().filter(|_| self.config.audio.waveform),
+            now_playing: Some(controls::NowPlaying {
+                title: song.track.title.clone().into(),
+                artist: song.artist.clone().into(),
+                cover: song.cover.clone(),
+            }),
+            remaining: self.controls.remaining,
+            hover: self.seek_hover,
+            preview: None,
+            bar_width: self.bar_width(),
+            seek_bounds: self.seek_bounds.clone(),
+            volume: self.config.audio.volume,
+            muted: self.config.audio.muted,
+            volume_dragging: self.volume_drag,
+            volume_bounds: self.volume_bounds.clone(),
+            subtitles_on: false,
+            secondary_on: false,
+            media_menu: None,
+        };
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .h(px(controls::HEIGHT))
+                .border_t_1()
+                .border_color(colors().border)
+                .child(controls::controller(model, 1.0, cx)),
+        )
+    }
+
+    /// The path of the song playing, if any.
+    fn song_path(&self) -> Option<&Path> {
+        self.song.as_ref().map(|s| s.track.path.as_path())
     }
 
     /// Skip by one of the Settings → Controls lengths; `forward` or back.
@@ -718,6 +1027,17 @@ impl PlayerView {
 
     /// Jump `secs` seconds forward (or back, if negative) in the playlist.
     pub(super) fn skip(&mut self, secs: i64, cx: &mut Context<Self>) {
+        if let Some(song) = &self.song {
+            let now = song.player.position();
+            let step = Duration::from_secs(secs.unsigned_abs());
+            let to = if secs < 0 {
+                now.saturating_sub(step)
+            } else {
+                now + step
+            };
+            self.seek_song(to, cx);
+            return;
+        }
         self.controls_activity(cx);
         let Some(info) = &self.playlist else { return };
         let Some(now) = self
@@ -765,7 +1085,7 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let playing = self.engine.is_some();
+        let playing = self.engine.is_some() || self.song.is_some();
         match command {
             MediaCommand::Play if playing && self.paused => self.toggle_pause_any(cx),
             MediaCommand::Pause if playing && !self.paused => self.toggle_pause_any(cx),
@@ -774,7 +1094,8 @@ impl PlayerView {
             MediaCommand::Next if playing => self.next_chapter(cx),
             MediaCommand::Previous if playing => self.previous_chapter(cx),
             MediaCommand::SeekBy(micros) => {
-                if let Some(now) = self.title_time() {
+                let song_time = self.song.as_ref().map(|s| s.player.position());
+                if let Some(now) = self.title_time().or(song_time) {
                     let step = Duration::from_micros(micros.unsigned_abs());
                     self.seek_to(if micros < 0 {
                         now.saturating_sub(step)
@@ -783,7 +1104,13 @@ impl PlayerView {
                     });
                 }
             }
-            MediaCommand::SeekTo(target) => self.seek_to(target),
+            MediaCommand::SeekTo(target) => {
+                if self.song.is_some() {
+                    self.seek_song(target, cx);
+                } else {
+                    self.seek_to(target);
+                }
+            }
             MediaCommand::SetVolume(v) => {
                 self.config.audio.volume = v as f32;
                 self.config.audio.muted = false;
@@ -799,6 +1126,32 @@ impl PlayerView {
     /// Tell the desktop what's playing, and keep the screen on while a film
     /// plays (not paused, not a disc menu). Only changes go out.
     fn publish_to_desktop(&mut self) {
+        if self.source.is_none()
+            && let Some(song) = &self.song
+        {
+            let audio = &self.config.audio;
+            let state = MediaState {
+                status: if song.player.paused() {
+                    desktop::Status::Paused
+                } else {
+                    desktop::Status::Playing
+                },
+                title: Some(format!("{} – {}", song.track.title, song.artist)),
+                length: song.player.duration(),
+                position: song.player.position(),
+                track: song.id,
+                volume: if audio.muted {
+                    0.0
+                } else {
+                    f64::from(audio.volume)
+                },
+                can_seek: song.player.duration().is_some(),
+            };
+            // Music doesn't keep the screen on.
+            self.desktop.keep_awake(false);
+            self.desktop.update(state);
+            return;
+        }
         let playing = self.source.is_some() && self.engine.is_some();
         let film = playing && !self.in_menu();
         let status = match (playing, self.paused) {
@@ -826,6 +1179,13 @@ impl PlayerView {
     }
 
     pub(super) fn previous_chapter(&mut self, cx: &mut Context<Self>) {
+        if let Some(song) = &mut self.song {
+            // Nothing's queued before it yet: back to its start, to be
+            // heard (and counted) again.
+            song.listening = Listening::default();
+            self.seek_song(Duration::ZERO, cx);
+            return;
+        }
         self.send(Command::PreviousChapter);
         self.controls_activity(cx);
     }
@@ -843,6 +1203,9 @@ impl PlayerView {
     }
 
     fn apply_volume(&mut self, cx: &mut Context<Self>) {
+        if let Some(song) = &self.song {
+            song.player.set_volume(self.config.audio.gain());
+        }
         self.send(Command::SetVolume(self.config.audio.gain()));
         self.publish_to_desktop();
         self.controls_activity(cx);
@@ -1699,6 +2062,10 @@ impl PlayerView {
     ) {
         let fraction = self.bar_fraction(pos);
         let target = duration.mul_f32(fraction);
+        if self.song.is_some() {
+            self.seek_song(target, cx);
+            return;
+        }
         self.send(Command::Seek(target));
         // Move the bar right away; the engine's next position confirms it.
         if let Some(p) = &mut self.position {
@@ -1776,6 +2143,10 @@ impl PlayerView {
 
     /// Stop requested by the viewer: nothing to restart next time.
     pub(super) fn stop_by_user(&mut self, cx: &mut Context<Self>) {
+        if self.source.is_none() && self.song.is_some() {
+            self.stop_song(cx);
+            return;
+        }
         self.reset(cx);
         if let Some(path) = &self.session_path {
             Session::clear(path);
@@ -1784,7 +2155,7 @@ impl PlayerView {
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.quick_menu = None;
-        self.playback_menu_open = false;
+        self.video_menu = None;
         self.settings.get_or_insert_default();
         self.keys.aacs.message = None;
         self.keys.bdplus.message = None;
@@ -1793,6 +2164,202 @@ impl PlayerView {
         self.integrations.show_token = false;
         self.refresh_keys(cx);
         self.refresh_audio_devices(cx);
+        cx.notify();
+    }
+
+    /// Settings → Audio → "Add Folders…": choose one or more folders and
+    /// add those not already listed.
+    pub(super) fn choose_audio_folders(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some(t!("settings.audio_folders_prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                let folders = &mut view.config.audio.folders;
+                let before = folders.len();
+                for path in paths {
+                    if path.is_dir() && !folders.contains(&path) {
+                        folders.push(path);
+                    }
+                }
+                if view.config.audio.folders.len() != before {
+                    view.save_settings();
+                    view.library.set_folders(view.config.audio.folders.clone());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_audio_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.config.audio.folders.len() {
+            self.config.audio.folders.remove(index);
+            self.save_settings();
+            self.library.set_folders(self.config.audio.folders.clone());
+        }
+        cx.notify();
+    }
+
+    /// Tick or untick a file type in "Show audio types".
+    pub(super) fn toggle_audio_extension(&mut self, ext: &str, cx: &mut Context<Self>) {
+        let hidden = &mut self.config.audio.hidden_extensions;
+        match hidden.iter().position(|e| e == ext) {
+            Some(i) => {
+                hidden.remove(i);
+            }
+            None => {
+                hidden.push(ext.to_string());
+                hidden.sort();
+            }
+        }
+        self.save_settings();
+        self.library
+            .set_hidden_extensions(self.config.audio.hidden_extensions.clone());
+        cx.notify();
+    }
+
+    /// Settings → Audio → "Download missing artwork".
+    pub(super) fn set_download_art(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.audio.download_art = on, cx);
+        self.library.set_online(on);
+    }
+
+    /// The library sent news: a new snapshot, what it's doing, or both.
+    fn library_changed(
+        &mut self,
+        snapshot: Option<Arc<Snapshot>>,
+        status: Option<LibraryStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(snapshot) = snapshot {
+            self.music = snapshot;
+        }
+        if let Some(status) = status {
+            self.library_status = status;
+        }
+        cx.notify();
+    }
+
+    /// The Music tab's items in order: sorted again only when the view, its
+    /// sort or the library has changed.
+    fn music_order(&mut self) -> Arc<[usize]> {
+        let music = &self.config.music;
+        let sort = match music.view {
+            MusicView::Albums => music.album_sort as u8,
+            MusicView::Artists => music.artist_sort as u8,
+        };
+        let key = (music.view, sort, Arc::as_ptr(&self.music) as usize);
+        if let Some((k, order)) = &self.music_order {
+            if *k == key {
+                return order.clone();
+            }
+        }
+        let order: Arc<[usize]> = match music.view {
+            MusicView::Albums => music::album_order(&self.music.albums, music.album_sort),
+            MusicView::Artists => music::artist_order(&self.music.artists, music.artist_sort),
+        }
+        .into();
+        self.music_order = Some((key, order.clone()));
+        order
+    }
+
+    pub(super) fn set_music_view(&mut self, view: MusicView, cx: &mut Context<Self>) {
+        self.music_nav.close(false);
+        self.update_config(|c| c.music.view = view, cx);
+    }
+
+    /// Show an artist's page (their picture flies there).
+    pub(super) fn open_artist(
+        &mut self,
+        key: String,
+        picture: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.music_nav.open(key, picture);
+        cx.notify();
+    }
+
+    /// Back from an artist's page to the grid or list. Returns whether one
+    /// was open.
+    pub(super) fn close_artist(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.music_nav.artist.is_some()
+            && self.sidebar_item == SidebarItem::Music
+            && self.source.is_none();
+        if open {
+            self.music_nav.close(true);
+            cx.notify();
+        }
+        open
+    }
+
+    /// Go to a section from the breadcrumbs: leaving a film, as the
+    /// sidebar does for Home and Music (keeping its place).
+    fn go_to_section(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            self.save_session();
+            self.reset(cx);
+        }
+        self.select_sidebar(item, cx);
+    }
+
+    /// Where you are, for the header.
+    fn breadcrumbs(&self) -> Vec<Crumb> {
+        let item = self.sidebar_item;
+        if self.source.is_some() {
+            return vec![
+                Crumb::back(item.label(), move |view, cx| view.go_to_section(item, cx)),
+                Crumb::plain(self.now_playing_title()),
+            ];
+        }
+        if item != SidebarItem::Music {
+            return vec![Crumb::plain(item.label())];
+        }
+        let view = match self.config.music.view {
+            MusicView::Albums => t!("music.albums"),
+            MusicView::Artists => t!("music.artists"),
+        };
+        let artist = self
+            .music_nav
+            .artist
+            .as_ref()
+            .and_then(|(key, _)| self.music.artists.iter().find(|a| &a.key == key));
+        match artist {
+            Some(artist) => vec![
+                Crumb::back(item.label(), |view, cx| {
+                    view.close_artist(cx);
+                }),
+                Crumb::back(view, |view, cx| {
+                    view.close_artist(cx);
+                }),
+                Crumb::plain(artist.name.clone()),
+            ],
+            None => vec![Crumb::plain(item.label()), Crumb::plain(view)],
+        }
+    }
+
+    pub(super) fn set_music_layout(&mut self, layout: MusicLayout, cx: &mut Context<Self>) {
+        self.update_config(|c| c.music.layout = layout, cx);
+    }
+
+    pub(super) fn set_album_sort(&mut self, sort: AlbumSort, cx: &mut Context<Self>) {
+        self.update_config(|c| c.music.album_sort = sort, cx);
+    }
+
+    pub(super) fn set_artist_sort(&mut self, sort: ArtistSort, cx: &mut Context<Self>) {
+        self.update_config(|c| c.music.artist_sort = sort, cx);
+    }
+
+    /// Open Settings at the Audio page (where the music folders are).
+    pub(super) fn open_audio_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings = Some(SettingsPage::Audio);
         cx.notify();
     }
 
@@ -1819,6 +2386,9 @@ impl PlayerView {
             self.config.audio.device = id.clone();
             self.config.audio.device_name = device.map(|d| d.name);
             self.save_settings();
+            if let Some(song) = &mut self.song {
+                song.player.set_device(id.as_deref());
+            }
             self.send_engine(Command::SetAudioDevice(id));
         }
         cx.notify();
@@ -1948,8 +2518,12 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn toggle_playback_menu(&mut self, cx: &mut Context<Self>) {
-        self.playback_menu_open = !self.playback_menu_open;
+    /// Open the video's menu at `at`, if that's on the video (right-click).
+    fn open_video_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.source.is_none() || self.frame.to_frame(at).is_none() {
+            return;
+        }
+        self.video_menu = Some(at);
         self.quick_menu = None;
         cx.notify();
     }
@@ -1959,7 +2533,7 @@ impl PlayerView {
             Some(_) => None,
             None => Some(QuickMenu::default()),
         };
-        self.playback_menu_open = false;
+        self.video_menu = None;
         cx.notify();
     }
 
@@ -1978,8 +2552,8 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn close_playback_menu(&mut self, cx: &mut Context<Self>) {
-        self.playback_menu_open = false;
+    pub(super) fn close_video_menu(&mut self, cx: &mut Context<Self>) {
+        self.video_menu = None;
         cx.notify();
     }
 
@@ -1988,12 +2562,16 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Pick a section in the sidebar rail. Home is the home page: from a
-    /// film, that stops it (keeping the place, to carry on later). The
-    /// others don't lead anywhere yet.
+    /// Pick a section in the sidebar rail. Home is the home page and Music
+    /// the music library: from a film, either stops it (keeping the place,
+    /// to carry on later). The others don't lead anywhere yet.
     pub(super) fn select_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
+        // Music again, from an artist's page: back to the grid or list.
+        let back = item == SidebarItem::Music && self.sidebar_item == item;
+        self.music_nav.close(back);
         self.sidebar_item = item;
-        if item == SidebarItem::Home && self.source.is_some() {
+        let leaves_film = matches!(item, SidebarItem::Home | SidebarItem::Music);
+        if leaves_film && self.source.is_some() {
             self.save_session();
             self.reset(cx);
         }
@@ -2042,7 +2620,7 @@ impl PlayerView {
             || self.shortcut_editor.is_some()
             || self.media_menu.is_some()
             || self.settings.is_some()
-            || self.playback_menu_open
+            || self.video_menu.is_some()
             || self.quick_menu.is_some()
             || self.about_open
             || self.reset_confirm
@@ -2074,8 +2652,8 @@ impl PlayerView {
             self.dismiss_resume(cx);
         } else if self.about_open {
             self.close_about(cx);
-        } else if self.playback_menu_open {
-            self.close_playback_menu(cx);
+        } else if self.video_menu.is_some() {
+            self.close_video_menu(cx);
         } else if self.quick_menu.is_some() {
             self.close_quick_menu(cx);
         } else if self.settings.is_some() {
@@ -2707,13 +3285,15 @@ impl PlayerView {
 
     /// Settings → Privacy → "Clear history now": the recent list (with its
     /// remembered positions and track choices), the "Restart playback"
-    /// session and downloaded subtitles.
+    /// session, disc regions, song play counts and downloaded subtitles.
     pub(super) fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.recent.clear();
         self.disc_regions.clear();
         if let Some(path) = &self.disc_regions_path {
             self.disc_regions.save(path);
         }
+        self.play_stats.clear();
+        self.save_play_stats(cx);
         if let Some(path) = &self.recent_path {
             self.recent.save(path);
         }
@@ -3208,6 +3788,8 @@ impl PlayerView {
         on_disk.video = self.config.video.clone();
         on_disk.player = self.config.player.clone();
         on_disk.audio = self.config.audio.clone();
+        // The Music tab's view, layout and sorting.
+        on_disk.music = self.config.music.clone();
         on_disk.privacy = self.config.privacy.clone();
         on_disk.integrations = self.config.integrations.clone();
         on_disk.controls = self.config.controls.clone();
@@ -3649,30 +4231,7 @@ impl PlayerView {
                 })),
             )
             .child(title_bar::divider())
-            .child(
-                // Column so the anchored menu opens just below the button.
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        text_button("playback-menu-button", t!("header.playback"))
-                            .when(self.playback_menu_open, |d| {
-                                d.bg(colors().hover).text_color(colors().text)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_playback_menu(cx))),
-                    )
-                    .when(self.playback_menu_open, |d| {
-                        d.child(playback_menu::menu(
-                            PlaybackMenuModel {
-                                playing: self.source.is_some(),
-                                paused: self.paused,
-                                fullscreen: window.is_fullscreen(),
-                                can_screenshot: self.can_screenshot(),
-                            },
-                            cx,
-                        ))
-                    }),
-            )
+            .child(breadcrumbs::bar(self.breadcrumbs(), cx))
             .child(div().flex_1())
             .children(badges.into_iter().map(|b| {
                 div()
@@ -3891,10 +4450,7 @@ impl PlayerView {
 
     /// Opacity of the floating fullscreen header.
     fn fullscreen_header_opacity(&self) -> f32 {
-        let pinned = self.source.is_none()
-            || self.pointer_at_top
-            || self.playback_menu_open
-            || self.quick_menu.is_some();
+        let pinned = self.source.is_none() || self.pointer_at_top || self.quick_menu.is_some();
         if pinned {
             1.0
         } else {
@@ -4100,6 +4656,10 @@ impl PlayerView {
     /// Play/pause from the mini-player (popovers in the main window don't
     /// block it).
     pub(super) fn toggle_pause_any(&mut self, cx: &mut Context<Self>) {
+        if self.song.is_some() {
+            self.toggle_song_pause(cx);
+            return;
+        }
         self.send_engine(Command::SetPaused(!self.paused));
         cx.notify();
     }
@@ -4222,6 +4782,9 @@ impl PlayerView {
             paused: self.paused,
             time,
             playlist,
+            duration: None,
+            waveform: None,
+            now_playing: None,
             remaining: self.controls.remaining,
             hover: self.seek_hover,
             preview: self.previews.as_ref().map(SeekPreviews::shown),
@@ -4241,9 +4804,60 @@ impl PlayerView {
     }
 }
 
+/// What the Music tab's order was worked out for: view, sort, snapshot.
+type MusicOrderKey = (MusicView, u8, usize);
+
+/// A song playing, and what the controller shows of it.
+struct Song {
+    player: MusicPlayer,
+    track: TrackEntry,
+    artist: String,
+    album: String,
+    cover: Option<PathBuf>,
+    /// Tells the desktop it's a new track.
+    id: u32,
+    /// Its shape for the seek bar, once measured (Settings → Audio →
+    /// "Show waveform").
+    waveform: Option<Arc<[f32]>>,
+    /// How long it's been heard, to count it as played.
+    listening: Listening,
+}
+
+/// Slices a song's waveform is measured in (drawn as fewer bars when the
+/// seek bar is narrower).
+const WAVEFORM_SLICES: usize = 600;
+
+/// How often the controller's time moves while a song plays.
+const SONG_TICK: Duration = Duration::from_millis(250);
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = self.source.is_some();
+        let music_showing = self.sidebar_item == SidebarItem::Music && !playing;
+        // An artist's page, if one's open (and they're still in the library).
+        let artist = music_showing
+            .then(|| {
+                let (key, _) = self.music_nav.artist.as_ref()?;
+                self.music.artists.iter().find(|a| &a.key == key).cloned()
+            })
+            .flatten();
+        // Their picture flying to or from it.
+        let flight = music_showing
+            .then(|| self.music_nav.flight_frame(Instant::now()))
+            .flatten();
+        if flight.is_some() {
+            window.request_animation_frame();
+        }
+        // The Music tab's grid or list, when it's the one showing.
+        let mut music_model = (music_showing && artist.is_none()).then(|| music::MusicModel {
+            config: self.config.music.clone(),
+            snapshot: self.music.clone(),
+            order: self.music_order(),
+            status: self.library_status,
+            no_folders: self.config.audio.folders.is_empty(),
+            sort_open: self.open_select == Some(music::MUSIC_SORT),
+            width: f32::from(window.viewport_size().width) - self.rail_space,
+        });
         if std::mem::take(&mut self.refocus_player) {
             window.focus(&self.focus, cx);
         }
@@ -4288,6 +4902,7 @@ impl Render for PlayerView {
             super::hide_pointer();
         }
 
+        let song_controls = self.song_controls(cx);
         div()
             .id("player")
             .font_family(super::ui_font())
@@ -4313,7 +4928,10 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {
                 // Esc closes popovers/dialogs and leaves fullscreen before
                 // it stops playback.
-                if !this.close_topmost(cx) && !this.leave_fullscreen(window, cx) {
+                if !this.close_topmost(cx)
+                    && !this.leave_fullscreen(window, cx)
+                    && !this.close_artist(cx)
+                {
                     this.stop_by_user(cx);
                 }
             }))
@@ -4332,8 +4950,8 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ColorYellow, _, _| this.key(Key::Yellow)))
             .on_action(cx.listener(|this, _: &ColorBlue, _, _| this.key(Key::Blue)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if !this.close_topmost(cx) {
-                    this.leave_fullscreen(window, cx);
+                if !this.close_topmost(cx) && !this.leave_fullscreen(window, cx) {
+                    this.close_artist(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SkipBackMicro, _, cx| {
@@ -4363,6 +4981,23 @@ impl Render for PlayerView {
             .on_scroll(cx.listener(Self::on_video_scroll))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            // The mouse's back button leaves an artist's page.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|view, _, _, cx| {
+                    if !view.overlay_open() {
+                        view.close_artist(cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                    if !view.overlay_open() {
+                        view.open_video_menu(ev.position, cx);
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_volume_drag(cx)),
@@ -4385,17 +5020,44 @@ impl Render for PlayerView {
                             .min_w(px(0.))
                             .flex()
                             .flex_col()
-                            .map(|d| {
-                                if playing {
-                                    d.child(self.video(window, cx))
-                                } else if let Some(choice) = &self.choice {
-                                    d.child(self.disc_chooser(choice, cx).into_any_element())
-                                } else {
-                                    d.child(self.empty_state(cx).into_any_element())
-                                }
-                            }),
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .map(|d| {
+                                        if playing {
+                                            d.child(self.video(window, cx))
+                                        } else if let Some(artist) = &artist {
+                                            d.child(music::artist_page(
+                                                artist,
+                                                &self.music,
+                                                &self.music_nav,
+                                                self.song_path(),
+                                                cx,
+                                            ))
+                                        } else if let Some(model) = music_model.take() {
+                                            d.child(music::view(
+                                                model,
+                                                self.music_nav.items_nav(),
+                                                cx,
+                                            ))
+                                        } else if let Some(choice) = &self.choice {
+                                            d.child(
+                                                self.disc_chooser(choice, cx).into_any_element(),
+                                            )
+                                        } else {
+                                            d.child(self.empty_state(cx).into_any_element())
+                                        }
+                                    }),
+                            )
+                            // A song's controller stays at the bottom while it plays.
+                            .children(song_controls),
                     ),
             )
+            .when_some(flight, |d, flight| d.child(music::flying_picture(flight)))
             .when_some(self.settings, |d, page| {
                 d.child(settings::panel(
                     settings::PanelModel {
@@ -4404,6 +5066,10 @@ impl Render for PlayerView {
                         keys_state: &self.keys,
                         privacy: &self.privacy,
                         privacy_focused: self.privacy.focus.is_focused(window),
+                        // While the first look is under way, "Looking…".
+                        audio_types: (!(self.music.extensions.is_empty()
+                            && self.library_status.busy()))
+                        .then_some(&self.music.extensions),
                         integrations: &self.integrations,
                         token_focused: self.integrations.token_focus.is_focused(window),
                         skip_fields: &self.skip_fields,
@@ -4487,13 +5153,35 @@ impl Render for PlayerView {
                     cx,
                 ))
             })
-            // Invisible layer so a click outside the Playback menu closes it
+            // Invisible layer so a click outside the video's menu closes it
             // without reaching the disc menu (the menu itself draws above).
-            .when(self.playback_menu_open, |d| {
-                d.child(overlay::backdrop(
-                    "playback-menu-backdrop",
-                    false,
-                    |view, cx| view.close_playback_menu(cx),
+            // Right-clicking elsewhere on the video moves the menu there.
+            .when_some(self.video_menu, |d, at| {
+                d.child(
+                    overlay::backdrop(
+                        "video-menu-backdrop",
+                        false,
+                        |view, cx| view.close_video_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                            view.video_menu = None;
+                            view.open_video_menu(ev.position, cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(video_menu::menu(
+                    VideoMenuModel {
+                        playing: self.source.is_some(),
+                        paused: self.paused,
+                        fullscreen: window.is_fullscreen(),
+                        can_screenshot: self.can_screenshot(),
+                    },
+                    at,
                     cx,
                 ))
             })

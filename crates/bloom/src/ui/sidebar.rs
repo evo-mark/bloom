@@ -1,8 +1,9 @@
 //! The sidebar rail: a full-height column of sections (Home, Videos, …)
 //! down the left of the window, opened and closed by the header's sidebar
-//! toggle. The sections don't lead anywhere yet.
+//! toggle. Home and Music lead somewhere; the others don't yet.
 
 use gpui::{Context, div, prelude::*, px, svg};
+use rust_i18n::t;
 
 use super::PlayerView;
 use super::theme::colors;
@@ -39,6 +40,16 @@ impl SidebarItem {
             Self::Music => "music",
             Self::Playlists => "playlists",
             Self::Recent => "recent",
+        }
+    }
+
+    pub(super) fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Home => t!("sidebar.home"),
+            Self::Videos => t!("sidebar.videos"),
+            Self::Music => t!("sidebar.music"),
+            Self::Playlists => t!("sidebar.playlists"),
+            Self::Recent => t!("sidebar.recent"),
         }
     }
 
@@ -84,6 +95,7 @@ pub(super) fn rail(
             } else {
                 colors().muted
             }))
+            .tooltip(super::overlay::tooltip(item.label()))
             .on_click(cx.listener(move |view, _, _, cx| view.select_sidebar(item, cx)))
     });
 
