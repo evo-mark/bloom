@@ -23,6 +23,7 @@ const CRATES: &[&str] = &[
     "lofty",
     "notify",
     "rayon",
+    "jiff",
 ];
 
 fn main() {

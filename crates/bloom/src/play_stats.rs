@@ -30,13 +30,46 @@ const MOST_PER_STEP: Duration = Duration::from_secs(2);
 pub struct PlayRecord {
     pub count: u32,
     /// Seconds since 1970.
+    #[serde(default)]
+    pub first_played: i64,
+    /// Seconds since 1970.
     pub last_played: i64,
+}
+
+/// All of one artist's plays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArtistPlays {
+    pub count: u32,
+    /// Seconds since 1970.
+    pub first_played: i64,
+    /// Seconds since 1970.
+    pub last_played: i64,
+}
+
+impl ArtistPlays {
+    fn add(&mut self, song: &PlayRecord) {
+        let first = if song.first_played > 0 {
+            song.first_played
+        } else {
+            song.last_played
+        };
+        self.first_played = if self.count == 0 {
+            first
+        } else {
+            self.first_played.min(first)
+        };
+        self.last_played = self.last_played.max(song.last_played);
+        self.count = self.count.saturating_add(song.count);
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PlayStats {
     #[serde(default)]
     songs: HashMap<String, PlayRecord>,
+    /// Totals by artist (as [`normalise`]d), kept up to date.
+    #[serde(skip)]
+    artists: HashMap<String, ArtistPlays>,
 }
 
 impl PlayStats {
@@ -50,11 +83,24 @@ impl PlayStats {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|t| {
-                serde_json::from_str(&t)
+                Self::from_text(&t)
                     .inspect_err(|e| tracing::warn!(error = %e, "ignoring unreadable play counts"))
                     .ok()
             })
             .unwrap_or_default()
+    }
+
+    fn from_text(text: &str) -> serde_json::Result<Self> {
+        let mut stats: Self = serde_json::from_str(text)?;
+        for (key, song) in &stats.songs {
+            let artist = key.split('\n').next().unwrap_or_default();
+            stats
+                .artists
+                .entry(artist.to_string())
+                .or_default()
+                .add(song);
+        }
+        Ok(stats)
     }
 
     /// The file's contents, to write with [`save_text`] (off the UI thread).
@@ -62,8 +108,6 @@ impl PlayStats {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    // For showing them; nothing does yet.
-    #[allow(dead_code)]
     pub fn get(&self, artist: &str, album: &str, title: &str) -> Option<PlayRecord> {
         self.songs.get(&key(artist, album, title)).copied()
     }
@@ -75,13 +119,36 @@ impl PlayStats {
 
     fn record_at(&mut self, artist: &str, album: &str, title: &str, at: i64) -> PlayRecord {
         let entry = self.songs.entry(key(artist, album, title)).or_default();
+        if entry.count == 0 || at < entry.first_played {
+            entry.first_played = at;
+        }
         entry.count = entry.count.saturating_add(1);
-        entry.last_played = at;
-        *entry
+        entry.last_played = entry.last_played.max(at);
+        let song = *entry;
+        let one = PlayRecord {
+            count: 1,
+            first_played: at,
+            last_played: at,
+        };
+        self.artists.entry(normalise(artist)).or_default().add(&one);
+        song
+    }
+
+    /// All of `artist`'s plays, if they've been played.
+    pub fn artist(&self, artist: &str) -> Option<ArtistPlays> {
+        self.artists.get(&normalise(artist)).copied()
+    }
+
+    /// Where `artist` is among the most played artists (1 = most played;
+    /// artists with as many plays share a place), if they've been played.
+    pub fn artist_rank(&self, artist: &str) -> Option<usize> {
+        let plays = self.artist(artist)?.count;
+        Some(1 + self.artists.values().filter(|a| a.count > plays).count())
     }
 
     pub fn clear(&mut self) {
         self.songs.clear();
+        self.artists.clear();
     }
 }
 
@@ -208,10 +275,11 @@ mod tests {
             r,
             PlayRecord {
                 count: 2,
+                first_played: 100,
                 last_played: 200
             }
         );
-        let back: PlayStats = serde_json::from_str(&stats.to_text()).unwrap();
+        let back = PlayStats::from_text(&stats.to_text()).unwrap();
         assert_eq!(
             back.get(
                 "The Hives",
@@ -224,5 +292,31 @@ mod tests {
             back.get("The Hives", "Tyrannosaurus Hives", "Walk Idiot Walk"),
             None
         );
+    }
+
+    #[test]
+    fn totals_and_ranks_artists() {
+        let mut stats = PlayStats::default();
+        for at in [300, 100, 200] {
+            stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", at);
+        }
+        stats.record_at("Hives, The", "Tyrannosaurus Hives", "Walk Idiot Walk", 400);
+        stats.record_at("Blur", "Parklife", "Parklife", 50);
+        stats.record_at("Pulp", "Different Class", "Disco 2000", 60);
+        let hives = ArtistPlays {
+            count: 4,
+            first_played: 100,
+            last_played: 400,
+        };
+        assert_eq!(stats.artist("the hives"), Some(hives));
+        assert_eq!(stats.artist_rank("The Hives"), Some(1));
+        assert_eq!(stats.artist_rank("Blur"), Some(2));
+        assert_eq!(stats.artist_rank("Pulp"), Some(2), "a tie shares second");
+        assert_eq!(stats.artist_rank("Oasis"), None);
+
+        // Worked out again when read back.
+        let back = PlayStats::from_text(&stats.to_text()).unwrap();
+        assert_eq!(back.artist("The Hives"), Some(hives));
+        assert_eq!(back.artist_rank("Pulp"), Some(2));
     }
 }

@@ -1109,3 +1109,57 @@ music.one_album:
   en-GB: "1 album"
 music.albums_count:
   en-GB: "%{count} albums"
+music.stats.plays:
+  en-GB: "Total plays"
+music.stats.none:
+  en-GB: "Not played yet"
+music.stats.rank:
+  en-GB: "Most played artist"
+music.stats.rank_value:
+  en-GB: "#%{rank}"
+music.stats.top_song:
+  en-GB: "Most played song"
+music.stats.top_album:
+  en-GB: "Most played album"
+music.stats.one_play:
+  en-GB: "1 play"
+music.stats.song_plays:
+  en-GB: "%{count} plays"
+music.stats.first:
+  en-GB: "First played"
+music.stats.last:
+  en-GB: "Last played"
+music.stats.today:
+  en-GB: "Today, %{time}"
+music.stats.yesterday:
+  en-GB: "Yesterday, %{time}"
+music.stats.date:
+  en-GB: "%{day} %{month}, %{time}"
+music.stats.date_year:
+  en-GB: "%{day} %{month} %{year}, %{time}"
+music.month.1:
+  en-GB: "Jan"
+music.month.2:
+  en-GB: "Feb"
+music.month.3:
+  en-GB: "Mar"
+music.month.4:
+  en-GB: "Apr"
+music.month.5:
+  en-GB: "May"
+music.month.6:
+  en-GB: "Jun"
+music.month.7:
+  en-GB: "Jul"
+music.month.8:
+  en-GB: "Aug"
+music.month.9:
+  en-GB: "Sep"
+music.month.10:
+  en-GB: "Oct"
+music.month.11:
+  en-GB: "Nov"
+music.month.12:
+  en-GB: "Dec"
+about.crate.jiff:
+  en-GB: "Showing dates and times in your time zone"

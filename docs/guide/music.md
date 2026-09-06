@@ -20,7 +20,7 @@ Alphabetical order works like a record shop: a leading "The", "A" or "An" is ski
 
 Bloom remembers your choices for next time.
 
-Click an artist to open their page: their picture moves up to the top, with a section below for each of their albums (oldest first) listing its tracks. To go back, click **Artists** at the top of the window, press <kbd>Esc</kbd>, or use your mouse's back button.
+Click an artist to open their page: their picture moves up to the top, with a section below for each of their albums (oldest first) listing its tracks. Opposite their picture, a box shows how often you've played them: their total plays, where that puts them among your most played artists, their most played album (for artists with more than one) and song (click the song to play it), and when you first and last played them. To go back, click **Artists** at the top of the window, press <kbd>Esc</kbd>, or use your mouse's back button.
 
 ## Playing music
 

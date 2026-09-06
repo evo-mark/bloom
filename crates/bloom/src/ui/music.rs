@@ -24,6 +24,7 @@ use super::settings::select_sized;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView};
 use crate::library::{AlbumEntry, ArtistEntry, Snapshot, Status, TrackEntry};
+use crate::play_stats::PlayStats;
 
 /// Identifies the sort select's option list.
 pub(super) const MUSIC_SORT: &str = "music-sort";
@@ -39,6 +40,8 @@ const LIST_ART: f32 = 44.;
 const PAD: f32 = 24.;
 /// The picture on an artist's page, and an album's cover there.
 const HERO: f32 = 192.;
+/// The play statistics beside an artist's picture.
+const STATS_W: f32 = 300.;
 const SECTION_COVER: f32 = 160.;
 /// How long the picture takes to fly between the list and the page.
 const FLIGHT: Duration = Duration::from_millis(420);
@@ -837,6 +840,7 @@ pub(super) fn artist_page(
     snapshot: &Snapshot,
     nav: &MusicNav,
     playing: Option<&Path>,
+    stats: &PlayStats,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let mut their_albums: Vec<&AlbumEntry> = snapshot
@@ -854,22 +858,37 @@ pub(super) fn artist_page(
         .when(arriving, |d| d.opacity(0.))
         .child(probe(move |bounds| hero_bounds.set(Some(bounds))));
     let summary = [albums(artist.albums), tracks(artist.tracks)].join(" · ");
-    let header = div().flex().items_end().gap_6().child(hero).child(
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pb_2()
-            .min_w(px(0.))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(colors().muted)
-                    .child(t!("music.artist").to_uppercase()),
-            )
-            .child(div().text_3xl().line_clamp(2).child(artist.name.clone()))
-            .child(div().text_color(colors().muted).child(summary)),
+    let plays = artist_stats(artist, &their_albums, stats, cx).with_animation(
+        ElementId::Name(format!("artist-stats-{}", artist.key).into()),
+        Animation::new(FLIGHT),
+        |d, t| d.opacity(t),
     );
+    // The picture and the box centred on each other; the name at the
+    // bottom.
+    let header = div()
+        .flex()
+        .items_center()
+        .gap_6()
+        .child(hero)
+        .child(
+            div()
+                .self_end()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap_1()
+                .pb_2()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(colors().muted)
+                        .child(t!("music.artist").to_uppercase()),
+                )
+                .child(div().text_3xl().line_clamp(2).child(artist.name.clone()))
+                .child(div().text_color(colors().muted).child(summary)),
+        )
+        .child(plays);
     // Everything but the picture fades in as it flies.
     let sections = div()
         .flex()
@@ -903,6 +922,224 @@ pub(super) fn artist_page(
                 .child(sections),
         )
         .into_any_element()
+}
+
+/// The box opposite an artist's picture: how often they've been played,
+/// where that puts them among the artists, their most played song (click
+/// to play it) and when they were first and last played.
+fn artist_stats(
+    artist: &ArtistEntry,
+    their_albums: &[&AlbumEntry],
+    stats: &PlayStats,
+    cx: &mut Context<PlayerView>,
+) -> Div {
+    let card = div()
+        .flex_none()
+        .w(px(STATS_W))
+        .flex()
+        .flex_col()
+        .gap_2p5()
+        .px_4()
+        .py_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(colors().border)
+        .bg(colors().surface);
+    let label = |text: SharedString| {
+        div()
+            .text_xs()
+            .text_color(colors().muted)
+            .child(text.to_uppercase())
+    };
+    let figure = |value: String, name: SharedString| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(value),
+            )
+            .child(label(name))
+    };
+    let Some(total) = stats.artist(&artist.name) else {
+        return card
+            .child(figure("0".into(), t!("music.stats.plays").into()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(colors().muted)
+                    .child(t!("music.stats.none")),
+            );
+    };
+    let mut figures = div().flex().gap_8().child(figure(
+        total.count.to_string(),
+        t!("music.stats.plays").into(),
+    ));
+    if let Some(rank) = stats.artist_rank(&artist.name) {
+        figures = figures.child(figure(
+            t!("music.stats.rank_value", rank = rank).into_owned(),
+            t!("music.stats.rank").into(),
+        ));
+    }
+    // Their songs' plays, for those still in the library.
+    let songs: Vec<_> = their_albums
+        .iter()
+        .flat_map(|album| album.track_list.iter().map(move |track| (*album, track)))
+        .filter_map(|(album, track)| {
+            let plays = stats.get(&album.artist, &album.title, &track.title)?;
+            Some((plays, album, track))
+        })
+        .collect();
+    // Their most played album, if they have more than one: the most plays
+    // of its songs together (the latest played, of equals).
+    let top_album = (their_albums.len() > 1)
+        .then(|| {
+            let mut by_album: HashMap<&str, (u32, i64, &AlbumEntry)> = HashMap::new();
+            for (plays, album, _) in &songs {
+                let entry = by_album.entry(&album.key).or_insert((0, 0, album));
+                entry.0 += plays.count;
+                entry.1 = entry.1.max(plays.last_played);
+            }
+            by_album
+                .into_values()
+                .max_by_key(|(count, last, _)| (*count, *last))
+        })
+        .flatten()
+        .map(|(count, _, album)| {
+            favourite(
+                t!("music.stats.top_album").into(),
+                stat_row("artist-top-album", album.title.clone(), count),
+            )
+        });
+    // Their most played song (click to play it).
+    let top_song = songs
+        .iter()
+        .max_by_key(|(plays, ..)| (plays.count, plays.last_played))
+        .map(|(plays, album, track)| {
+            let (song, artist, title, cover) = (
+                (*track).clone(),
+                album.artist.clone(),
+                album.title.clone(),
+                album.cover.clone(),
+            );
+            let row = stat_row("artist-top-song", track.title.clone(), plays.count)
+                .cursor_pointer()
+                .hover(|s| s.text_color(colors().highlight))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.play_track(
+                        song.clone(),
+                        artist.clone(),
+                        title.clone(),
+                        cover.clone(),
+                        cx,
+                    )
+                }));
+            favourite(t!("music.stats.top_song").into(), row)
+        });
+    let when = |name: SharedString, at: i64| {
+        div()
+            .flex()
+            .justify_between()
+            .gap_3()
+            .text_sm()
+            .child(div().text_color(colors().muted).child(name))
+            .child(div().truncate().child(played_at(at)))
+    };
+    card.child(figures)
+        .child(div().h(px(1.)).bg(colors().border))
+        .children(top_album)
+        .children(top_song)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(when(t!("music.stats.first").into(), total.first_played))
+                .child(when(t!("music.stats.last").into(), total.last_played)),
+        )
+}
+
+/// A heading over its row in an artist's play statistics.
+fn favourite(heading: SharedString, row: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(colors().muted)
+                .child(heading.to_uppercase()),
+        )
+        .child(row)
+}
+
+/// A name and its play count, in an artist's play statistics.
+fn stat_row(id: &'static str, name: String, plays: u32) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+        .child(
+            div()
+                .flex_none()
+                .text_color(colors().muted)
+                .child(play_count(plays)),
+        )
+}
+
+fn play_count(n: u32) -> String {
+    if n == 1 {
+        t!("music.stats.one_play").into_owned()
+    } else {
+        t!("music.stats.song_plays", count = n).into_owned()
+    }
+}
+
+/// When something was played (seconds since 1970), in local time: "Today,
+/// 14:32", "Yesterday, 09:05", "3 Mar, 21:10" this year, else "3 Mar
+/// 2025, 21:10".
+fn played_at(secs: i64) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    let Ok(at) = jiff::Timestamp::from_second(secs).map(|t| t.to_zoned_datetime(zone.clone()))
+    else {
+        return String::new();
+    };
+    let today = jiff::ZonedDateTime::now().with_time_zone(zone).date();
+    let time = format!("{:02}:{:02}", at.hour(), at.minute());
+    let date = at.date();
+    if date == today {
+        t!("music.stats.today", time = time).into_owned()
+    } else if today.yesterday().is_ok_and(|y| y == date) {
+        t!("music.stats.yesterday", time = time).into_owned()
+    } else {
+        let key = format!("music.month.{}", date.month());
+        let month = t!(&key).into_owned();
+        if date.year() == today.year() {
+            t!(
+                "music.stats.date",
+                day = date.day(),
+                month = month,
+                time = time
+            )
+            .into_owned()
+        } else {
+            t!(
+                "music.stats.date_year",
+                day = date.day(),
+                month = month,
+                year = date.year(),
+                time = time
+            )
+            .into_owned()
+        }
+    }
 }
 
 /// An album on its artist's page: the cover beside its tracks.
@@ -1149,6 +1386,18 @@ mod tests {
         );
         assert_eq!(titles(AlbumSort::RecentlyAdded)[0], "Is This It");
         assert_eq!(titles(AlbumSort::Year)[0], "Is This It");
+    }
+
+    #[test]
+    fn play_times_read_naturally() {
+        let now = jiff::Timestamp::now().as_second();
+        assert!(played_at(now).starts_with("Today, "), "{}", played_at(now));
+        assert!(played_at(now - 86_400).starts_with("Yesterday, "));
+        // 3 March 2020, midday UTC: the same date in any time zone.
+        let old = played_at(1_583_236_800);
+        assert!(old.starts_with("3 Mar 2020, "), "{old}");
+        assert_eq!(play_count(1), "1 play");
+        assert_eq!(play_count(23), "23 plays");
     }
 
     #[test]

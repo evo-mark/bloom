@@ -977,6 +977,7 @@ impl PlayerView {
         self.play_stats
             .record(&song.artist, &song.album, &song.track.title);
         self.save_play_stats(cx);
+        cx.notify();
     }
 
     /// Write the play counts, off the UI thread.
@@ -5051,6 +5052,7 @@ impl Render for PlayerView {
                                                 &self.music,
                                                 &self.music_nav,
                                                 self.song_path(),
+                                                &self.play_stats,
                                                 cx,
                                             ))
                                         } else if let Some(model) = music_model.take() {
