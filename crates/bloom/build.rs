@@ -29,6 +29,9 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let lock_path = manifest.join("../../Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock_path.display());
+    // rust-i18n reads these while compiling, without telling Cargo: rebuild
+    // when they change.
+    println!("cargo:rerun-if-changed=locales");
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_default();
 
     let mut out = String::from("pub const CRATES: &[(&str, &str)] = &[\n");

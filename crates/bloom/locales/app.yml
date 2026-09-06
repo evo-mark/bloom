@@ -42,9 +42,9 @@ header.no_jvm:
   en-GB: "BD-J (no JVM)"
 
 start.subtitle:
-  en-GB: "Blu-ray and 4K UHD Blu-ray for Linux"
+  en-GB: "Your Media at your Fingertips"
 start.tagline:
-  en-GB: "Play your discs, menus and all."
+  en-GB: "Music, video and disc media player for Linux"
 start.prompt:
   en-GB: "Open Folder also plays copies of discs saved on your computer."
 start.open_folder:

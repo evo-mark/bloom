@@ -728,6 +728,9 @@ fn waveform_bars(levels: &[f32], played: f32, bar_width: f32) -> impl IntoElemen
         .children(bars.into_iter().enumerate().map(move |(i, level)| {
             let start = i as f32 / n;
             let h = (level * max_h).max(WAVE_MIN_H);
+            // How much of this bar the playhead has passed: the one it's
+            // on fills gradually.
+            let filled = ((played - start) / (WAVE_BAR / n)).clamp(0.0, 1.0);
             div()
                 .absolute()
                 .left(gpui::relative(start))
@@ -735,10 +738,24 @@ fn waveform_bars(levels: &[f32], played: f32, bar_width: f32) -> impl IntoElemen
                 .top(px((ROW_H - h) / 2.))
                 .h(px(h))
                 .rounded_full()
-                .bg(if start < played {
+                .overflow_hidden()
+                .bg(if filled >= 1.0 {
                     colors().waveform_played
                 } else {
                     colors().waveform
+                })
+                .when(filled > 0.0 && filled < 1.0, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(gpui::relative(filled))
+                            // Clipping is square: round it too.
+                            .rounded_full()
+                            .bg(colors().waveform_played),
+                    )
                 })
         }))
 }

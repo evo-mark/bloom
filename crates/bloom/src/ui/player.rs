@@ -919,8 +919,9 @@ impl PlayerView {
             return;
         }
         self._song_ticker = Some(cx.spawn(async move |this, cx| {
+            let mut tick = SONG_TICK;
             loop {
-                cx.background_executor().timer(SONG_TICK).await;
+                cx.background_executor().timer(tick).await;
                 let carry_on = this.update(cx, |view, cx| {
                     let Some(song) = &mut view.song else {
                         view._song_ticker = None;
@@ -942,6 +943,7 @@ impl PlayerView {
                     if !song.player.paused() {
                         cx.notify();
                     }
+                    tick = view.song_tick();
                     true
                 });
                 if !matches!(carry_on, Ok(true)) {
@@ -949,6 +951,17 @@ impl PlayerView {
                 }
             }
         }));
+    }
+
+    /// How often to redraw the song's controller: often enough that its
+    /// playhead glides (a quarter of a pixel at a time, at most once a
+    /// frame), and no more often than that.
+    fn song_tick(&self) -> Duration {
+        let Some(length) = self.song.as_ref().and_then(|s| s.player.duration()) else {
+            return SONG_TICK;
+        };
+        let pixels_per_sec = self.bar_width() / length.as_secs_f32().max(1.0);
+        Duration::from_secs_f32(0.25 / pixels_per_sec).clamp(SONG_FRAME, SONG_TICK)
     }
 
     /// The song's been listened to long enough to count as a play: add it
@@ -4827,8 +4840,10 @@ struct Song {
 /// seek bar is narrower).
 const WAVEFORM_SLICES: usize = 600;
 
-/// How often the controller's time moves while a song plays.
+/// How often the controller's time moves while a song plays, at slowest.
 const SONG_TICK: Duration = Duration::from_millis(250);
+/// The fastest it moves: about one display frame.
+const SONG_FRAME: Duration = Duration::from_millis(16);
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
