@@ -509,6 +509,8 @@ pub struct AudioConfig {
     pub download_art: bool,
     /// Draw a song's waveform on the seek bar.
     pub waveform: bool,
+    /// Bring every song to the same loudness.
+    pub normalise: bool,
 }
 
 impl Default for AudioConfig {
@@ -522,6 +524,7 @@ impl Default for AudioConfig {
             hidden_extensions: Vec::new(),
             download_art: true,
             waveform: true,
+            normalise: false,
         }
     }
 }
@@ -639,6 +642,8 @@ pub struct GeneralConfig {
     pub restart_playback: RestartPlayback,
     /// What to do when a Blu-ray is put in a drive.
     pub play_on_insert: PlayOnInsert,
+    /// What choosing a song does while another is playing.
+    pub while_playing: WhilePlaying,
     /// Language of Bloom's own text.
     pub language: Language,
     /// Colour scheme.
@@ -745,6 +750,24 @@ pub enum UnlockDrive {
 
 impl UnlockDrive {
     pub const ALL: [Self; 3] = [Self::Never, Self::Ask, Self::Always];
+}
+
+/// What choosing a song does while another is playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WhilePlaying {
+    /// Play it instead.
+    Play,
+    /// Play it after the songs already queued.
+    #[default]
+    Queue,
+    Ask,
+    /// Carry on with the song playing.
+    Ignore,
+}
+
+impl WhilePlaying {
+    pub const ALL: [Self; 4] = [Self::Play, Self::Queue, Self::Ask, Self::Ignore];
 }
 
 /// What to do when a Blu-ray is put in a drive.
@@ -983,6 +1006,17 @@ mod tests {
         assert!(text.contains("language = \"en-US\""), "{text}");
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.general.language, Language::EnglishUs);
+    }
+
+    #[test]
+    fn songs_chosen_while_playing_are_queued_by_default() {
+        assert_eq!(Config::default().general.while_playing, WhilePlaying::Queue);
+        let parse = |t: &str| toml::from_str::<Config>(t).map(|c| c.general.while_playing);
+        assert_eq!(
+            parse("[general]\nwhile_playing = \"ask\"").unwrap(),
+            WhilePlaying::Ask
+        );
+        assert_eq!(parse("[general]").unwrap(), WhilePlaying::Queue);
     }
 
     #[test]

@@ -427,6 +427,24 @@ settings.sound_output:
   en-GB: "Sound output"
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
+settings.while_playing:
+  en-GB: "When a song is playing"
+settings.while_playing_info:
+  en-GB: "What clicking another song does while one is playing: play it straight away, add it to the queue to play after the songs already queued, ask each time, or carry on with the song playing."
+settings.while_playing.play:
+  en-GB: "Play immediately"
+settings.while_playing.queue:
+  en-GB: "Add to queue"
+settings.while_playing.ask:
+  en-GB: "Ask"
+settings.while_playing.ignore:
+  en-GB: "Ignore"
+music.queued:
+  en-GB: "Added to queue: %{title}"
+settings.normalise:
+  en-GB: "Normalise volume"
+settings.normalise_info:
+  en-GB: "Play every song at the same loudness, so quiet and loud recordings sound alike and you don't need to reach for the volume between them."
 settings.system_default:
   en-GB: "System default"
 settings.not_connected:
@@ -545,6 +563,16 @@ discs.removed:
   en-GB: "The disc was taken out, so playback stopped."
 discs.removed_resume:
   en-GB: "The disc was taken out, so playback stopped. Put it back in to carry on where you left off."
+song_prompt.title:
+  en-GB: "Play this song?"
+song_prompt.detail:
+  en-GB: "“%{title}” is playing."
+song_prompt.play:
+  en-GB: "Play now"
+song_prompt.queue:
+  en-GB: "Add to queue"
+song_prompt.cancel:
+  en-GB: "Cancel"
 insert.title:
   en-GB: "Play this disc?"
 insert.detail:

@@ -34,6 +34,7 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 | Setting | What it does |
 |---|---|
 | **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. |
+| **When a song is playing** | What clicking another song does while one plays: **Play immediately**, **Add to queue** (the default: it plays after the songs already queued), **Ask** (you choose each time) or **Ignore**. |
 | **Blu-ray region** | The region Bloom tells Blu-ray discs it's in. **Automatic** (the default) starts with your country's region; if a disc stops at a region warning, Bloom plays it again in the next region and remembers which one the disc needs. Or choose **A** (the Americas, East Asia), **B** (Europe, Africa, Oceania) or **C** (Central and South Asia, China, Russia). 4K discs have no region. Takes effect the next time you open a disc. |
 | **Unlock drive for 4K discs** | When a 4K disc can't be read because the drive isn't in LibreDrive mode, switch it on with MakeMKV and carry on: **Always**, **Ask** (you choose each time) or **Never**. Needs MakeMKV installed. See [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode). |
 | **AACS key file** and **BD+ files** | Your decryption keys. See [Adding your keys](./keys). |
@@ -64,6 +65,7 @@ Under **Advanced Options**:
 | **Show waveform** | While music plays, draw the track's waveform on the seek bar, turning teal as it plays. On by default. |
 | **Download missing artwork** | When an album has no cover in its folder or files, or an artist has no picture, look for one on [TheAudioDB](https://www.theaudiodb.com). Only album and artist names are sent. On by default. |
 | **Sound output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
+| **Normalise volume** | Play every song at the same loudness, so quiet and loud recordings sound alike. Off by default. Switching it while a song plays takes effect straight away. Films aren't affected. |
 
 ## System
 

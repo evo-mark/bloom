@@ -20,6 +20,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::player::SongChoice;
 use super::settings::select_sized;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView};
@@ -1019,24 +1020,11 @@ fn artist_stats(
         .iter()
         .max_by_key(|(plays, ..)| (plays.count, plays.last_played))
         .map(|(plays, album, track)| {
-            let (song, artist, title, cover) = (
-                (*track).clone(),
-                album.artist.clone(),
-                album.title.clone(),
-                album.cover.clone(),
-            );
+            let choice = song_choice(album, track);
             let row = stat_row("artist-top-song", track.title.clone(), plays.count)
                 .cursor_pointer()
                 .hover(|s| s.text_color(colors().highlight))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.play_track(
-                        song.clone(),
-                        artist.clone(),
-                        title.clone(),
-                        cover.clone(),
-                        cx,
-                    )
-                }));
+                .on_click(cx.listener(move |view, _, _, cx| view.choose_song(choice.clone(), cx)));
             favourite(t!("music.stats.top_song").into(), row)
         });
     let when = |name: SharedString, at: i64| {
@@ -1092,6 +1080,16 @@ fn stat_row(id: &'static str, name: String, plays: u32) -> gpui::Stateful<Div> {
                 .text_color(colors().muted)
                 .child(play_count(plays)),
         )
+}
+
+/// `track` of `album`, to play.
+fn song_choice(album: &AlbumEntry, track: &TrackEntry) -> SongChoice {
+    SongChoice {
+        track: track.clone(),
+        artist: album.artist.clone(),
+        album: album.title.clone(),
+        cover: album.cover.clone(),
+    }
 }
 
 fn play_count(n: u32) -> String {
@@ -1232,12 +1230,7 @@ fn track_row(
     } else {
         number.child(track.number.map(|n| n.to_string()).unwrap_or_default())
     };
-    let (song, artist, title, cover) = (
-        track.clone(),
-        album.artist.clone(),
-        album.title.clone(),
-        album.cover.clone(),
-    );
+    let choice = song_choice(album, track);
     div()
         .id(ElementId::Name(
             format!("track-{}", track.path.display()).into(),
@@ -1253,15 +1246,7 @@ fn track_row(
         .text_sm()
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            view.play_track(
-                song.clone(),
-                artist.clone(),
-                title.clone(),
-                cover.clone(),
-                cx,
-            )
-        }))
+        .on_click(cx.listener(move |view, _, _, cx| view.choose_song(choice.clone(), cx)))
         .child(number)
         .child(
             div()

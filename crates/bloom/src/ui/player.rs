@@ -31,7 +31,6 @@ use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::hover::{self, HoverFilter};
-use super::insert_prompt;
 use super::key_toast::{self, KeyToast};
 use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
@@ -56,10 +55,11 @@ use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
 use super::video_menu::{self, VideoMenuModel};
 use super::*;
+use super::{insert_prompt, song_prompt};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion,
     HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert, RestartPlayback,
-    SKIP_SECS, ScrollAction, Theme, UnlockDrive,
+    SKIP_SECS, ScrollAction, Theme, UnlockDrive, WhilePlaying,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
@@ -339,6 +339,11 @@ pub struct PlayerView {
     /// The song playing (never alongside a film), and what keeps its time
     /// moving on screen.
     song: Option<Song>,
+    /// Songs to play after it, in order.
+    song_queue: std::collections::VecDeque<SongChoice>,
+    /// A song chosen while another plays, waiting for "Play now" or "Add
+    /// to queue" (Settings → Playback → "When a song is playing": Ask).
+    song_prompt: Option<SongChoice>,
     _song_ticker: Option<Task<()>>,
     /// Bumped by each track asked for: one that's overtaken while it opens
     /// is dropped.
@@ -545,6 +550,8 @@ impl PlayerView {
             music_order: None,
             music_nav: Default::default(),
             song: None,
+            song_queue: Default::default(),
+            song_prompt: None,
             _song_ticker: None,
             song_request: 0,
             _library_events,
@@ -784,35 +791,90 @@ impl PlayerView {
 
     pub(super) fn next_chapter(&mut self, cx: &mut Context<Self>) {
         if self.song.is_some() {
-            // Nothing's queued after it yet: "next" ends it.
-            self.stop_song(cx);
+            // On to the next song queued, else that's the end.
+            self.play_next_song(cx);
             return;
         }
         self.send(Command::NextChapter);
         self.controls_activity(cx);
     }
 
-    /// Play a song from the library (opened off the UI thread; the one
+    /// A song was clicked: play it, unless another is playing, when
+    /// Settings → Playback → "When a song is playing" decides.
+    pub(super) fn choose_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
+        if self.song.is_none() {
+            self.play_track(choice, cx);
+            return;
+        }
+        match self.config.general.while_playing {
+            WhilePlaying::Play => self.play_track(choice, cx),
+            WhilePlaying::Queue => self.queue_song(choice, cx),
+            WhilePlaying::Ask => {
+                self.song_prompt = Some(choice);
+                cx.notify();
+            }
+            WhilePlaying::Ignore => {}
+        }
+    }
+
+    /// Play `choice` after the songs already queued.
+    fn queue_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
+        // Nothing playing any more: it's next.
+        if self.song.is_none() {
+            self.play_track(choice, cx);
+            return;
+        }
+        self.show_notice(t!("music.queued", title = choice.track.title), cx);
+        self.song_queue.push_back(choice);
+    }
+
+    /// The "Play this song?" prompt's answer.
+    pub(super) fn answer_song_prompt(&mut self, answer: WhilePlaying, cx: &mut Context<Self>) {
+        let Some(choice) = self.song_prompt.take() else {
+            return;
+        };
+        match answer {
+            WhilePlaying::Play => self.play_track(choice, cx),
+            WhilePlaying::Queue => self.queue_song(choice, cx),
+            WhilePlaying::Ask | WhilePlaying::Ignore => cx.notify(),
+        }
+    }
+
+    /// On to the next song queued (the one playing carries on until it's
+    /// ready), else stop.
+    fn play_next_song(&mut self, cx: &mut Context<Self>) {
+        match self.song_queue.pop_front() {
+            Some(next) => self.play_track(next, cx),
+            None => {
+                // Still waiting for an answer about another song.
+                let prompt = self.song_prompt.take();
+                self.stop_song(cx);
+                self.song_prompt = prompt;
+            }
+        }
+    }
+
+    /// Play a song from the library now (opened off the UI thread; the one
     /// playing carries on until it's ready).
-    pub(super) fn play_track(
-        &mut self,
-        track: TrackEntry,
-        artist: String,
-        album: String,
-        cover: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    fn play_track(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
         if self.source.is_some() {
             return;
         }
+        let SongChoice {
+            track,
+            artist,
+            album,
+            cover,
+        } = choice;
         self.song_request += 1;
         let request = self.song_request;
         let path = track.path.clone();
         let device = self.config.audio.device.clone();
         let gain = self.config.audio.gain();
+        let normalise = self.config.audio.normalise;
         let opening = cx
             .background_executor()
-            .spawn(async move { MusicPlayer::open(&path, device.as_deref(), gain) });
+            .spawn(async move { MusicPlayer::open(&path, device.as_deref(), gain, normalise) });
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             let _ = this.update(cx, |view, cx| {
@@ -839,6 +901,11 @@ impl PlayerView {
                     Err(e) => {
                         tracing::warn!(error = %e, file = %track.path.display(), "can't play");
                         view.show_notice(t!("music.cant_play", title = track.title), cx);
+                        // Came up from the queue after a song ended: on to
+                        // the next.
+                        if view.song.as_ref().is_some_and(|s| s.player.finished()) {
+                            view.play_next_song(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -878,15 +945,26 @@ impl PlayerView {
         .detach();
     }
 
+    /// Settings → Audio → "Normalise volume": the song playing changes
+    /// straight away.
+    pub(super) fn set_normalise(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.audio.normalise = on, cx);
+        if let Some(song) = &mut self.song {
+            song.player.set_normalise(on);
+        }
+    }
+
     /// Settings → Audio → "Show waveform".
     pub(super) fn set_show_waveform(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.audio.waveform = on, cx);
         self.measure_waveform(cx);
     }
 
-    /// Stop the song (if one's playing).
+    /// Stop the song (if one's playing), and forget the queue.
     pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
         self.song_request += 1;
+        self.song_queue.clear();
+        self.song_prompt = None;
         if self.song.take().is_some() {
             self._song_ticker = None;
             self.seek_hover = None;
@@ -937,7 +1015,9 @@ impl PlayerView {
                         return false;
                     };
                     if song.player.finished() {
-                        view.stop_song(cx);
+                        // It stays on screen until the next is ready.
+                        view._song_ticker = None;
+                        view.play_next_song(cx);
                         return false;
                     }
                     if !song.player.paused() {
@@ -2640,6 +2720,7 @@ impl PlayerView {
             || self.reset_confirm
             || self.resume_prompt.is_some()
             || self.insert_prompt.is_some()
+            || self.song_prompt.is_some()
             || self.unlock.is_some()
             || self.disc_picker.is_some()
     }
@@ -2660,6 +2741,8 @@ impl PlayerView {
             self.answer_unlock(false, cx);
         } else if self.insert_prompt.is_some() {
             self.answer_insert(false, cx);
+        } else if self.song_prompt.is_some() {
+            self.answer_song_prompt(WhilePlaying::Ignore, cx);
         } else if self.disc_picker.is_some() {
             self.close_disc_picker(cx);
         } else if self.resume_prompt.is_some() {
@@ -3777,6 +3860,10 @@ impl PlayerView {
         .detach();
     }
 
+    pub(super) fn set_while_playing(&mut self, value: WhilePlaying, cx: &mut Context<Self>) {
+        self.update_config(|c| c.general.while_playing = value, cx);
+    }
+
     pub(super) fn set_play_on_insert(&mut self, value: PlayOnInsert, cx: &mut Context<Self>) {
         self.update_config(|c| c.general.play_on_insert = value, cx);
     }
@@ -4821,6 +4908,16 @@ impl PlayerView {
 /// What the Music tab's order was worked out for: view, sort, snapshot.
 type MusicOrderKey = (MusicView, u8, usize);
 
+/// A song from the library, to play.
+#[derive(Clone)]
+pub(super) struct SongChoice {
+    pub track: TrackEntry,
+    /// Its album's artist and title (what its plays are counted under).
+    pub artist: String,
+    pub album: String,
+    pub cover: Option<PathBuf>,
+}
+
 /// A song playing, and what the controller shows of it.
 struct Song {
     player: MusicPlayer,
@@ -5219,6 +5316,10 @@ impl Render for PlayerView {
             })
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))
+            })
+            .when_some(self.song_prompt.as_ref(), |d, choice| {
+                let playing = self.song.as_ref().map(|s| s.track.title.clone());
+                d.child(song_prompt::dialog(choice, playing, cx))
             })
             .when_some(self.insert_prompt.as_ref(), |d, media| {
                 d.child(insert_prompt::dialog(media, cx))

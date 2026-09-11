@@ -22,6 +22,7 @@ mod settings;
 mod shortcut_editor;
 mod shortcuts;
 mod sidebar;
+mod song_prompt;
 mod theme;
 mod title_bar;
 mod unlock;

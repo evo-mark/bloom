@@ -25,7 +25,7 @@ use crate::config::{
     AUTO_REGION, AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig,
     DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction, Language,
     MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
-    UnlockDrive,
+    UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::screenshot;
@@ -123,6 +123,7 @@ impl SettingsPage {
 /// Identifies which select's option list is open.
 pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
+pub(super) const WHILE_PLAYING: &str = "while-playing";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
@@ -930,6 +931,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     t!("settings.sound_output"),
                     t!("settings.sound_output_info"),
                     output_select(config, audio_devices, open_select == Some(AUDIO_DEVICE), cx),
+                ))
+                .child(setting_row(
+                    "normalise",
+                    t!("settings.normalise"),
+                    t!("settings.normalise_info"),
+                    switch(
+                        "normalise-switch",
+                        config.audio.normalise,
+                        |view, on, cx| view.set_normalise(on, cx),
+                        cx,
+                    ),
                 )),
             SettingsPage::Playback => d
                 .child(setting_row(
@@ -955,6 +967,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         config.general.play_on_insert,
                         open_select == Some(PLAY_ON_INSERT),
                         |view, value, cx| view.set_play_on_insert(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "while-playing",
+                    t!("settings.while_playing"),
+                    t!("settings.while_playing_info"),
+                    select(
+                        WHILE_PLAYING,
+                        &WhilePlaying::ALL.map(|v| (while_playing_label(v), v)),
+                        config.general.while_playing,
+                        open_select == Some(WHILE_PLAYING),
+                        |view, value, cx| view.set_while_playing(value, cx),
                         cx,
                     ),
                 ))
@@ -2230,6 +2255,15 @@ fn play_on_insert_label(value: PlayOnInsert) -> Cow<'static, str> {
         PlayOnInsert::Never => t!("settings.restart.never"),
         PlayOnInsert::Ask => t!("settings.restart.ask"),
         PlayOnInsert::Always => t!("settings.restart.always"),
+    }
+}
+
+fn while_playing_label(value: WhilePlaying) -> Cow<'static, str> {
+    match value {
+        WhilePlaying::Play => t!("settings.while_playing.play"),
+        WhilePlaying::Queue => t!("settings.while_playing.queue"),
+        WhilePlaying::Ask => t!("settings.while_playing.ask"),
+        WhilePlaying::Ignore => t!("settings.while_playing.ignore"),
     }
 }
 

@@ -27,9 +27,11 @@ Click an artist to open their page: their picture moves up to the top, with a se
 Click a track on an artist's page to play it. The track playing is highlighted, and the controller stays at the bottom of the window for as long as it plays, wherever you go in Bloom:
 
 - **Play/Pause** in the middle, or press <kbd>Space</kbd>.
-- **Previous** goes back to the start of the track. **Next** stops it. (There's no queue yet: one track plays at a time.)
+- **Previous** goes back to the start of the track. **Next** skips to the next song in the queue, or stops if there's none.
+
+Clicking another song while one plays adds it to the queue: songs in the queue play in turn, each when the one before ends. To play songs straight away instead, or to be asked each time, change Settings → Media → Playback → **When a song is playing**. Stopping the music, or starting a film, empties the queue.
 - Click the **bar** to jump to any point. It shows the track's waveform, turning teal as it plays (to show a plain bar instead, switch off **Show waveform** in Settings → Media → Audio). Click the length on the right to see the time left instead.
-- **Volume** works as it does for films, and Settings → Media → Audio → **Sound output** chooses the speakers.
+- **Volume** works as it does for films, and Settings → Media → Audio → **Sound output** chooses the speakers. Switch on **Normalise volume** there to play every song at the same loudness.
 
 Media keys and your desktop's media controls work too. <kbd>Esc</kbd> stops the track (after closing an artist's page). Starting a film stops the music.
 

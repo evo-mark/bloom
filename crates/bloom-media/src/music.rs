@@ -2,9 +2,12 @@
 //! through the same output (and clock) as films.
 //!
 //! ```text
-//!  file ──FFmpeg demux + decode──▶ resample ──PCM──▶ device queue (cpal)
-//!        (one thread, a little ahead of the device)       └─▶ clock = position
+//!  file ──FFmpeg demux + decode──▶ [loudnorm] ──▶ resample ──PCM──▶ device queue (cpal)
+//!        (one thread, a little ahead of the device)              └─▶ clock = position
 //! ```
+//!
+//! With volume normalising on, every song is brought to the same loudness
+//! (EBU R128) by FFmpeg's `loudnorm` filter before it's resampled.
 //!
 //! Seeking bumps a generation: queued audio of the old position is
 //! dropped, and decoding carries on from the new one.
@@ -34,7 +37,14 @@ const UNSET: i64 = i64::MIN;
 
 enum Command {
     Seek(Duration),
+    /// Normalise the volume (or stop), from this point.
+    Normalise(bool, Duration),
 }
+
+/// Loudness every song is brought to with normalising on (LUFS: what Apple
+/// Music aims for), its highest peak (dBTP, leaving room so nothing clips)
+/// and loudness range (LU).
+const NORMALISE: &str = "loudnorm=I=-16:TP=-1.5:LRA=11";
 
 /// Shared between the player and its decoder thread.
 #[derive(Default)]
@@ -63,7 +73,13 @@ impl MusicPlayer {
     /// Start playing `path` through `device` (an
     /// [`AudioDevice::id`](crate::AudioDevice); `None`, or a device that's
     /// gone: the system default) at `gain` (0..=1).
-    pub fn open(path: &Path, device: Option<&str>, gain: f32) -> Result<Self, String> {
+    /// `normalise`: bring it to the same loudness as every other song.
+    pub fn open(
+        path: &Path,
+        device: Option<&str>,
+        gain: f32,
+        normalise: bool,
+    ) -> Result<Self, String> {
         ffmpeg::init().map_err(|e| e.to_string())?;
         // Timestamp warnings on ordinary MP3s are noise.
         ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
@@ -88,7 +104,7 @@ impl MusicPlayer {
             std::thread::Builder::new()
                 .name("bloom-music".into())
                 .spawn(move || {
-                    if let Err(e) = decode(input, &queue, &shared, &inbox) {
+                    if let Err(e) = decode(input, &queue, &shared, &inbox, normalise) {
                         tracing::warn!(error = %e, file = %name, "music stopped");
                     }
                     // Whatever happened, there's nothing more to come.
@@ -149,6 +165,14 @@ impl MusicPlayer {
         }
     }
 
+    /// Normalise the volume (or stop), carrying on from the same place.
+    pub fn set_normalise(&mut self, on: bool) {
+        let at = self.position();
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Normalise(on, at));
+        }
+    }
+
     /// Play on another device, carrying on from the same place.
     pub fn set_device(&mut self, device: Option<&str>) {
         if let Err(e) = self.output.switch(device) {
@@ -193,6 +217,7 @@ fn decode(
     queue: &AudioQueue,
     shared: &Shared,
     commands: &Receiver<Command>,
+    mut normalise: bool,
 ) -> Result<(), String> {
     let stream = input
         .streams()
@@ -206,6 +231,7 @@ fn decode(
     let rate = i64::from(queue.format().rate.max(1));
     let channels = usize::from(queue.format().channels).max(1);
     let mut resampler = Resampler::default();
+    let mut normaliser: Option<Normaliser> = None;
     let mut frame = ffmpeg::frame::Audio::empty();
     let mut generation = 0;
     queue.clear(generation);
@@ -229,11 +255,20 @@ fn decode(
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         };
-        if let Some(Command::Seek(to)) = command {
+        let seek = match command {
+            Some(Command::Seek(to)) => Some(to),
+            Some(Command::Normalise(on, at)) => {
+                normalise = on;
+                Some(at)
+            }
+            None => None,
+        };
+        if let Some(to) = seek {
             let ts = (to.as_micros() as i64).rescale((1, 1_000_000), rescale::TIME_BASE);
             input.seek(ts, ..ts).map_err(|e| format!("seek: {e}"))?;
             decoder.flush();
             resampler = Resampler::default();
+            normaliser = None;
             generation += 1;
             queue.clear(generation);
             next = None;
@@ -245,15 +280,20 @@ fn decode(
         let Some((packet_stream, packet)) = input.packets().next() else {
             // Out of packets: drain what the decoder holds.
             let _ = decoder.send_eof();
-            push_frames(
-                &mut decoder,
-                &mut frame,
-                &mut resampler,
+            let mut out = Output {
+                resampler: &mut resampler,
+                normalise: &mut normalise,
+                normaliser: &mut normaliser,
                 queue,
                 shared,
-                (generation, time_base, rate, channels),
-                &mut next,
-            );
+                generation,
+                time_base,
+                rate,
+                channels,
+                next: &mut next,
+            };
+            out.decoded(&mut decoder, &mut frame);
+            out.finish();
             at_end = true;
             shared.ended.store(true, Ordering::Release);
             continue;
@@ -265,49 +305,196 @@ fn decode(
             tracing::trace!(error = %e, "music send_packet");
             continue;
         }
-        push_frames(
-            &mut decoder,
-            &mut frame,
-            &mut resampler,
+        Output {
+            resampler: &mut resampler,
+            normalise: &mut normalise,
+            normaliser: &mut normaliser,
             queue,
             shared,
-            (generation, time_base, rate, channels),
-            &mut next,
-        );
+            generation,
+            time_base,
+            rate,
+            channels,
+            next: &mut next,
+        }
+        .decoded(&mut decoder, &mut frame);
     }
 }
 
-/// Queue every frame the decoder has ready.
-fn push_frames(
-    decoder: &mut ffmpeg::decoder::Audio,
-    frame: &mut ffmpeg::frame::Audio,
-    resampler: &mut Resampler,
-    queue: &AudioQueue,
-    shared: &Shared,
-    (generation, time_base, rate, channels): (u64, ffmpeg::Rational, i64, usize),
-    next: &mut Option<i64>,
-) {
-    while decoder.receive_frame(frame).is_ok() {
-        let pts = frame
-            .timestamp()
-            .or(frame.pts())
-            .map(|t| to_90k(t, time_base))
-            .or(*next)
-            .unwrap_or(0);
-        // The first sample of the file is position 0.
-        let _ = shared
-            .start
-            .compare_exchange(UNSET, pts, Ordering::AcqRel, Ordering::Acquire);
-        let samples = match resampler.run(frame, queue.format()) {
-            Ok(s) if !s.is_empty() => s,
-            Ok(_) => continue,
-            Err(e) => {
-                tracing::warn!(error = %e, "music resample failed");
+/// Where decoded audio goes: through the normaliser (if it's on) and the
+/// resampler into the device queue.
+struct Output<'a> {
+    resampler: &'a mut Resampler,
+    /// Normalising the volume (turned off if the filter can't be made).
+    normalise: &'a mut bool,
+    /// The filter, once a frame has shown what it takes.
+    normaliser: &'a mut Option<Normaliser>,
+    queue: &'a AudioQueue,
+    shared: &'a Shared,
+    generation: u64,
+    time_base: ffmpeg::Rational,
+    rate: i64,
+    channels: usize,
+    /// PTS (90 kHz) of the next sample, for frames without timestamps.
+    next: &'a mut Option<i64>,
+}
+
+impl Output<'_> {
+    /// Queue every frame the decoder has ready.
+    fn decoded(&mut self, decoder: &mut ffmpeg::decoder::Audio, frame: &mut ffmpeg::frame::Audio) {
+        while decoder.receive_frame(frame).is_ok() {
+            let pts = frame
+                .timestamp()
+                .or(frame.pts())
+                .map(|t| to_90k(t, self.time_base))
+                .or(*self.next)
+                .unwrap_or(0);
+            // The first sample of the file is position 0.
+            let _ =
+                self.shared
+                    .start
+                    .compare_exchange(UNSET, pts, Ordering::AcqRel, Ordering::Acquire);
+            if !*self.normalise {
+                self.play(frame, pts);
                 continue;
             }
+            if !self.normaliser.as_ref().is_some_and(|n| n.fits(frame)) {
+                // Anything held back by one for another format is lost.
+                match Normaliser::new(frame, pts) {
+                    Ok(n) => *self.normaliser = Some(n),
+                    Err(e) => {
+                        // Play it as it is rather than not at all.
+                        tracing::warn!(error = %e, "can't normalise volume");
+                        *self.normalise = false;
+                        *self.normaliser = None;
+                        self.play(frame, pts);
+                        continue;
+                    }
+                }
+            }
+            let normaliser = self.normaliser.as_mut().expect("made above");
+            if let Err(e) = normaliser.push(frame) {
+                tracing::warn!(error = %e, "volume normalising failed");
+            }
+            self.drain();
+        }
+    }
+
+    /// The end of the file: out with what the normaliser holds back.
+    fn finish(&mut self) {
+        if let Some(normaliser) = self.normaliser.as_mut().filter(|_| *self.normalise) {
+            let _ = normaliser.flush();
+            self.drain();
+        }
+    }
+
+    /// Play whatever the normaliser has ready.
+    fn drain(&mut self) {
+        let mut out = ffmpeg::frame::Audio::empty();
+        loop {
+            let Some(normaliser) = self.normaliser.as_mut() else {
+                return;
+            };
+            let Some(pts) = normaliser.pull(&mut out) else {
+                return;
+            };
+            self.play(&out, pts);
+        }
+    }
+
+    /// Resample `frame` (which starts at `pts`) and queue it.
+    fn play(&mut self, frame: &ffmpeg::frame::Audio, pts: i64) {
+        let samples = match self.resampler.run(frame, self.queue.format()) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "music resample failed");
+                return;
+            }
         };
-        *next = Some(pts + (samples.len() / channels) as i64 * 90_000 / rate);
-        queue.push(generation, pts, samples);
+        *self.next = Some(pts + (samples.len() / self.channels) as i64 * 90_000 / self.rate);
+        self.queue.push(self.generation, pts, samples);
+    }
+}
+
+/// FFmpeg's `loudnorm` filter ([`NORMALISE`]), for audio of one format. It
+/// holds a few seconds back to look ahead, so what comes out is timed by
+/// counting samples from where the first went in.
+struct Normaliser {
+    graph: ffmpeg::filter::Graph,
+    /// What it was made for: sample format, channels, rate.
+    takes: (ffmpeg::format::Sample, i32, u32),
+    /// PTS (90 kHz) of the first sample in.
+    start: i64,
+    /// Samples in and out so far.
+    fed: i64,
+    out: i64,
+}
+
+impl Normaliser {
+    fn new(frame: &ffmpeg::frame::Audio, start: i64) -> Result<Self, ffmpeg::Error> {
+        let layout = frame.channel_layout();
+        let channels = if layout.channels() > 0 {
+            layout.channels()
+        } else {
+            i32::from(frame.channels())
+        };
+        let layout = if layout.bits() != 0 {
+            format!("channel_layout=0x{:x}", layout.bits())
+        } else {
+            format!("channels={channels}")
+        };
+        let rate = frame.rate().max(1);
+        let args = format!(
+            "time_base=1/{rate}:sample_rate={rate}:sample_fmt={}:{layout}",
+            frame.format().name()
+        );
+        let mut graph = ffmpeg::filter::Graph::new();
+        let source = ffmpeg::filter::find("abuffer").ok_or(ffmpeg::Error::FilterNotFound)?;
+        let sink = ffmpeg::filter::find("abuffersink").ok_or(ffmpeg::Error::FilterNotFound)?;
+        graph.add(&source, "in", &args)?;
+        graph.add(&sink, "out", "")?;
+        graph.output("in", 0)?.input("out", 0)?.parse(NORMALISE)?;
+        graph.validate()?;
+        Ok(Self {
+            graph,
+            takes: (frame.format(), channels, rate),
+            start,
+            fed: 0,
+            out: 0,
+        })
+    }
+
+    /// It takes audio like `frame`.
+    fn fits(&self, frame: &ffmpeg::frame::Audio) -> bool {
+        let channels = match frame.channel_layout().channels() {
+            0 => i32::from(frame.channels()),
+            n => n,
+        };
+        self.takes == (frame.format(), channels, frame.rate().max(1))
+    }
+
+    fn push(&mut self, frame: &mut ffmpeg::frame::Audio) -> Result<(), ffmpeg::Error> {
+        // Its own clock: samples since it started.
+        frame.set_pts(Some(self.fed));
+        self.fed += frame.samples() as i64;
+        let mut source = self.graph.get("in").ok_or(ffmpeg::Error::Bug)?;
+        source.source().add(frame)
+    }
+
+    fn flush(&mut self) -> Result<(), ffmpeg::Error> {
+        let mut source = self.graph.get("in").ok_or(ffmpeg::Error::Bug)?;
+        source.source().flush()
+    }
+
+    /// The next normalised audio, and the PTS (90 kHz) it starts at.
+    fn pull(&mut self, frame: &mut ffmpeg::frame::Audio) -> Option<i64> {
+        let mut sink = self.graph.get("out")?;
+        sink.sink().frame(frame).ok()?;
+        let rate = i64::from(frame.rate().max(1));
+        let pts = self.start + self.out * 90_000 / rate;
+        self.out += frame.samples() as i64;
+        Some(pts)
     }
 }
 
@@ -407,6 +594,51 @@ const WAVEFORM_RANGE: f32 = 0.4;
 mod tests {
     use super::*;
 
+    /// RMS of 20 s of a 440 Hz tone at `level` after normalising (the last
+    /// 10 s, once it's settled), at 48 kHz.
+    fn normalised_rms(level: f32) -> f32 {
+        ffmpeg::init().unwrap();
+        use ffmpeg::format::{Sample, sample::Type};
+        let rate = 48_000;
+        let layout = ffmpeg::ChannelLayout::MONO;
+        let mut normaliser = None::<Normaliser>;
+        let mut resampler = Resampler::default();
+        let out_format = OutputFormat { rate, channels: 1 };
+        let mut heard = Vec::new();
+        let mut take = |normaliser: &mut Normaliser, heard: &mut Vec<f32>| {
+            let mut out = ffmpeg::frame::Audio::empty();
+            while normaliser.pull(&mut out).is_some() {
+                heard.extend(resampler.run(&out, out_format).unwrap());
+            }
+        };
+        for block in 0..20 * rate / 1024 {
+            let mut frame = ffmpeg::frame::Audio::new(Sample::F32(Type::Packed), 1024, layout);
+            frame.set_rate(rate);
+            for (i, x) in frame.plane_mut::<f32>(0).iter_mut().enumerate() {
+                let t = (block * 1024 + i as u32) as f32 / rate as f32;
+                *x = level * (t * 440.0 * std::f32::consts::TAU).sin();
+            }
+            let n = normaliser.get_or_insert_with(|| Normaliser::new(&frame, 0).unwrap());
+            n.push(&mut frame).unwrap();
+            take(n, &mut heard);
+        }
+        let n = normaliser.as_mut().unwrap();
+        n.flush().unwrap();
+        take(n, &mut heard);
+        assert!(heard.len() > 19 * rate as usize, "all of it comes out");
+        let tail = &heard[heard.len() - 10 * rate as usize..];
+        (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn normalising_evens_out_loudness() {
+        // −30 dBFS and −6 dBFS: 24 dB apart (16 times) going in.
+        let (quiet, loud) = (normalised_rms(0.0316), normalised_rms(0.5));
+        let apart = 20.0 * (loud / quiet).log10();
+        assert!(apart.abs() < 1.5, "{apart:.1} dB apart after normalising");
+        assert!(loud < 0.5, "the loud one is turned down");
+    }
+
     #[test]
     fn levels_are_scaled_to_the_loudest_slice() {
         let n = WAVEFORM_BLOCK as f32;
@@ -447,7 +679,7 @@ mod tests {
         let Some(path) = std::env::var_os("BLOOM_MUSIC") else {
             return;
         };
-        let mut player = MusicPlayer::open(Path::new(&path), None, 0.0).expect("opens");
+        let mut player = MusicPlayer::open(Path::new(&path), None, 0.0, false).expect("opens");
         let duration = player.duration().expect("a length");
         std::thread::sleep(Duration::from_millis(1500));
         let at = player.position();
