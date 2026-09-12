@@ -944,6 +944,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ),
                 )),
             SettingsPage::Playback => d
+                .child(section_heading(t!("settings.starting_playback")))
                 .child(setting_row(
                     "restart-playback",
                     t!("settings.restart_playback"),
@@ -983,6 +984,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
+                .child(section_heading(t!("settings.bluray_discs")))
                 .child(setting_row(
                     "region",
                     t!("settings.region"),

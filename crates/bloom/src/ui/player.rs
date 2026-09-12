@@ -41,6 +41,7 @@ use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edi
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
 use super::previews::SeekPreviews;
+use super::queue_panel::{QueueEntry, QueueKind, QueueModel};
 use super::quick_menu::{self, QuickMenu};
 use super::resume_prompt;
 use super::settings::{
@@ -55,7 +56,7 @@ use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
 use super::video_menu::{self, VideoMenuModel};
 use super::*;
-use super::{insert_prompt, song_prompt};
+use super::{insert_prompt, play_prompt};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, DoubleClickAction, HistoryExclusion,
     HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert, RestartPlayback,
@@ -341,9 +342,17 @@ pub struct PlayerView {
     song: Option<Song>,
     /// Songs to play after it, in order.
     song_queue: std::collections::VecDeque<SongChoice>,
-    /// A song chosen while another plays, waiting for "Play now" or "Add
-    /// to queue" (Settings → Playback → "When a song is playing": Ask).
-    song_prompt: Option<SongChoice>,
+    /// Discs and folders to play after the film.
+    video_queue: std::collections::VecDeque<VideoChoice>,
+    /// Something chosen while something of its kind plays, waiting for
+    /// "Play now" or "Add to queue" (Settings → Playback → "When something
+    /// is playing": Ask).
+    play_prompt: Option<PlayChoice>,
+    /// The queue panel is open.
+    queue_open: bool,
+    /// The playlist of a film that's played to near its end (see
+    /// [`Self::watch_for_film_end`]).
+    film_ending: Option<u32>,
     _song_ticker: Option<Task<()>>,
     /// Bumped by each track asked for: one that's overtaken while it opens
     /// is dropped.
@@ -551,7 +560,10 @@ impl PlayerView {
             music_nav: Default::default(),
             song: None,
             song_queue: Default::default(),
-            song_prompt: None,
+            video_queue: Default::default(),
+            play_prompt: None,
+            queue_open: false,
+            film_ending: None,
             _song_ticker: None,
             song_request: 0,
             _library_events,
@@ -804,38 +816,69 @@ impl PlayerView {
     pub(super) fn choose_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
         if self.song.is_none() {
             self.play_track(choice, cx);
+        } else {
+            self.choose_while_playing(PlayChoice::Song(choice), cx);
+        }
+    }
+
+    /// A disc or folder was chosen (Open Disc, Open Folder, a recent item):
+    /// open it, unless a film is playing, when Settings → Playback → "When
+    /// something is playing" decides.
+    fn choose_video(&mut self, path: PathBuf, start: StartMode, cx: &mut Context<Self>) {
+        if self.source.is_none() {
+            self.open(path, start, cx);
             return;
         }
+        let title = self.video_name(&path);
+        self.choose_while_playing(PlayChoice::Video(VideoChoice { path, start, title }), cx);
+    }
+
+    /// Something was chosen while something of its kind plays.
+    fn choose_while_playing(&mut self, choice: PlayChoice, cx: &mut Context<Self>) {
         match self.config.general.while_playing {
-            WhilePlaying::Play => self.play_track(choice, cx),
-            WhilePlaying::Queue => self.queue_song(choice, cx),
+            WhilePlaying::Play => self.play_choice(choice, cx),
+            WhilePlaying::Queue => self.queue_choice(choice, cx),
             WhilePlaying::Ask => {
-                self.song_prompt = Some(choice);
+                self.play_prompt = Some(choice);
                 cx.notify();
             }
             WhilePlaying::Ignore => {}
         }
     }
 
-    /// Play `choice` after the songs already queued.
-    fn queue_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
-        // Nothing playing any more: it's next.
-        if self.song.is_none() {
-            self.play_track(choice, cx);
-            return;
+    fn play_choice(&mut self, choice: PlayChoice, cx: &mut Context<Self>) {
+        match choice {
+            PlayChoice::Song(song) => self.play_track(song, cx),
+            PlayChoice::Video(video) => self.open(video.path, video.start, cx),
         }
-        self.show_notice(t!("music.queued", title = choice.track.title), cx);
-        self.song_queue.push_back(choice);
     }
 
-    /// The "Play this song?" prompt's answer.
-    pub(super) fn answer_song_prompt(&mut self, answer: WhilePlaying, cx: &mut Context<Self>) {
-        let Some(choice) = self.song_prompt.take() else {
+    /// Play `choice` after the others of its kind already queued (or now,
+    /// if nothing of its kind is playing any more).
+    fn queue_choice(&mut self, choice: PlayChoice, cx: &mut Context<Self>) {
+        let playing = match &choice {
+            PlayChoice::Song(_) => self.song.is_some(),
+            PlayChoice::Video(_) => self.source.is_some(),
+        };
+        if !playing {
+            self.play_choice(choice, cx);
+            return;
+        }
+        self.show_notice(t!("queue.added", title = choice.title()), cx);
+        match choice {
+            PlayChoice::Song(song) => self.song_queue.push_back(song),
+            PlayChoice::Video(video) => self.video_queue.push_back(video),
+        }
+    }
+
+    /// The "Play this?" prompt's answer.
+    pub(super) fn answer_play_prompt(&mut self, answer: WhilePlaying, cx: &mut Context<Self>) {
+        let Some(choice) = self.play_prompt.take() else {
             return;
         };
         match answer {
-            WhilePlaying::Play => self.play_track(choice, cx),
-            WhilePlaying::Queue => self.queue_song(choice, cx),
+            WhilePlaying::Play => self.play_choice(choice, cx),
+            WhilePlaying::Queue => self.queue_choice(choice, cx),
             WhilePlaying::Ask | WhilePlaying::Ignore => cx.notify(),
         }
     }
@@ -847,11 +890,202 @@ impl PlayerView {
             Some(next) => self.play_track(next, cx),
             None => {
                 // Still waiting for an answer about another song.
-                let prompt = self.song_prompt.take();
+                let prompt = self.play_prompt.take();
                 self.stop_song(cx);
-                self.song_prompt = prompt;
+                self.play_prompt = prompt;
             }
         }
+    }
+
+    /// The film's finished: on to the next disc or folder queued, if any
+    /// (else the disc carries on to its menu, as discs do).
+    fn play_next_video(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.video_queue.pop_front() {
+            tracing::info!(next = %next.path.display(), "film finished: playing the next queued");
+            self.open(next.path, next.start, cx);
+        }
+    }
+
+    /// What to call a disc or folder: its name in the history, else the
+    /// label of the disc in that drive, else the folder's name.
+    fn video_name(&self, path: &Path) -> String {
+        self.recent
+            .entries()
+            .iter()
+            .find(|e| e.source == path)
+            .and_then(|e| e.name.clone())
+            .or_else(|| {
+                let (label, _) = self.disc_probes.get(path)?;
+                let media = DriveMedia {
+                    device: path.to_path_buf(),
+                    label: label.clone(),
+                };
+                label.is_some().then(|| media.display_name())
+            })
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    /// A film near the end of a feature-length title: once the disc moves
+    /// on from it (to its menu, or another title), the film's over.
+    fn watch_for_film_end(&mut self, at: PlaybackPosition) {
+        if self
+            .playlist
+            .as_ref()
+            .is_some_and(|p| near_film_end(p.playlist, p.duration, at))
+        {
+            self.film_ending = Some(at.playlist);
+        }
+    }
+
+    /// The disc moved on (`to` another playlist, if known): was that the
+    /// end of the film?
+    fn film_moved_on(&mut self, to: Option<u32>, cx: &mut Context<Self>) {
+        if self.film_ending.is_none() || to.is_some() && to == self.film_ending {
+            return;
+        }
+        self.film_ending = None;
+        if !self.video_queue.is_empty() {
+            // Not from inside the engine's event handling, which opening
+            // another disc ends.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |view, cx| view.play_next_video(cx));
+            })
+            .detach();
+        }
+    }
+
+    /// The queue showing: songs while music plays, else discs and folders
+    /// while a film does.
+    fn queue_kind(&self) -> Option<QueueKind> {
+        if self.source.is_some() {
+            Some(QueueKind::Videos)
+        } else if self.song.is_some() {
+            Some(QueueKind::Music)
+        } else {
+            None
+        }
+    }
+
+    fn queue_len(&self) -> usize {
+        match self.queue_kind() {
+            Some(QueueKind::Music) => self.song_queue.len(),
+            Some(QueueKind::Videos) => self.video_queue.len(),
+            None => 0,
+        }
+    }
+
+    /// The controller's queue button.
+    pub(super) fn toggle_queue(&mut self, cx: &mut Context<Self>) {
+        self.queue_open = !self.queue_open;
+        if self.queue_open {
+            self.media_menu = None;
+        }
+        self.controls.pinned = self.queue_open;
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_queue(&mut self, cx: &mut Context<Self>) {
+        self.queue_open = false;
+        self.controls.pinned = false;
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    /// What the queue panel shows.
+    fn queue_model(&self) -> Option<QueueModel> {
+        let kind = self.queue_kind().filter(|_| self.queue_open)?;
+        let (now, items) = match kind {
+            QueueKind::Music => {
+                let now = self.song.as_ref().map(|s| QueueEntry {
+                    title: s.track.title.clone().into(),
+                    detail: Some(s.artist.clone().into()),
+                    cover: s.cover.clone(),
+                });
+                let items = self
+                    .song_queue
+                    .iter()
+                    .map(|s| QueueEntry {
+                        title: s.track.title.clone().into(),
+                        detail: Some(s.artist.clone().into()),
+                        cover: s.cover.clone(),
+                    })
+                    .collect();
+                (now, items)
+            }
+            QueueKind::Videos => {
+                let now = Some(QueueEntry {
+                    title: self.now_playing_title().into(),
+                    detail: None,
+                    cover: None,
+                });
+                let items = self
+                    .video_queue
+                    .iter()
+                    .map(|v| QueueEntry {
+                        title: v.title.clone().into(),
+                        detail: None,
+                        cover: None,
+                    })
+                    .collect();
+                (now, items)
+            }
+        };
+        Some(QueueModel { kind, now, items })
+    }
+
+    /// Queue panel → play: the `i`th queued now (the rest stay queued).
+    pub(super) fn play_from_queue(&mut self, i: usize, cx: &mut Context<Self>) {
+        let choice = match self.queue_kind() {
+            Some(QueueKind::Music) => self.song_queue.remove(i).map(PlayChoice::Song),
+            Some(QueueKind::Videos) => self.video_queue.remove(i).map(PlayChoice::Video),
+            None => None,
+        };
+        if let Some(choice) = choice {
+            self.close_queue(cx);
+            self.play_choice(choice, cx);
+        }
+    }
+
+    /// Queue panel → up (`by` -1) or down (1).
+    pub(super) fn move_in_queue(&mut self, i: usize, by: isize, cx: &mut Context<Self>) {
+        fn shift<T>(queue: &mut std::collections::VecDeque<T>, i: usize, by: isize) {
+            let j = i.checked_add_signed(by).filter(|&j| j < queue.len());
+            if let Some(j) = j.filter(|_| i < queue.len()) {
+                queue.swap(i, j);
+            }
+        }
+        match self.queue_kind() {
+            Some(QueueKind::Music) => shift(&mut self.song_queue, i, by),
+            Some(QueueKind::Videos) => shift(&mut self.video_queue, i, by),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Queue panel → remove.
+    pub(super) fn remove_from_queue(&mut self, i: usize, cx: &mut Context<Self>) {
+        match self.queue_kind() {
+            Some(QueueKind::Music) => {
+                self.song_queue.remove(i);
+            }
+            Some(QueueKind::Videos) => {
+                self.video_queue.remove(i);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Queue panel → Clear.
+    pub(super) fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        match self.queue_kind() {
+            Some(QueueKind::Music) => self.song_queue.clear(),
+            Some(QueueKind::Videos) => self.video_queue.clear(),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// Play a song from the library now (opened off the UI thread; the one
@@ -964,7 +1198,12 @@ impl PlayerView {
     pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
         self.song_request += 1;
         self.song_queue.clear();
-        self.song_prompt = None;
+        if matches!(self.play_prompt, Some(PlayChoice::Song(_))) {
+            self.play_prompt = None;
+        }
+        if self.source.is_none() {
+            self.queue_open = false;
+        }
         if self.song.take().is_some() {
             self._song_ticker = None;
             self.seek_hover = None;
@@ -1096,6 +1335,8 @@ impl PlayerView {
             subtitles_on: false,
             secondary_on: false,
             media_menu: None,
+            queued: self.queue_len(),
+            queue: self.queue_model(),
         };
         Some(
             div()
@@ -1553,6 +1794,7 @@ impl PlayerView {
             Some((a, _)) if a == anchor => None,
             _ => Some((anchor, tab)),
         };
+        self.queue_open = false;
         // Opening shows the tab straight away; only switches slide. Keep the
         // counter so a later switch never reuses a finished animation's id.
         self.media_transition = self.media_transition.map(|(_, g)| (tab, g));
@@ -2193,7 +2435,7 @@ impl PlayerView {
     pub(super) fn open_recent(&mut self, item: &RecentItem, cx: &mut Context<Self>) {
         self.quick_menu = None;
         let start = item.resume.map_or(StartMode::FirstPlay, StartMode::Resume);
-        self.open(item.source.clone(), start, cx);
+        self.choose_video(item.source.clone(), start, cx);
     }
 
     /// Up to five recent sources other than the one playing (none when
@@ -2240,6 +2482,11 @@ impl PlayerView {
         if self.source.is_none() && self.song.is_some() {
             self.stop_song(cx);
             return;
+        }
+        // Stopping the film stops what was to follow it.
+        self.video_queue.clear();
+        if matches!(self.play_prompt, Some(PlayChoice::Video(_))) {
+            self.play_prompt = None;
         }
         self.reset(cx);
         if let Some(path) = &self.session_path {
@@ -2720,7 +2967,8 @@ impl PlayerView {
             || self.reset_confirm
             || self.resume_prompt.is_some()
             || self.insert_prompt.is_some()
-            || self.song_prompt.is_some()
+            || self.play_prompt.is_some()
+            || self.queue_open
             || self.unlock.is_some()
             || self.disc_picker.is_some()
     }
@@ -2741,8 +2989,10 @@ impl PlayerView {
             self.answer_unlock(false, cx);
         } else if self.insert_prompt.is_some() {
             self.answer_insert(false, cx);
-        } else if self.song_prompt.is_some() {
-            self.answer_song_prompt(WhilePlaying::Ignore, cx);
+        } else if self.play_prompt.is_some() {
+            self.answer_play_prompt(WhilePlaying::Ignore, cx);
+        } else if self.queue_open {
+            self.close_queue(cx);
         } else if self.disc_picker.is_some() {
             self.close_disc_picker(cx);
         } else if self.resume_prompt.is_some() {
@@ -3822,7 +4072,7 @@ impl PlayerView {
             return;
         }
         let start = resume.map_or(StartMode::FirstPlay, StartMode::Resume);
-        self.open(device.to_path_buf(), start, cx);
+        self.choose_video(device.to_path_buf(), start, cx);
     }
 
     /// "Open Disc" → Eject. Stops playback first if it's this drive's.
@@ -3916,6 +4166,8 @@ impl PlayerView {
     /// Stop playback and clear all playback state.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.engine = None; // joins the engine thread
+        self.film_ending = None;
+        self.queue_open = false;
         self.position = None;
         self.streams = Streams::default();
         self.secondary = None;
@@ -3967,8 +4219,10 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
                 if let Some(path) = paths.into_iter().next() {
-                    this.update(cx, |view, cx| view.open(path, StartMode::FirstPlay, cx))
-                        .ok();
+                    this.update(cx, |view, cx| {
+                        view.choose_video(path, StartMode::FirstPlay, cx)
+                    })
+                    .ok();
                 }
             }
         })
@@ -4013,6 +4267,9 @@ impl PlayerView {
                 }
             }
             EngineEvent::Navigation(nav) => {
+                if matches!(nav, Event::Title(_) | Event::EndOfTitle) {
+                    self.film_moved_on(None, cx);
+                }
                 match nav {
                     Event::Title(t) => {
                         self.nav.title = Some(t);
@@ -4047,6 +4304,7 @@ impl PlayerView {
             EngineEvent::CannotDecrypt => self.cannot_decrypt(cx),
             EngineEvent::RegionWarning => self.region_warning(cx),
             EngineEvent::Playlist(info) => {
+                self.film_moved_on(Some(info.playlist), cx);
                 self.start_previews(&info, cx);
                 self.playlist = Some(info);
             }
@@ -4079,6 +4337,7 @@ impl PlayerView {
                 self.paused = p;
             }
             EngineEvent::Position(p) => {
+                self.watch_for_film_end(p);
                 self.position = Some(p);
                 self.clock = Some((p.time, Instant::now()));
                 if let Some(source) = &self.source
@@ -4900,6 +5159,8 @@ impl PlayerView {
             media_menu: self
                 .media_menu
                 .map(|(anchor, tab)| (anchor, self.media_menu_model(tab))),
+            queued: self.queue_len(),
+            queue: self.queue_model(),
         };
         Some(controls::controller(model, visibility, cx))
     }
@@ -4907,6 +5168,41 @@ impl PlayerView {
 
 /// What the Music tab's order was worked out for: view, sort, snapshot.
 type MusicOrderKey = (MusicView, u8, usize);
+
+/// A song or video chosen while something of its kind plays.
+pub(super) enum PlayChoice {
+    Song(SongChoice),
+    Video(VideoChoice),
+}
+
+impl PlayChoice {
+    pub(super) fn title(&self) -> String {
+        match self {
+            Self::Song(song) => song.track.title.clone(),
+            Self::Video(video) => video.title.clone(),
+        }
+    }
+}
+
+/// A disc or folder, to play.
+pub(super) struct VideoChoice {
+    pub path: PathBuf,
+    pub start: StartMode,
+    /// What the queue and prompts call it.
+    pub title: String,
+}
+
+/// A title this long or longer is a film (not an extra or a trailer).
+const FEATURE_LENGTH: Duration = Duration::from_secs(20 * 60);
+/// Playing to within this of a film's end is watching it to the end (the
+/// rest is credits).
+const FILM_END_MARGIN: Duration = Duration::from_secs(60);
+
+/// `at` is within [`FILM_END_MARGIN`] of the end of `playlist` (`length`
+/// long), and that's a film.
+fn near_film_end(playlist: u32, length: Duration, at: PlaybackPosition) -> bool {
+    playlist == at.playlist && length >= FEATURE_LENGTH && at.time + FILM_END_MARGIN >= length
+}
 
 /// A song from the library, to play.
 #[derive(Clone)]
@@ -5267,6 +5563,14 @@ impl Render for PlayerView {
                     cx,
                 ))
             })
+            .when(self.queue_open, |d| {
+                d.child(overlay::backdrop(
+                    "queue-backdrop",
+                    false,
+                    |view, cx| view.close_queue(cx),
+                    cx,
+                ))
+            })
             // Invisible layer so a click outside the video's menu closes it
             // without reaching the disc menu (the menu itself draws above).
             // Right-clicking elsewhere on the video moves the menu there.
@@ -5317,9 +5621,12 @@ impl Render for PlayerView {
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))
             })
-            .when_some(self.song_prompt.as_ref(), |d, choice| {
-                let playing = self.song.as_ref().map(|s| s.track.title.clone());
-                d.child(song_prompt::dialog(choice, playing, cx))
+            .when_some(self.play_prompt.as_ref(), |d, choice| {
+                let playing = match choice {
+                    PlayChoice::Song(_) => self.song.as_ref().map(|s| s.track.title.clone()),
+                    PlayChoice::Video(_) => self.source.is_some().then(|| self.now_playing_title()),
+                };
+                d.child(play_prompt::dialog(choice, playing, cx))
             })
             .when_some(self.insert_prompt.as_ref(), |d, media| {
                 d.child(insert_prompt::dialog(media, cx))
@@ -5355,5 +5662,29 @@ fn plane_index(plane: Plane) -> usize {
     match plane {
         Plane::Pg => 0,
         Plane::Ig => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_film_ends_near_the_end_of_a_feature() {
+        let at = |playlist, mins: u64, secs: u64| PlaybackPosition {
+            title: 1,
+            playlist,
+            time: Duration::from_secs(mins * 60 + secs),
+        };
+        let film = Duration::from_secs(2 * 3600);
+        assert!(near_film_end(800, film, at(800, 119, 10)), "in the credits");
+        assert!(!near_film_end(800, film, at(800, 100, 0)), "still watching");
+        assert!(
+            !near_film_end(800, film, at(801, 119, 30)),
+            "another playlist"
+        );
+        // A trailer or extra isn't a film.
+        let trailer = Duration::from_secs(150);
+        assert!(!near_film_end(5, trailer, at(5, 2, 20)));
     }
 }

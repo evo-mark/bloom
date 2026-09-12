@@ -428,9 +428,13 @@ settings.sound_output:
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
 settings.while_playing:
-  en-GB: "When a song is playing"
+  en-GB: "When something is playing"
 settings.while_playing_info:
-  en-GB: "What clicking another song does while one is playing: play it straight away, add it to the queue to play after the songs already queued, ask each time, or carry on with the song playing."
+  en-GB: "What choosing another song while one plays, or another disc or folder while a film plays, does: play it straight away, add it to the queue to play next (after anything already queued), ask each time, or carry on with what's playing."
+settings.starting_playback:
+  en-GB: "Starting playback"
+settings.bluray_discs:
+  en-GB: "Blu-ray discs"
 settings.while_playing.play:
   en-GB: "Play immediately"
 settings.while_playing.queue:
@@ -439,8 +443,34 @@ settings.while_playing.ask:
   en-GB: "Ask"
 settings.while_playing.ignore:
   en-GB: "Ignore"
-music.queued:
+queue.added:
   en-GB: "Added to queue: %{title}"
+queue.button:
+  en-GB: "Queue"
+queue.music:
+  en-GB: "Music queue"
+queue.videos:
+  en-GB: "Video queue"
+queue.clear:
+  en-GB: "Clear"
+queue.now_playing:
+  en-GB: "Now playing"
+queue.up_next:
+  en-GB: "Up next"
+queue.up_next_count:
+  en-GB: "Up next · %{count}"
+queue.empty_music:
+  en-GB: "Nothing queued. Click another song while this one plays to play it next."
+queue.empty_videos:
+  en-GB: "Nothing queued. Open another disc or folder while this film plays to watch it next."
+queue.play_now:
+  en-GB: "Play now"
+queue.move_up:
+  en-GB: "Move up"
+queue.move_down:
+  en-GB: "Move down"
+queue.remove:
+  en-GB: "Remove from queue"
 settings.normalise:
   en-GB: "Normalise volume"
 settings.normalise_info:
@@ -563,15 +593,17 @@ discs.removed:
   en-GB: "The disc was taken out, so playback stopped."
 discs.removed_resume:
   en-GB: "The disc was taken out, so playback stopped. Put it back in to carry on where you left off."
-song_prompt.title:
+play_prompt.title_song:
   en-GB: "Play this song?"
-song_prompt.detail:
+play_prompt.title_video:
+  en-GB: "Play this now?"
+play_prompt.detail:
   en-GB: "“%{title}” is playing."
-song_prompt.play:
+play_prompt.play:
   en-GB: "Play now"
-song_prompt.queue:
+play_prompt.queue:
   en-GB: "Add to queue"
-song_prompt.cancel:
+play_prompt.cancel:
   en-GB: "Cancel"
 insert.title:
   en-GB: "Play this disc?"

@@ -17,6 +17,7 @@ use gpui::{
 use super::PlayerView;
 use super::media_menu::{self, MediaAnchor, MediaMenuModel, MediaTab};
 use super::player::format_time;
+use super::queue_panel::{self, QueueModel};
 use super::theme::colors;
 
 /// Shortest idle time before hiding: tells "the pointer stopped" apart
@@ -191,6 +192,10 @@ pub(super) struct ControlsModel<'a> {
     pub secondary_on: bool,
     /// The open media popover and the button it hangs from.
     pub media_menu: Option<(MediaAnchor, MediaMenuModel)>,
+    /// How many songs or videos are queued after this one.
+    pub queued: usize,
+    /// The queue panel, when open.
+    pub queue: Option<QueueModel>,
 }
 
 /// Height of every control in the bar (buttons, seek bar).
@@ -324,8 +329,7 @@ pub(super) fn controller(
             // Not wired up yet.
             .child(icon_button("playback-settings", "icons/settings.svg", 20.))
         })
-        // Not wired up yet.
-        .child(icon_button("queue", "icons/queue.svg", 20.));
+        .child(queue_button(model.queued, model.queue, cx));
 
     div()
         .id("controls")
@@ -488,6 +492,26 @@ fn media_button(
             },
         )
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_media_menu(anchor, tab, cx))),
+    )
+}
+
+/// The queue button (teal while something's queued), with its panel above
+/// it when open.
+fn queue_button(queued: usize, open: Option<QueueModel>, cx: &mut Context<PlayerView>) -> Div {
+    let panel = open.map(|model| queue_panel::popover(model, ROW_H, cx));
+    div().flex().flex_col().children(panel).child(
+        icon_button_tinted(
+            "queue",
+            "icons/queue.svg",
+            20.,
+            if queued > 0 {
+                colors().highlight
+            } else {
+                colors().overlay_text
+            },
+        )
+        .tooltip(super::overlay::tooltip(t!("queue.button")))
+        .on_click(cx.listener(|view, _, _, cx| view.toggle_queue(cx))),
     )
 }
 
