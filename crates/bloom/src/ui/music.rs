@@ -1089,6 +1089,8 @@ fn song_choice(album: &AlbumEntry, track: &TrackEntry) -> SongChoice {
         artist: album.artist.clone(),
         album: album.title.clone(),
         cover: album.cover.clone(),
+        album_key: Some(album.key.clone()),
+        from_album: false,
     }
 }
 

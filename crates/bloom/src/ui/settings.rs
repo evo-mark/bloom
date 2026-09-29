@@ -984,6 +984,18 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
+                .child(section_heading(t!("settings.music_playback")))
+                .child(setting_row(
+                    "queue-album",
+                    t!("settings.queue_album"),
+                    t!("settings.queue_album_info"),
+                    switch(
+                        "queue-album-switch",
+                        config.general.queue_album,
+                        |view, on, cx| view.set_queue_album(on, cx),
+                        cx,
+                    ),
+                ))
                 .child(section_heading(t!("settings.bluray_discs")))
                 .child(setting_row(
                     "region",

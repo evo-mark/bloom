@@ -67,7 +67,7 @@ use crate::disc_probe;
 use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
 use crate::library::{
-    Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus, TrackEntry,
+    AlbumEntry, Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus, TrackEntry,
 };
 use crate::makemkv::{self, UnlockError};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
@@ -815,7 +815,7 @@ impl PlayerView {
     /// Settings → Playback → "When a song is playing" decides.
     pub(super) fn choose_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
         if self.song.is_none() {
-            self.play_track(choice, cx);
+            self.start_song(choice, cx);
         } else {
             self.choose_while_playing(PlayChoice::Song(choice), cx);
         }
@@ -848,9 +848,28 @@ impl PlayerView {
 
     fn play_choice(&mut self, choice: PlayChoice, cx: &mut Context<Self>) {
         match choice {
-            PlayChoice::Song(song) => self.play_track(song, cx),
+            PlayChoice::Song(song) => self.start_song(song, cx),
             PlayChoice::Video(video) => self.open(video.path, video.start, cx),
         }
+    }
+
+    /// Play a song that was chosen, with the rest of its album queued after
+    /// it (Settings → Playback → "Queue entire album").
+    fn start_song(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            return;
+        }
+        if self.config.general.queue_album {
+            let album = choice
+                .album_key
+                .as_ref()
+                .and_then(|key| self.music.albums.iter().find(|a| &a.key == key));
+            if let Some(album) = album {
+                let queue = std::mem::take(&mut self.song_queue);
+                self.song_queue = album_queue(album, &choice.track.path, queue);
+            }
+        }
+        self.play_track(choice, cx);
     }
 
     /// Play `choice` after the others of its kind already queued (or now,
@@ -1037,14 +1056,21 @@ impl PlayerView {
 
     /// Queue panel → play: the `i`th queued now (the rest stay queued).
     pub(super) fn play_from_queue(&mut self, i: usize, cx: &mut Context<Self>) {
-        let choice = match self.queue_kind() {
-            Some(QueueKind::Music) => self.song_queue.remove(i).map(PlayChoice::Song),
-            Some(QueueKind::Videos) => self.video_queue.remove(i).map(PlayChoice::Video),
-            None => None,
-        };
-        if let Some(choice) = choice {
-            self.close_queue(cx);
-            self.play_choice(choice, cx);
+        match self.queue_kind() {
+            Some(QueueKind::Music) => {
+                if let Some(song) = self.song_queue.remove(i) {
+                    self.close_queue(cx);
+                    // Already in the queue: its album isn't queued again.
+                    self.play_track(song, cx);
+                }
+            }
+            Some(QueueKind::Videos) => {
+                if let Some(video) = self.video_queue.remove(i) {
+                    self.close_queue(cx);
+                    self.open(video.path, video.start, cx);
+                }
+            }
+            None => {}
         }
     }
 
@@ -1099,6 +1125,7 @@ impl PlayerView {
             artist,
             album,
             cover,
+            ..
         } = choice;
         self.song_request += 1;
         let request = self.song_request;
@@ -4110,6 +4137,10 @@ impl PlayerView {
         .detach();
     }
 
+    pub(super) fn set_queue_album(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.general.queue_album = on, cx);
+    }
+
     pub(super) fn set_while_playing(&mut self, value: WhilePlaying, cx: &mut Context<Self>) {
         self.update_config(|c| c.general.while_playing = value, cx);
     }
@@ -5212,6 +5243,36 @@ pub(super) struct SongChoice {
     pub artist: String,
     pub album: String,
     pub cover: Option<PathBuf>,
+    /// The library album it's from ([`AlbumEntry::key`]).
+    pub album_key: Option<String>,
+    /// Queued as the rest of its album ("Queue entire album"), rather than
+    /// chosen.
+    pub from_album: bool,
+}
+
+/// The queue for playing `track` of `album`: the album's tracks after it,
+/// then the songs `queued` by choice (songs queued as the rest of another
+/// album make way).
+fn album_queue(
+    album: &AlbumEntry,
+    track: &Path,
+    queued: std::collections::VecDeque<SongChoice>,
+) -> std::collections::VecDeque<SongChoice> {
+    let rest = album
+        .track_list
+        .iter()
+        .skip_while(|t| t.path != track)
+        .skip(1)
+        .map(|t| SongChoice {
+            track: t.clone(),
+            artist: album.artist.clone(),
+            album: album.title.clone(),
+            cover: album.cover.clone(),
+            album_key: Some(album.key.clone()),
+            from_album: true,
+        });
+    rest.chain(queued.into_iter().filter(|s| !s.from_album))
+        .collect()
 }
 
 /// A song playing, and what the controller shows of it.
@@ -5668,6 +5729,63 @@ fn plane_index(plane: Plane) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn track(name: &str) -> TrackEntry {
+        TrackEntry {
+            path: PathBuf::from(format!("/music/{name}.flac")),
+            title: name.into(),
+            number: None,
+            disc: None,
+            duration_ms: 0,
+        }
+    }
+
+    fn album(key: &str, tracks: &[&str]) -> AlbumEntry {
+        AlbumEntry {
+            key: key.into(),
+            title: key.into(),
+            artist: "Artist".into(),
+            artist_key: "artist".into(),
+            title_sort: key.into(),
+            artist_sort: "artist".into(),
+            year: None,
+            tracks: tracks.len(),
+            added: 0,
+            cover: None,
+            sample: PathBuf::new(),
+            track_list: tracks.iter().map(|t| track(t)).collect(),
+        }
+    }
+
+    fn chosen(name: &str, from_album: bool) -> SongChoice {
+        SongChoice {
+            track: track(name),
+            artist: "Artist".into(),
+            album: "x".into(),
+            cover: None,
+            album_key: None,
+            from_album,
+        }
+    }
+
+    #[test]
+    fn the_rest_of_the_album_plays_next() {
+        let titles = |q: &std::collections::VecDeque<SongChoice>| {
+            q.iter().map(|s| s.track.title.clone()).collect::<Vec<_>>()
+        };
+        let a = album("a", &["a1", "a2", "a3", "a4"]);
+        // Songs queued by choice stay, after the album; the rest of an
+        // album played before makes way.
+        let queued = [chosen("mine", false), chosen("b3", true)]
+            .into_iter()
+            .collect();
+        let queue = album_queue(&a, Path::new("/music/a2.flac"), queued);
+        assert_eq!(titles(&queue), ["a3", "a4", "mine"]);
+        assert!(queue[0].from_album && !queue[2].from_album);
+        // The last track: nothing more of the album.
+        let queue = album_queue(&a, Path::new("/music/a4.flac"), Default::default());
+        assert!(queue.is_empty());
+    }
 
     #[test]
     fn a_film_ends_near_the_end_of_a_feature() {

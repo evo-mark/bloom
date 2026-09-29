@@ -634,22 +634,38 @@ impl FitToVideo {
     pub const ALL: [Self; 2] = [Self::Never, Self::Always];
 }
 
-/// Settings → General.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Settings → General (and Playback's choices about what plays).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// On launch, continue playing the disc and position from last time.
     pub restart_playback: RestartPlayback,
     /// What to do when a Blu-ray is put in a drive.
     pub play_on_insert: PlayOnInsert,
-    /// What choosing a song does while another is playing.
+    /// What choosing a song or video does while another is playing.
     pub while_playing: WhilePlaying,
+    /// Playing a song queues the rest of its album after it.
+    pub queue_album: bool,
     /// Language of Bloom's own text.
     pub language: Language,
     /// Colour scheme.
     pub theme: Theme,
     /// Look for a newer Bloom at startup (not yet implemented).
     pub check_for_updates: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            restart_playback: RestartPlayback::default(),
+            play_on_insert: PlayOnInsert::default(),
+            while_playing: WhilePlaying::default(),
+            queue_album: true,
+            language: Language::default(),
+            theme: Theme::default(),
+            check_for_updates: false,
+        }
+    }
 }
 
 /// Interface colour scheme.
@@ -1011,6 +1027,13 @@ mod tests {
     #[test]
     fn songs_chosen_while_playing_are_queued_by_default() {
         assert_eq!(Config::default().general.while_playing, WhilePlaying::Queue);
+        assert!(Config::default().general.queue_album);
+        let queue_album = |t: &str| toml::from_str::<Config>(t).map(|c| c.general.queue_album);
+        assert!(
+            queue_album("[general]\ntheme = \"dark\"").unwrap(),
+            "on when unset"
+        );
+        assert!(!queue_album("[general]\nqueue_album = false").unwrap());
         let parse = |t: &str| toml::from_str::<Config>(t).map(|c| c.general.while_playing);
         assert_eq!(
             parse("[general]\nwhile_playing = \"ask\"").unwrap(),

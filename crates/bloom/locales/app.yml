@@ -433,6 +433,12 @@ settings.while_playing_info:
   en-GB: "What choosing another song while one plays, or another disc or folder while a film plays, does: play it straight away, add it to the queue to play next (after anything already queued), ask each time, or carry on with what's playing."
 settings.starting_playback:
   en-GB: "Starting playback"
+settings.music_playback:
+  en-GB: "Music"
+settings.queue_album:
+  en-GB: "Queue entire album"
+settings.queue_album_info:
+  en-GB: "When you play a song from an album, queue the rest of the album after it, so the album plays on from there. Songs you've queued yourself still play, after the album."
 settings.bluray_discs:
   en-GB: "Blu-ray discs"
 settings.while_playing.play:
