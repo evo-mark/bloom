@@ -61,7 +61,7 @@ pub(crate) fn run(
                     let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
                         continue;
                     };
-                    let samples = match resampler.run(&decoded, queue.format()) {
+                    let samples = match resampler.run(&mut decoded, queue.format()) {
                         Ok(s) => s,
                         Err(e) => {
                             tracing::warn!(error = %e, "audio resample failed");
@@ -92,13 +92,17 @@ pub(crate) struct Resampler {
 impl Resampler {
     pub(crate) fn run(
         &mut self,
-        src: &ffmpeg::frame::Audio,
+        src: &mut ffmpeg::frame::Audio,
         out: OutputFormat,
     ) -> Result<Vec<f32>, ffmpeg::Error> {
-        let mut layout = src.channel_layout();
-        if layout.is_empty() {
-            layout = ChannelLayout::default(i32::from(src.channels()));
+        // Channels in no stated order (e.g. a plain WAV's): take them to be
+        // in the usual order for their number. swr has to be told that on
+        // the frame itself, or it refuses it as not what it was set up for.
+        if src.channel_layout().bits() == 0 {
+            let channels = i32::from(src.channels()).max(1);
+            src.set_channel_layout(ChannelLayout::default(channels));
         }
+        let layout = src.channel_layout();
         let key = (src.format(), layout, src.rate(), out);
         let dst_layout = ChannelLayout::default(i32::from(out.channels));
         let dst_format = Sample::F32(SampleType::Packed);

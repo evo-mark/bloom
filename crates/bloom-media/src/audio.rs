@@ -72,7 +72,7 @@ pub(crate) struct AudioQueue {
 }
 
 impl AudioQueue {
-    fn new(format: OutputFormat) -> Self {
+    pub(crate) fn new(format: OutputFormat) -> Self {
         Self {
             format,
             state: Mutex::default(),
@@ -169,7 +169,7 @@ impl AudioQueue {
     }
 
     /// Device callback: fill `out` and update the clock.
-    fn fill<T: SizedSample + FromSample<f32>>(&self, out: &mut [T], latency: Duration) {
+    pub(crate) fn fill<T: SizedSample + FromSample<f32>>(&self, out: &mut [T], latency: Duration) {
         let now = Instant::now();
         let channels = usize::from(self.format.channels).max(1);
         let rate = i64::from(self.format.rate.max(1));

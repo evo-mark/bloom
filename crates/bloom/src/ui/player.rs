@@ -16,7 +16,9 @@ use bloom_engine::{
     Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
     StartMode, StreamSink, Streams,
 };
-use bloom_media::{AudioDevice, FfmpegSink, MusicPlayer, VideoControl, VideoFrame, waveform};
+use bloom_media::{
+    AudioDevice, FfmpegSink, MusicPlayer, SongId, VideoControl, VideoFrame, waveform,
+};
 use gpui::{
     AnyElement, AnyWindowHandle, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, NavigationDirection, PathPromptOptions, Pixels, Point,
@@ -1154,6 +1156,8 @@ impl PlayerView {
                             id: request as u32,
                             waveform: None,
                             listening: Listening::default(),
+                            in_player: 0,
+                            following: None,
                         });
                         view.start_song_ticker(cx);
                         view.measure_waveform(cx);
@@ -1258,6 +1262,50 @@ impl PlayerView {
     }
 
     /// The song's time moves on screen; when it ends, it stops.
+    /// Tell the player what follows (the front of the queue), so it's got
+    /// ready and played on without a break.
+    fn sync_next_song(&mut self) {
+        let next = self.song_queue.front().cloned();
+        let Some(song) = &mut self.song else {
+            return;
+        };
+        let id = song
+            .player
+            .set_next(next.as_ref().map(|c| c.track.path.as_path()));
+        song.following = id.zip(next);
+    }
+
+    /// The player's carried on into the song that followed: show that one
+    /// (it's no longer queued).
+    fn song_followed_on(&mut self, cx: &mut Context<Self>) {
+        let Some(song) = &mut self.song else {
+            return;
+        };
+        let audible = song.player.song();
+        if audible == song.in_player {
+            return;
+        }
+        let Some((id, choice)) = song.following.take().filter(|(id, _)| *id == audible) else {
+            return;
+        };
+        song.in_player = id;
+        song.id = song.id.wrapping_add(1);
+        song.track = choice.track;
+        song.artist = choice.artist;
+        song.album = choice.album;
+        song.cover = choice.cover;
+        song.waveform = None;
+        song.listening = Listening::default();
+        let path = song.track.path.clone();
+        if let Some(i) = self.song_queue.iter().position(|c| c.track.path == path) {
+            self.song_queue.remove(i);
+        }
+        tracing::debug!(file = %path.display(), "playing on into the next song");
+        self.measure_waveform(cx);
+        self.publish_to_desktop();
+        cx.notify();
+    }
+
     fn start_song_ticker(&mut self, cx: &mut Context<Self>) {
         if self._song_ticker.is_some() {
             return;
@@ -1267,8 +1315,13 @@ impl PlayerView {
             loop {
                 cx.background_executor().timer(tick).await;
                 let carry_on = this.update(cx, |view, cx| {
-                    let Some(song) = &mut view.song else {
+                    if view.song.is_none() {
                         view._song_ticker = None;
+                        return false;
+                    }
+                    view.song_followed_on(cx);
+                    view.sync_next_song();
+                    let Some(song) = &mut view.song else {
                         return false;
                     };
                     let heard = song
@@ -5289,6 +5342,10 @@ struct Song {
     waveform: Option<Arc<[f32]>>,
     /// How long it's been heard, to count it as played.
     listening: Listening,
+    /// Which of the player's songs it is.
+    in_player: SongId,
+    /// The song the player's been told comes next, and its number there.
+    following: Option<(SongId, SongChoice)>,
 }
 
 /// Slices a song's waveform is measured in (drawn as fewer bars when the

@@ -235,7 +235,7 @@ fn decode_loop(mut input: Input, path: &Path, shared: &SecondaryShared) -> Resul
                 .timestamp()
                 .map(|t| t.rescale(time_base, (1, rate as i32)))
                 .unwrap_or(next);
-            let data = match resampler.run(&frame, shared.format) {
+            let data = match resampler.run(&mut frame, shared.format) {
                 Ok(d) if !d.is_empty() => d,
                 _ => continue,
             };

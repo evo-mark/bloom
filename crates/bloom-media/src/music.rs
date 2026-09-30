@@ -1,10 +1,17 @@
-//! Music: one audio file (FLAC, MP3, AAC, Opus, …) played on its own,
+//! Music: audio files (FLAC, MP3, AAC, Opus, …) played one after another,
 //! through the same output (and clock) as films.
 //!
 //! ```text
 //!  file ──FFmpeg demux + decode──▶ [loudnorm] ──▶ resample ──PCM──▶ device queue (cpal)
 //!        (one thread, a little ahead of the device)              └─▶ clock = position
+//!  next file ──opened and started on its own thread, ready to follow on──┘
 //! ```
+//!
+//! Songs play gaplessly: the song to follow is opened and its first couple
+//! of seconds decoded on another thread while this one plays, and when this
+//! one's last sample is queued, the next one's first follows straight after
+//! it, on the same output, with no break. The player records where in the
+//! output each song starts, so it can say which is audible and how far in.
 //!
 //! With volume normalising on, every song is brought to the same loudness
 //! (EBU R128) by FFmpeg's `loudnorm` filter before it's resampled.
@@ -13,10 +20,11 @@
 //! dropped, and decoding carries on from the new one.
 
 use std::cell::Cell;
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,15 +38,23 @@ use crate::decode::to_90k;
 
 /// Decode at most this far ahead of what the device is playing.
 const AHEAD: Duration = Duration::from_millis(500);
+/// How much of the next song is decoded before it's needed.
+const PREPARED: Duration = Duration::from_secs(2);
 /// How long the decoder waits for a command while it has nothing to do.
 const IDLE: Duration = Duration::from_millis(10);
-/// No PTS seen yet.
-const UNSET: i64 = i64::MIN;
+
+/// Identifies one song within a player: the first is 0, each one asked to
+/// follow gets the next number.
+pub type SongId = u64;
 
 enum Command {
-    Seek(Duration),
-    /// Normalise the volume (or stop), from this point.
-    Normalise(bool, Duration),
+    /// Jump to a point in a song (the one audible, which decoding may
+    /// already have moved on from).
+    Seek(SongId, Duration),
+    /// Normalise the volume (or stop), carrying on from this point.
+    Normalise(bool, SongId, Duration),
+    /// Play this after the current song (or nothing).
+    Next(Option<(SongId, PathBuf)>),
 }
 
 /// Loudness every song is brought to with normalising on (LUFS: what Apple
@@ -46,31 +62,51 @@ enum Command {
 /// and loudness range (LU).
 const NORMALISE: &str = "loudnorm=I=-16:TP=-1.5:LRA=11";
 
+/// Where a song starts in the output.
+#[derive(Debug, Clone, Copy)]
+struct Start {
+    id: SongId,
+    /// PTS (90 kHz) of its first sample.
+    pts: i64,
+    duration: Option<Duration>,
+}
+
 /// Shared between the player and its decoder thread.
 #[derive(Default)]
 struct Shared {
-    /// Decoding has reached the end of the file (since the last seek).
+    /// Decoding has reached the end of the last song (since the last seek)
+    /// and there's nothing to follow it.
     ended: AtomicBool,
-    /// PTS (90 kHz) of the file's first sample: position 0.
-    start: AtomicI64,
+    /// Where each song still to be heard (or being heard) starts.
+    starts: Mutex<Vec<Start>>,
 }
 
-/// A playing audio file. Dropping it stops playback.
+impl Shared {
+    fn starts(&self) -> std::sync::MutexGuard<'_, Vec<Start>> {
+        self.starts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Playing audio files, one after another. Dropping it stops playback.
 pub struct MusicPlayer {
     output: AudioOutput,
     queue: Arc<AudioQueue>,
     shared: Arc<Shared>,
     commands: Option<Sender<Command>>,
     thread: Option<JoinHandle<()>>,
-    duration: Option<Duration>,
     paused: bool,
-    /// Last known position: shown while the clock isn't running (just
-    /// started, seeking, at the end).
+    /// The song audible, its length and the position in it, as last known:
+    /// shown while the clock isn't running (just started, seeking, at the
+    /// end).
+    current: Cell<(SongId, Option<Duration>)>,
     last: Cell<Duration>,
+    /// The song asked to follow, and the last number given out.
+    next: Option<(SongId, PathBuf)>,
+    ids: SongId,
 }
 
 impl MusicPlayer {
-    /// Start playing `path` through `device` (an
+    /// Start playing `path` (song 0) through `device` (an
     /// [`AudioDevice::id`](crate::AudioDevice); `None`, or a device that's
     /// gone: the system default) at `gain` (0..=1).
     /// `normalise`: bring it to the same loudness as every other song.
@@ -83,28 +119,26 @@ impl MusicPlayer {
         ffmpeg::init().map_err(|e| e.to_string())?;
         // Timestamp warnings on ordinary MP3s are noise.
         ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
-        let input = ffmpeg::format::input(path).map_err(|e| e.to_string())?;
-        let stream = input
-            .streams()
-            .best(media::Type::Audio)
-            .ok_or("no audio in this file")?;
-        let duration = file_duration(&input, &stream);
+        let source = Source::open(path, 0)?;
+        let duration = source.duration;
         let output = AudioOutput::open(device)?;
         let queue = output.queue();
         queue.set_gain(gain);
         queue.set_paused(false);
-        let shared = Arc::new(Shared {
-            ended: AtomicBool::new(false),
-            start: AtomicI64::new(UNSET),
+        let shared = Arc::new(Shared::default());
+        shared.starts().push(Start {
+            id: 0,
+            pts: 0,
+            duration,
         });
         let (commands, inbox) = mpsc::channel();
         let thread = {
             let (queue, shared) = (queue.clone(), shared.clone());
-            let name = path.display().to_string();
             std::thread::Builder::new()
                 .name("bloom-music".into())
                 .spawn(move || {
-                    if let Err(e) = decode(input, &queue, &shared, &inbox, normalise) {
+                    let name = source.path.display().to_string();
+                    if let Err(e) = Decoder::new(source, &queue, &shared, normalise).run(&inbox) {
                         tracing::warn!(error = %e, file = %name, "music stopped");
                     }
                     // Whatever happened, there's nothing more to come.
@@ -118,27 +152,50 @@ impl MusicPlayer {
             shared,
             commands: Some(commands),
             thread: Some(thread),
-            duration,
             paused: false,
+            current: Cell::new((0, duration)),
             last: Cell::new(Duration::ZERO),
+            next: None,
+            ids: 0,
         })
     }
 
-    /// The file's length, if it says.
-    pub fn duration(&self) -> Option<Duration> {
-        self.duration
+    /// Bring the song audible, and the position in it, up to date.
+    fn update(&self) {
+        let Some(pts) = self.queue.clock(Instant::now()) else {
+            return;
+        };
+        let starts = self.shared.starts();
+        let Some(start) = starts
+            .iter()
+            .rev()
+            .find(|s| s.pts <= pts)
+            .or(starts.first())
+        else {
+            return;
+        };
+        let at = Duration::from_micros((pts - start.pts).max(0) as u64 * 1_000_000 / 90_000);
+        let at = start.duration.map_or(at, |d| at.min(d));
+        self.current.set((start.id, start.duration));
+        self.last.set(at);
     }
 
-    /// Where playback is (what's audible now).
+    /// The song audible now: 0 for the one opened, then the numbers
+    /// [`Self::set_next`] gave out.
+    pub fn song(&self) -> SongId {
+        self.update();
+        self.current.get().0
+    }
+
+    /// The audible song's length, if it says.
+    pub fn duration(&self) -> Option<Duration> {
+        self.update();
+        self.current.get().1
+    }
+
+    /// Where playback is in the audible song.
     pub fn position(&self) -> Duration {
-        let start = self.shared.start.load(Ordering::Acquire);
-        if start != UNSET
-            && let Some(pts) = self.queue.clock(Instant::now())
-        {
-            let at = Duration::from_micros((pts - start).max(0) as u64 * 1_000_000 / 90_000);
-            let at = self.duration.map_or(at, |d| at.min(d));
-            self.last.set(at);
-        }
+        self.update();
         self.last.get()
     }
 
@@ -156,20 +213,43 @@ impl MusicPlayer {
         self.queue.set_gain(gain);
     }
 
-    /// Jump to `to` (clamped to the file).
+    /// Jump to `to` (clamped to the song) in the audible song.
     pub fn seek(&mut self, to: Duration) {
-        let to = self.duration.map_or(to, |d| to.min(d));
+        let (song, duration) = (self.song(), self.current.get().1);
+        let to = duration.map_or(to, |d| to.min(d));
         self.last.set(to);
-        if let Some(commands) = &self.commands {
-            let _ = commands.send(Command::Seek(to));
-        }
+        self.send(Command::Seek(song, to));
     }
 
     /// Normalise the volume (or stop), carrying on from the same place.
     pub fn set_normalise(&mut self, on: bool) {
-        let at = self.position();
+        let (song, at) = (self.song(), self.position());
+        self.send(Command::Normalise(on, song, at));
+    }
+
+    /// Play `path` straight after the song playing (or nothing more, for
+    /// `None`), without a break: it's made ready in the background. The
+    /// number it'll be known by, once it's audible.
+    pub fn set_next(&mut self, path: Option<&Path>) -> Option<SongId> {
+        // The one asked for last time is playing now: this is another.
+        let audible = self.song();
+        if self.next.as_ref().is_some_and(|(id, _)| *id <= audible) {
+            self.next = None;
+        }
+        if self.next.as_ref().map(|(_, p)| p.as_path()) == path {
+            return self.next.as_ref().map(|(id, _)| *id);
+        }
+        self.next = path.map(|p| {
+            self.ids += 1;
+            (self.ids, p.to_path_buf())
+        });
+        self.send(Command::Next(self.next.clone()));
+        self.next.as_ref().map(|(id, _)| *id)
+    }
+
+    fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
-            let _ = commands.send(Command::Normalise(on, at));
+            let _ = commands.send(command);
         }
     }
 
@@ -180,7 +260,7 @@ impl MusicPlayer {
         }
     }
 
-    /// The whole file has been played.
+    /// Every song has been played, with nothing to follow.
     pub fn finished(&self) -> bool {
         self.shared.ended.load(Ordering::Acquire) && self.queue.buffered().is_zero()
     }
@@ -210,114 +290,359 @@ fn file_duration(input: &Input, stream: &ffmpeg::Stream) -> Option<Duration> {
     Some(Duration::from_micros(micros.max(0) as u64))
 }
 
-/// The decoder thread: keeps the device queue [`AHEAD`] full until the end
-/// of the file, following seeks, until the player is dropped.
-fn decode(
-    mut input: Input,
-    queue: &AudioQueue,
-    shared: &Shared,
-    commands: &Receiver<Command>,
-    mut normalise: bool,
-) -> Result<(), String> {
-    let stream = input
-        .streams()
-        .best(media::Type::Audio)
-        .ok_or("no audio stream")?;
-    let index = stream.index();
-    let time_base = stream.time_base();
-    let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
-        .and_then(|c| c.decoder().audio())
-        .map_err(|e| e.to_string())?;
-    let rate = i64::from(queue.format().rate.max(1));
-    let channels = usize::from(queue.format().channels).max(1);
-    let mut resampler = Resampler::default();
-    let mut normaliser: Option<Normaliser> = None;
-    let mut frame = ffmpeg::frame::Audio::empty();
-    let mut generation = 0;
-    queue.clear(generation);
-    // PTS (90 kHz) of the next sample, for frames without timestamps.
-    let mut next: Option<i64> = None;
-    let mut at_end = false;
+/// A song's file, open and decoding.
+struct Source {
+    id: SongId,
+    path: PathBuf,
+    input: Input,
+    decoder: ffmpeg::decoder::Audio,
+    index: usize,
+    time_base: ffmpeg::Rational,
+    /// PTS (90 kHz) the file starts at: its position 0.
+    first: i64,
+    duration: Option<Duration>,
+    /// Audio decoded ahead (while getting it ready to follow another song).
+    ready: VecDeque<ffmpeg::frame::Audio>,
+    /// Out of packets, and everything the decoder held is in `ready`.
+    drained: bool,
+}
 
-    loop {
-        // Wait while there's nothing to do; act on commands either way.
-        let busy = !at_end && queue.buffered() < AHEAD;
-        let command = if busy {
-            match commands.try_recv() {
-                Ok(c) => Some(c),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-            }
-        } else {
-            match commands.recv_timeout(IDLE) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            }
+impl Source {
+    fn open(path: &Path, id: SongId) -> Result<Self, String> {
+        let input = ffmpeg::format::input(path).map_err(|e| e.to_string())?;
+        let stream = input
+            .streams()
+            .best(media::Type::Audio)
+            .ok_or("no audio in this file")?;
+        let index = stream.index();
+        let time_base = stream.time_base();
+        let first = match stream.start_time() {
+            ffmpeg::ffi::AV_NOPTS_VALUE => 0,
+            t => to_90k(t, time_base),
         };
-        let seek = match command {
-            Some(Command::Seek(to)) => Some(to),
-            Some(Command::Normalise(on, at)) => {
-                normalise = on;
-                Some(at)
-            }
-            None => None,
-        };
-        if let Some(to) = seek {
-            let ts = (to.as_micros() as i64).rescale((1, 1_000_000), rescale::TIME_BASE);
-            input.seek(ts, ..ts).map_err(|e| format!("seek: {e}"))?;
-            decoder.flush();
-            resampler = Resampler::default();
-            normaliser = None;
-            generation += 1;
-            queue.clear(generation);
-            next = None;
-            at_end = false;
-            shared.ended.store(false, Ordering::Release);
-            continue;
+        let duration = file_duration(&input, &stream);
+        let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
+            .and_then(|c| c.decoder().audio())
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            id,
+            path: path.to_path_buf(),
+            input,
+            decoder,
+            index,
+            time_base,
+            first,
+            duration,
+            ready: VecDeque::new(),
+            drained: false,
+        })
+    }
+
+    /// Open `path` and decode its first [`PREPARED`] (on its own thread),
+    /// so it can follow another song without a break.
+    fn prepare(path: PathBuf, id: SongId) -> Receiver<Result<Source, String>> {
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("bloom-music-next".into())
+            .spawn(move || {
+                let prepared = Source::open(&path, id).map(|mut source| {
+                    source.decode_ahead(PREPARED);
+                    source
+                });
+                let _ = tx.send(prepared);
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "can't get the next song ready");
         }
+        rx
+    }
 
-        let Some((packet_stream, packet)) = input.packets().next() else {
-            // Out of packets: drain what the decoder holds.
-            let _ = decoder.send_eof();
-            let mut out = Output {
-                resampler: &mut resampler,
-                normalise: &mut normalise,
-                normaliser: &mut normaliser,
-                queue,
-                shared,
-                generation,
-                time_base,
-                rate,
-                channels,
-                next: &mut next,
+    /// Decode at least `amount` into `ready` (less if the file's shorter).
+    fn decode_ahead(&mut self, amount: Duration) {
+        let mut have = Duration::ZERO;
+        let mut frame = ffmpeg::frame::Audio::empty();
+        while have < amount && !self.drained {
+            let mut got = |source: &mut Self, frame: &mut ffmpeg::frame::Audio| {
+                while source.decoder.receive_frame(frame).is_ok() {
+                    let rate = frame.rate().max(1);
+                    have += Duration::from_secs_f64(frame.samples() as f64 / f64::from(rate));
+                    source
+                        .ready
+                        .push_back(std::mem::replace(frame, ffmpeg::frame::Audio::empty()));
+                }
             };
-            out.decoded(&mut decoder, &mut frame);
-            out.finish();
-            at_end = true;
-            shared.ended.store(true, Ordering::Release);
-            continue;
-        };
-        if packet_stream.index() != index {
-            continue;
+            match self.input.packets().next() {
+                Some((stream, packet)) => {
+                    if stream.index() == self.index && self.decoder.send_packet(&packet).is_ok() {
+                        got(self, &mut frame);
+                    }
+                }
+                None => {
+                    let _ = self.decoder.send_eof();
+                    got(self, &mut frame);
+                    self.drained = true;
+                }
+            }
         }
-        if let Err(e) = decoder.send_packet(&packet) {
-            tracing::trace!(error = %e, "music send_packet");
-            continue;
-        }
-        Output {
-            resampler: &mut resampler,
-            normalise: &mut normalise,
-            normaliser: &mut normaliser,
+    }
+}
+
+/// The decoder thread's state: the song decoding, and the one to follow.
+struct Decoder<'a> {
+    source: Source,
+    queue: &'a AudioQueue,
+    shared: &'a Shared,
+    resampler: Resampler,
+    normalise: bool,
+    normaliser: Option<Normaliser>,
+    frame: ffmpeg::frame::Audio,
+    generation: u64,
+    /// PTS (90 kHz) in the output where the song decoding starts.
+    offset: i64,
+    /// PTS (90 kHz) of the next sample.
+    next_pts: Option<i64>,
+    /// The song decoding has been decoded to its end.
+    at_end: bool,
+    /// The song asked to follow, and it being got ready.
+    next: Option<(SongId, PathBuf)>,
+    preparing: Option<Receiver<Result<Source, String>>>,
+    prepared: Option<Source>,
+    /// The song before this one, while it may still be heard (to seek back
+    /// in it).
+    previous: Option<(SongId, PathBuf, i64)>,
+}
+
+impl<'a> Decoder<'a> {
+    fn new(source: Source, queue: &'a AudioQueue, shared: &'a Shared, normalise: bool) -> Self {
+        queue.clear(0);
+        Self {
+            source,
             queue,
             shared,
-            generation,
-            time_base,
-            rate,
-            channels,
-            next: &mut next,
+            resampler: Resampler::default(),
+            normalise,
+            normaliser: None,
+            frame: ffmpeg::frame::Audio::empty(),
+            generation: 0,
+            offset: 0,
+            next_pts: None,
+            at_end: false,
+            next: None,
+            preparing: None,
+            prepared: None,
+            previous: None,
         }
-        .decoded(&mut decoder, &mut frame);
+    }
+
+    /// Keep the device queue [`AHEAD`] full until the end of the last
+    /// song, following commands, until the player is dropped.
+    fn run(mut self, commands: &Receiver<Command>) -> Result<(), String> {
+        loop {
+            self.collect_prepared();
+            // Wait while there's nothing to do; act on commands either way.
+            let busy = !self.at_end && self.queue.buffered() < AHEAD;
+            let command = if busy {
+                match commands.try_recv() {
+                    Ok(c) => Some(c),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                }
+            } else {
+                match commands.recv_timeout(IDLE) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            };
+            match command {
+                Some(Command::Seek(song, to)) => self.seek(song, to)?,
+                Some(Command::Normalise(on, song, at)) => {
+                    self.normalise = on;
+                    self.seek(song, at)?;
+                }
+                Some(Command::Next(next)) => self.set_next(next),
+                None => {}
+            }
+            if self.at_end {
+                // On to the next song as soon as it's ready.
+                if self.prepared.is_some() {
+                    self.follow_on();
+                }
+                continue;
+            }
+            if self.queue.buffered() < AHEAD {
+                self.decode_some();
+            }
+        }
+    }
+
+    /// A song asked to follow: get it ready (dropping any other).
+    fn set_next(&mut self, next: Option<(SongId, PathBuf)>) {
+        self.prepared = None;
+        self.preparing = next
+            .as_ref()
+            .map(|(id, path)| Source::prepare(path.clone(), *id));
+        self.next = next;
+        if self.next.is_none() && self.at_end {
+            self.shared.ended.store(true, Ordering::Release);
+        } else if self.next.is_some() {
+            self.shared.ended.store(false, Ordering::Release);
+        }
+    }
+
+    /// Take the next song once it's ready (or give up on it if it can't be
+    /// played).
+    fn collect_prepared(&mut self) {
+        let Some(preparing) = &self.preparing else {
+            return;
+        };
+        let result = match preparing.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("not ready".into()),
+        };
+        self.preparing = None;
+        match result {
+            Ok(source) if self.next.as_ref().is_some_and(|(id, _)| *id == source.id) => {
+                self.prepared = Some(source);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "can't play the next song");
+                self.next = None;
+                if self.at_end {
+                    self.shared.ended.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    /// The song decoding is done: the prepared one carries on straight
+    /// after its last sample.
+    fn follow_on(&mut self) {
+        let Some(source) = self.prepared.take() else {
+            return;
+        };
+        let done = std::mem::replace(&mut self.source, source);
+        self.previous = Some((done.id, done.path, self.offset));
+        self.next = None;
+        self.offset = self.next_pts.unwrap_or(self.offset);
+        // Each song is normalised on its own.
+        self.normaliser = None;
+        self.at_end = false;
+        let mut starts = self.shared.starts();
+        // Songs before the previous one can't be heard any more.
+        let keep = starts.len().saturating_sub(1);
+        starts.drain(..keep);
+        starts.push(Start {
+            id: self.source.id,
+            pts: self.offset,
+            duration: self.source.duration,
+        });
+        tracing::debug!(song = self.source.id, file = %self.source.path.display(), "next song follows on");
+    }
+
+    /// Jump to `to` in `song`: the one decoding, or the one before it if
+    /// that's still the one audible.
+    fn seek(&mut self, song: SongId, to: Duration) -> Result<(), String> {
+        if song != self.source.id {
+            let Some((id, path, offset)) = self.previous.take().filter(|(id, ..)| *id == song)
+            else {
+                return Ok(());
+            };
+            // Back to the song before: the one that followed it is got
+            // ready to follow again.
+            let following = (self.source.id, self.source.path.clone());
+            self.source = Source::open(&path, id)?;
+            self.offset = offset;
+            self.set_next(Some(following));
+        }
+        let ts = (to.as_micros() as i64).rescale((1, 1_000_000), rescale::TIME_BASE);
+        self.source
+            .input
+            .seek(ts, ..ts)
+            .map_err(|e| format!("seek: {e}"))?;
+        self.source.decoder.flush();
+        self.source.ready.clear();
+        self.source.drained = false;
+        self.resampler = Resampler::default();
+        self.normaliser = None;
+        self.generation += 1;
+        self.queue.clear(self.generation);
+        self.next_pts = None;
+        self.at_end = false;
+        *self.shared.starts() = vec![Start {
+            id: self.source.id,
+            pts: self.offset,
+            duration: self.source.duration,
+        }];
+        self.shared.ended.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Decode a little more of the song and queue it.
+    fn decode_some(&mut self) {
+        // What was decoded ahead goes first.
+        if let Some(mut frame) = self.source.ready.pop_front() {
+            self.output().decoded(&mut frame);
+            return;
+        }
+        if self.source.drained {
+            self.song_ended();
+            return;
+        }
+        let Some((stream, packet)) = self.source.input.packets().next() else {
+            // Out of packets: out with what the decoder holds.
+            let _ = self.source.decoder.send_eof();
+            self.receive();
+            self.song_ended();
+            return;
+        };
+        if stream.index() != self.source.index {
+            return;
+        }
+        if let Err(e) = self.source.decoder.send_packet(&packet) {
+            tracing::trace!(error = %e, "music send_packet");
+            return;
+        }
+        self.receive();
+    }
+
+    /// Queue every frame the decoder has ready.
+    fn receive(&mut self) {
+        let mut frame = std::mem::replace(&mut self.frame, ffmpeg::frame::Audio::empty());
+        while self.source.decoder.receive_frame(&mut frame).is_ok() {
+            self.output().decoded(&mut frame);
+        }
+        self.frame = frame;
+    }
+
+    /// The song's all decoded: out with what the normaliser holds back, and
+    /// on to the next song if there is one.
+    fn song_ended(&mut self) {
+        self.output().finish();
+        self.at_end = true;
+        if self.next.is_none() {
+            self.shared.ended.store(true, Ordering::Release);
+        } else if self.prepared.is_some() {
+            self.follow_on();
+        }
+    }
+
+    fn output(&mut self) -> Output<'_> {
+        Output {
+            resampler: &mut self.resampler,
+            normalise: &mut self.normalise,
+            normaliser: &mut self.normaliser,
+            queue: self.queue,
+            generation: self.generation,
+            time_base: self.source.time_base,
+            first: self.source.first,
+            offset: self.offset,
+            rate: i64::from(self.queue.format().rate.max(1)),
+            channels: usize::from(self.queue.format().channels).max(1),
+            next: &mut self.next_pts,
+        }
     }
 }
 
@@ -330,9 +655,13 @@ struct Output<'a> {
     /// The filter, once a frame has shown what it takes.
     normaliser: &'a mut Option<Normaliser>,
     queue: &'a AudioQueue,
-    shared: &'a Shared,
     generation: u64,
     time_base: ffmpeg::Rational,
+    /// PTS (90 kHz) the song's file starts at, and where in the output it
+    /// starts: a file's timestamps are moved to follow on from the song
+    /// before.
+    first: i64,
+    offset: i64,
     rate: i64,
     channels: usize,
     /// PTS (90 kHz) of the next sample, for frames without timestamps.
@@ -340,23 +669,18 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
-    /// Queue every frame the decoder has ready.
-    fn decoded(&mut self, decoder: &mut ffmpeg::decoder::Audio, frame: &mut ffmpeg::frame::Audio) {
-        while decoder.receive_frame(frame).is_ok() {
+    /// Queue a decoded frame.
+    fn decoded(&mut self, frame: &mut ffmpeg::frame::Audio) {
+        {
             let pts = frame
                 .timestamp()
                 .or(frame.pts())
-                .map(|t| to_90k(t, self.time_base))
+                .map(|t| self.offset + to_90k(t, self.time_base) - self.first)
                 .or(*self.next)
-                .unwrap_or(0);
-            // The first sample of the file is position 0.
-            let _ =
-                self.shared
-                    .start
-                    .compare_exchange(UNSET, pts, Ordering::AcqRel, Ordering::Acquire);
+                .unwrap_or(self.offset);
             if !*self.normalise {
                 self.play(frame, pts);
-                continue;
+                return;
             }
             if !self.normaliser.as_ref().is_some_and(|n| n.fits(frame)) {
                 // Anything held back by one for another format is lost.
@@ -368,7 +692,7 @@ impl Output<'_> {
                         *self.normalise = false;
                         *self.normaliser = None;
                         self.play(frame, pts);
-                        continue;
+                        return;
                     }
                 }
             }
@@ -398,12 +722,12 @@ impl Output<'_> {
             let Some(pts) = normaliser.pull(&mut out) else {
                 return;
             };
-            self.play(&out, pts);
+            self.play(&mut out, pts);
         }
     }
 
     /// Resample `frame` (which starts at `pts`) and queue it.
-    fn play(&mut self, frame: &ffmpeg::frame::Audio, pts: i64) {
+    fn play(&mut self, frame: &mut ffmpeg::frame::Audio, pts: i64) {
         let samples = match self.resampler.run(frame, self.queue.format()) {
             Ok(s) if !s.is_empty() => s,
             Ok(_) => return,
@@ -539,7 +863,7 @@ pub fn waveform(path: &Path, slices: usize) -> Result<Vec<f32>, String> {
     };
     let mut drain = |decoder: &mut ffmpeg::decoder::Audio| {
         while decoder.receive_frame(&mut frame).is_ok() {
-            if let Ok(samples) = resampler.run(&frame, mono) {
+            if let Ok(samples) = resampler.run(&mut frame, mono) {
                 take(&samples);
             }
         }
@@ -594,6 +918,84 @@ const WAVEFORM_RANGE: f32 = 0.4;
 mod tests {
     use super::*;
 
+    /// A 48 kHz stereo 16-bit WAV of `frames` samples, all at `level`.
+    fn wav(path: &Path, frames: u32, level: i16) {
+        let data = frames * 4;
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes()); // PCM
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(48_000u32.to_le_bytes());
+        bytes.extend((48_000u32 * 4).to_le_bytes());
+        bytes.extend(4u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data.to_le_bytes());
+        for _ in 0..frames * 2 {
+            bytes.extend(level.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn songs_follow_on_without_a_gap() {
+        ffmpeg::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("bloom-gapless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("1.wav"), dir.join("2.wav"));
+        // Lengths that don't line up with any decoder's frames.
+        let (n1, n2) = (35_017u32, 20_011u32);
+        wav(&first, n1, 16_384); // 0.5
+        wav(&second, n2, 8_192); // 0.25
+
+        let queue = AudioQueue::new(OutputFormat {
+            rate: 48_000,
+            channels: 2,
+        });
+        let shared = Shared::default();
+        let (commands, inbox) = mpsc::channel();
+        let mut heard: Vec<f32> = Vec::new();
+        std::thread::scope(|scope| {
+            let source = Source::open(&first, 0).unwrap();
+            let (queue, shared) = (&queue, &shared);
+            scope.spawn(move || Decoder::new(source, queue, shared, false).run(&inbox));
+            commands
+                .send(Command::Next(Some((1, second.clone()))))
+                .unwrap();
+            // Play it out as the device would, never running dry (that
+            // would be silence the decoder didn't cause).
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let frames = (queue.buffered().as_secs_f64() * 48_000.0).round() as usize;
+                if frames > 0 {
+                    let mut out = vec![0f32; frames.min(1024) * 2];
+                    queue.fill(&mut out, Duration::ZERO);
+                    heard.extend(out);
+                } else if shared.ended.load(Ordering::Acquire) {
+                    break;
+                } else {
+                    assert!(Instant::now() < deadline, "playback stalled");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            drop(commands);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Every sample of both, in order, and nothing in between.
+        assert_eq!(heard.len(), (n1 + n2) as usize * 2);
+        let split = n1 as usize * 2;
+        assert!(heard[..split].iter().all(|&v| v == 0.5), "the first song");
+        assert!(heard[split..].iter().all(|&v| v == 0.25), "then the second");
+        // And the player knows where the second song starts.
+        let starts = shared.starts();
+        let second_start = starts.iter().find(|s| s.id == 1).unwrap();
+        assert_eq!(second_start.pts, i64::from(n1) * 90_000 / 48_000);
+    }
+
     /// RMS of 20 s of a 440 Hz tone at `level` after normalising (the last
     /// 10 s, once it's settled), at 48 kHz.
     fn normalised_rms(level: f32) -> f32 {
@@ -608,7 +1010,7 @@ mod tests {
         let mut take = |normaliser: &mut Normaliser, heard: &mut Vec<f32>| {
             let mut out = ffmpeg::frame::Audio::empty();
             while normaliser.pull(&mut out).is_some() {
-                heard.extend(resampler.run(&out, out_format).unwrap());
+                heard.extend(resampler.run(&mut out, out_format).unwrap());
             }
         };
         for block in 0..20 * rate / 1024 {
