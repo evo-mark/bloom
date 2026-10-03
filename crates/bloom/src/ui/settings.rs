@@ -890,6 +890,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ))
             }
             SettingsPage::Audio => d
+                .child(section_heading(t!("settings.library_section")))
                 .child(audio_folders(config, cx))
                 .when(!config.audio.folders.is_empty(), |d| {
                     d.child(setting_row(
@@ -915,6 +916,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
+                .child(section_heading(t!("settings.appearance")))
                 .child(setting_row(
                     "waveform",
                     t!("settings.waveform"),
@@ -926,6 +928,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
+                .child(section_heading(t!("settings.output")))
                 .child(setting_row(
                     "sound-output",
                     t!("settings.sound_output"),

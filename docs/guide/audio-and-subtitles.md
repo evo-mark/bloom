@@ -22,7 +22,7 @@ You can play an audio file alongside the film, for example a commentary or a dub
 
 ### Choosing speakers or headphones
 
-To change where the sound plays, go to **Settings → Media → Audio** and choose a **Sound output**. **System default** follows your computer's sound settings.
+To change where the sound plays, go to **Settings → Media → Audio** and choose a **Device output**. **System default** follows your computer's sound settings.
 
 ## Subtitles
 

@@ -63,9 +63,9 @@ Under **Advanced Options**:
 |---|---|
 | **Audio folders** | Folders where you keep your music, shown in the [Music tab](./music). Click **Add Folders…** and choose one or more. Bloom also looks in their subfolders. |
 | **Show audio types** | Which types of audio file found in those folders to show, such as FLAC or WAV, with how many of each there are. Every type is shown until you untick it. |
-| **Show waveform** | While music plays, draw the track's waveform on the seek bar, turning teal as it plays. On by default. |
 | **Download missing artwork** | When an album has no cover in its folder or files, or an artist has no picture, look for one on [TheAudioDB](https://www.theaudiodb.com). Only album and artist names are sent. On by default. |
-| **Sound output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
+| **Show waveform** | While music plays, draw the track's waveform on the seek bar, turning teal as it plays. On by default. |
+| **Device output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
 | **Normalise volume** | Play every song at the same loudness, so quiet and loud recordings sound alike. Off by default. Switching it while a song plays takes effect straight away. Films aren't affected. |
 
 ## System

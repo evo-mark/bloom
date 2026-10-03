@@ -41,7 +41,7 @@ Bloom looks for a folder called `BDMV` containing `index.bdmv`, up to two folder
 
 ## There's no sound
 
-- Check **Settings → Media → Audio → Sound output**. If your usual speakers or headphones show as **(not connected)**, connect them or choose **System default**.
+- Check **Settings → Media → Audio → Device output**. If your usual speakers or headphones show as **(not connected)**, connect them or choose **System default**.
 - Check that Bloom isn't muted: look at the speaker button on the control bar.
 
 ## The picture looks blurry when things move

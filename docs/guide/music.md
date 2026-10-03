@@ -28,8 +28,9 @@ Click a track on an artist's page to play it. The track playing is highlighted, 
 
 - **Play/Pause** in the middle, or press <kbd>Space</kbd>.
 - **Previous** goes back to the start of the track. **Next** skips to the next song in the queue, or stops if there's none.
+- **Stop** (beside **Next**) stops the music and empties the queue.
 - Click the **bar** to jump to any point. It shows the track's waveform, turning teal as it plays (to show a plain bar instead, switch off **Show waveform** in Settings → Media → Audio). Click the length on the right to see the time left instead.
-- **Volume** works as it does for films, and Settings → Media → Audio → **Sound output** chooses the speakers. Switch on **Normalise volume** there to play every song at the same loudness.
+- **Volume** works as it does for films, and Settings → Media → Audio → **Device output** chooses the speakers. Switch on **Normalise volume** there to play every song at the same loudness.
 
 Playing a song queues the rest of its album after it, so the album plays on from there (switch off **Queue entire album** in Settings → Media → Playback to play just the one song). Clicking another song while one plays adds it to the queue: queued songs play in turn, each when the one before ends. Click the **queue** button at the bottom right (teal while anything's queued) to see what's playing and what's next: play a queued song straight away, move it up or down, remove it, or **Clear** the queue. To play songs straight away instead, or to be asked each time, change Settings → Media → Playback → **When something is playing**. Stopping the music, or starting a film, empties the queue. Songs play on into each other without a break (gapless), so live albums and albums whose tracks run together sound as they should.
 

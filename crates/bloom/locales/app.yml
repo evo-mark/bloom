@@ -424,7 +424,11 @@ settings.waveform_info:
 settings.download_art_info:
   en-GB: "When an album has no cover in its folder or files, or an artist has no picture, look for one on TheAudioDB (theaudiodb.com). Only the album and artist names are sent. TheAudioDB's artwork is made by its users."
 settings.sound_output:
-  en-GB: "Sound output"
+  en-GB: "Device output"
+settings.library_section:
+  en-GB: "Library"
+settings.output:
+  en-GB: "Output"
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
 settings.while_playing:
