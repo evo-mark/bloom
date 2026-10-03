@@ -1169,6 +1169,16 @@ music.open_settings:
   en-GB: "Choose Music Folders"
 music.no_albums:
   en-GB: "No albums found. Bloom groups music into albums by the album name in each file's tags."
+music.search_artists:
+  en-GB: "Search artists"
+music.search_albums:
+  en-GB: "Search albums"
+music.clear_search:
+  en-GB: "Clear search"
+music.no_matching_artists:
+  en-GB: "No artists match “%{search}”."
+music.no_matching_albums:
+  en-GB: "No albums match “%{search}”."
 music.no_artists:
   en-GB: "No artists found. Bloom finds artists from the artist names in each file's tags."
 music.one_track:

@@ -13,6 +13,7 @@ Bloom groups music by the tags in each file (album, artist and album artist), so
 ## Browsing
 
 - **Artists** and **Albums** at the top left switch between the two views.
+- The **search field** beside them filters the view as you type: artists by name, albums by title. Capitals, accents, spaces and punctuation don't matter, so "acdc" finds AC/DC and "bjork" finds Björk. **Esc** or the **×** clears it.
 - The **sort menu** at the top right orders albums A–Z, Z–A, by artist, by date added or newest first, and artists A–Z, Z–A, by date added or by number of albums.
 - The **grid** and **list** buttons beside it switch between large artwork and a compact list.
 

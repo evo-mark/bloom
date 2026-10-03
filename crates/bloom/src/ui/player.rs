@@ -334,8 +334,13 @@ pub struct PlayerView {
     library: Library,
     music: Arc<Snapshot>,
     library_status: LibraryStatus,
-    /// The Music tab's items in order, and what they were sorted for (view,
-    /// sort, snapshot): sorted again only when one changes.
+    /// What the Music tab's search field holds (artists are matched by
+    /// name, albums by title), and its focus.
+    music_search: String,
+    music_search_focus: FocusHandle,
+    /// The Music tab's items in order, and what they were sorted and
+    /// filtered for (view, sort, snapshot, search): worked out again only
+    /// when one changes.
     music_order: Option<(MusicOrderKey, Arc<[usize]>)>,
     /// The artist page open, and the picture flying to or from it.
     music_nav: music::MusicNav,
@@ -558,6 +563,8 @@ impl PlayerView {
             library,
             music: Arc::default(),
             library_status: LibraryStatus::default(),
+            music_search: String::new(),
+            music_search_focus: cx.focus_handle(),
             music_order: None,
             music_nav: Default::default(),
             song: None,
@@ -2676,19 +2683,66 @@ impl PlayerView {
             MusicView::Albums => music.album_sort as u8,
             MusicView::Artists => music.artist_sort as u8,
         };
-        let key = (music.view, sort, Arc::as_ptr(&self.music) as usize);
+        let key = (
+            music.view,
+            sort,
+            Arc::as_ptr(&self.music) as usize,
+            self.music_search.clone(),
+        );
         if let Some((k, order)) = &self.music_order {
             if *k == key {
                 return order.clone();
             }
         }
+        let search = music::Search::new(&self.music_search);
         let order: Arc<[usize]> = match music.view {
-            MusicView::Albums => music::album_order(&self.music.albums, music.album_sort),
-            MusicView::Artists => music::artist_order(&self.music.artists, music.artist_sort),
-        }
-        .into();
+            MusicView::Albums => music::album_order(&self.music.albums, music.album_sort)
+                .into_iter()
+                .filter(|&i| search.matches(&self.music.albums[i].title))
+                .collect(),
+            MusicView::Artists => music::artist_order(&self.music.artists, music.artist_sort)
+                .into_iter()
+                .filter(|&i| search.matches(&self.music.artists[i].name))
+                .collect(),
+        };
         self.music_order = Some((key, order.clone()));
         order
+    }
+
+    /// A key press in the Music tab's search field. Esc empties it (or,
+    /// when it's empty, leaves it); Enter leaves it.
+    pub(super) fn music_search_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let before = self.music_search.clone();
+        if ev.keystroke.key == "escape" {
+            if self.music_search.is_empty() {
+                self.refocus_player = true;
+            } else {
+                self.music_search.clear();
+            }
+        } else {
+            let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+            match edit_query(&mut self.music_search, ev, clipboard) {
+                Some(true) => self.refocus_player = true,
+                Some(false) => {}
+                None => return,
+            }
+        }
+        if self.music_search != before {
+            self.music_nav.scroll_to_top();
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn focus_music_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.music_search_focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn clear_music_search(&mut self, cx: &mut Context<Self>) {
+        self.music_search.clear();
+        self.music_nav.scroll_to_top();
+        cx.notify();
     }
 
     pub(super) fn set_music_view(&mut self, view: MusicView, cx: &mut Context<Self>) {
@@ -5250,8 +5304,9 @@ impl PlayerView {
     }
 }
 
-/// What the Music tab's order was worked out for: view, sort, snapshot.
-type MusicOrderKey = (MusicView, u8, usize);
+/// What the Music tab's order was worked out for: view, sort, snapshot,
+/// search.
+type MusicOrderKey = (MusicView, u8, usize, String);
 
 /// A song or video chosen while something of its kind plays.
 pub(super) enum PlayChoice {
@@ -5383,6 +5438,9 @@ impl Render for PlayerView {
             status: self.library_status,
             no_folders: self.config.audio.folders.is_empty(),
             sort_open: self.open_select == Some(music::MUSIC_SORT),
+            search: self.music_search.clone().into(),
+            search_focus: self.music_search_focus.clone(),
+            search_focused: self.music_search_focus.is_focused(window),
             width: f32::from(window.viewport_size().width) - self.rail_space,
         });
         if std::mem::take(&mut self.refocus_player) {

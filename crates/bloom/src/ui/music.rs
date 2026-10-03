@@ -13,9 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, ObjectFit, Pixels,
-    ScrollHandle, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
-    img, percentage, point, prelude::*, px, size, svg, uniform_list,
+    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, FocusHandle,
+    KeyDownEvent, ObjectFit, Pixels, ScrollHandle, ScrollStrategy, SharedString, Transformation,
+    UniformListScrollHandle, WeakEntity, canvas, div, img, percentage, point, prelude::*, px, size,
+    svg, uniform_list,
 };
 use rust_i18n::t;
 
@@ -200,6 +201,10 @@ pub(super) struct MusicModel {
     /// No audio folders chosen yet.
     pub no_folders: bool,
     pub sort_open: bool,
+    /// The search field's text, its focus, and whether it has it.
+    pub search: SharedString,
+    pub search_focus: FocusHandle,
+    pub search_focused: bool,
     /// Width available, for the number of grid columns.
     pub width: f32,
 }
@@ -213,6 +218,11 @@ pub(super) struct ItemsNav {
 }
 
 impl MusicNav {
+    /// Back to the top of the grid or list (its items have changed).
+    pub(super) fn scroll_to_top(&self) {
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
     pub(super) fn items_nav(&self) -> ItemsNav {
         ItemsNav {
             art_bounds: self.art_bounds.clone(),
@@ -278,6 +288,9 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         status,
         no_folders,
         sort_open,
+        search,
+        search_focus,
+        search_focused,
         width,
     } = model;
 
@@ -290,6 +303,15 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         .pt_4()
         .pb_3()
         .child(view_switch(config.view, cx))
+        .when(!no_folders, |d| {
+            d.child(search_field(
+                config.view,
+                &search,
+                &search_focus,
+                search_focused,
+                cx,
+            ))
+        })
         .child(activity(status))
         .child(div().flex_1())
         .child(sort_select(&config, sort_open, cx))
@@ -301,6 +323,12 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
             Some((t!("music.open_settings"), true)),
             cx,
         )
+    } else if order.is_empty() && !search.is_empty() {
+        let message = match config.view {
+            MusicView::Albums => t!("music.no_matching_albums", search = search),
+            MusicView::Artists => t!("music.no_matching_artists", search = search),
+        };
+        empty(message, None, cx)
     } else if order.is_empty() {
         let message = if status.busy() {
             t!("music.looking")
@@ -324,6 +352,129 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         .child(progress_bar(status))
         .child(div().flex_1().min_h(px(0.)).child(body))
         .into_any_element()
+}
+
+/// What's typed in the search field, ready to match names against: case,
+/// accents, spaces and punctuation are ignored ("acdc" finds
+/// "AC/DC", "beatles" "The Beatles").
+pub(super) struct Search(String);
+
+impl Search {
+    pub(super) fn new(text: &str) -> Self {
+        Self(fold(text))
+    }
+
+    pub(super) fn matches(&self, name: &str) -> bool {
+        self.0.is_empty() || fold(name).contains(&self.0)
+    }
+}
+
+fn fold(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    text.nfd()
+        .filter(|&c| !is_combining_mark(c))
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+const SEARCH_W: f32 = 240.;
+
+/// The search field, beside "Artists | Albums".
+fn search_field(
+    view: MusicView,
+    text: &SharedString,
+    focus: &FocusHandle,
+    focused: bool,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let placeholder = match view {
+        MusicView::Albums => t!("music.search_albums"),
+        MusicView::Artists => t!("music.search_artists"),
+    };
+    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+    let content = if text.is_empty() {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .when(focused, |d| d.child(caret()))
+            .child(
+                div()
+                    .truncate()
+                    .text_color(colors().muted)
+                    .child(placeholder),
+            )
+    } else {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(div().truncate().child(text.clone()))
+            .when(focused, |d| d.child(caret().ml(px(1.))))
+    };
+    div()
+        .id("music-search")
+        .key_context("TextInput")
+        .track_focus(focus)
+        .w(px(SEARCH_W))
+        .h(px(30.))
+        .pl_2()
+        .pr_1()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(if focused {
+            colors().highlight
+        } else {
+            colors().border
+        })
+        .hover(|s| s.border_color(colors().highlight))
+        .cursor_text()
+        .text_sm()
+        .on_click(cx.listener(|view, _, window, cx| view.focus_music_search(window, cx)))
+        .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.music_search_key(ev, cx)))
+        .child(
+            svg()
+                .flex_none()
+                .path("icons/search.svg")
+                .size(px(14.))
+                .text_color(colors().muted),
+        )
+        .child(content)
+        .when(!text.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("music-search-clear")
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors().hover))
+                    .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                        "music.clear_search"
+                    ))))
+                    .child(
+                        svg()
+                            .path("icons/x.svg")
+                            .size(px(12.))
+                            .text_color(colors().muted),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.clear_music_search(cx)
+                    })),
+            )
+        })
 }
 
 /// "Artists | Albums".
@@ -1417,6 +1568,17 @@ mod tests {
         assert_eq!(nav.flight_frame(now).unwrap().bounds, at(200.));
         assert!(nav.flight_frame(now + FLIGHT).is_none());
         assert!(nav.artist.is_none());
+    }
+
+    #[test]
+    fn search_ignores_case_spaces_and_punctuation() {
+        assert!(Search::new("").matches("Blur"));
+        assert!(Search::new("acdc").matches("AC/DC"));
+        assert!(Search::new("ac dc").matches("AC/DC"));
+        assert!(Search::new("BEATLES").matches("The Beatles"));
+        assert!(Search::new("sigur ros").matches("Sigur Rós"));
+        assert!(Search::new("BJÖRK").matches("Björk"));
+        assert!(!Search::new("oasis").matches("Blur"));
     }
 
     #[test]
