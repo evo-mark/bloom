@@ -29,7 +29,10 @@ mod title_bar;
 mod unlock;
 mod video_menu;
 
-use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, actions, prelude::*, px, size};
+use gpui::{
+    App, Application, Bounds, Entity, Global, WindowBounds, WindowId, WindowOptions, actions,
+    prelude::*, px, size,
+};
 
 use bloom_engine::StartMode;
 
@@ -139,18 +142,22 @@ pub fn run(config: Config, cli: Cli) {
     PLATFORM.set(Some(platform.clone()));
     Application::with_platform(platform)
         .with_assets(assets::Assets)
+        // Bloom decides when closing the last window quits (not when it's
+        // gone to the tray).
+        .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx: &mut App| {
             choose_ui_font(cx);
             shortcuts::apply(&config.controls.shortcuts, cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            // Closing the main window quits, even with the mini-player open.
-            let main_window = std::rc::Rc::new(std::cell::Cell::new(None));
-            cx.on_window_closed({
-                let main_window = main_window.clone();
-                move |cx, id| {
-                    if main_window.get() == Some(id) || cx.windows().is_empty() {
-                        cx.quit();
-                    }
+            // Closing the main window quits, even with the mini-player open,
+            // unless Bloom's gone to the tray.
+            cx.on_window_closed(|cx, id| {
+                let main = cx.default_global::<MainWindow>();
+                if main.held.is_some() {
+                    return;
+                }
+                if main.id == Some(id) || cx.windows().is_empty() {
+                    cx.quit();
                 }
             })
             .detach();
@@ -162,24 +169,24 @@ pub fn run(config: Config, cli: Cli) {
             let config_path = cli.config.clone().or_else(Config::default_path);
             let open_disc = cli.open_disc;
             let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    app_id: Some("bloom".into()),
-                    // Video needs every refresh, even while another window
-                    // has focus.
-                    inactive_frame_interval: None,
-                    low_power_frame_interval: None,
-                    ..Default::default()
-                },
+                main_window_options(WindowBounds::Windowed(bounds)),
                 move |window, cx| {
                     cx.new(|cx| {
                         let mut view =
                             PlayerView::new(config, config_path, session_path, window, cx);
+                        // A film from last time brings its queue back too; a
+                        // song's put back paused unless a film's starting.
+                        let (film, restored_film) = match &initial {
+                            Launch::Open(_, _, restored) => (true, *restored),
+                            Launch::Ask(_) => (true, true),
+                            Launch::Idle => (false, false),
+                        };
                         match initial {
-                            Launch::Open(source, start) => view.open(source, start, cx),
+                            Launch::Open(source, start, _) => view.open(source, start, cx),
                             Launch::Ask(session) => view.ask_resume(session, cx),
                             Launch::Idle => {}
                         }
+                        view.restore_queues(film, restored_film, cx);
                         if open_disc {
                             view.open_disc_picker(cx);
                         }
@@ -188,10 +195,10 @@ pub fn run(config: Config, cli: Cli) {
                 },
             );
             cx.spawn(async move |cx| match opening.await {
-                Ok(handle) => {
-                    main_window.set(Some(handle.window_id()));
-                    cx.update(|cx| cx.activate(true));
-                }
+                Ok(handle) => cx.update(|cx| {
+                    cx.default_global::<MainWindow>().id = Some(handle.window_id());
+                    cx.activate(true);
+                }),
                 Err(e) => {
                     tracing::error!(error = %e, "cannot open the main window");
                     cx.update(|cx| cx.quit());
@@ -201,9 +208,60 @@ pub fn run(config: Config, cli: Cli) {
         });
 }
 
+fn main_window_options(bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        app_id: Some("bloom".into()),
+        // Video needs every refresh, even while another window has focus.
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        ..Default::default()
+    }
+}
+
+/// The main window, and the player while its window is closed to the tray
+/// (kept here so it plays on).
+#[derive(Default)]
+struct MainWindow {
+    id: Option<WindowId>,
+    held: Option<Entity<PlayerView>>,
+}
+
+impl Global for MainWindow {}
+
+/// Keep `player` going while its window closes (to the tray).
+fn hold_player(player: Entity<PlayerView>, cx: &mut App) {
+    cx.default_global::<MainWindow>().held = Some(player);
+}
+
+/// Open the window again, at `bounds`, for the player held in the tray.
+fn reopen_main_window(bounds: WindowBounds, cx: &mut App) {
+    let Some(player) = cx.default_global::<MainWindow>().held.clone() else {
+        return;
+    };
+    let opening = cx.open_window(main_window_options(bounds), move |window, cx| {
+        player.update(cx, |view, cx| view.attach_window(window, cx));
+        player
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => cx.update(|cx| {
+            let main = cx.default_global::<MainWindow>();
+            main.id = Some(handle.window_id());
+            main.held = None; // the window has it now
+            cx.activate(true);
+        }),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot reopen the main window");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
 /// What to do at launch.
 enum Launch {
-    Open(std::path::PathBuf, StartMode),
+    /// And whether it's last time's (Restart playback).
+    Open(std::path::PathBuf, StartMode, bool),
     /// Offer to continue the last session (Restart playback: Ask).
     Ask(Session),
     Idle,
@@ -221,7 +279,7 @@ fn initial_source(config: &Config, cli: &Cli, session: Option<&std::path::Path>)
             Some(0) => StartMode::TopMenu,
             Some(t) => StartMode::Title(t),
         };
-        return Launch::Open(source.clone(), start);
+        return Launch::Open(source.clone(), start, false);
     }
     let restart = config.general.restart_playback;
     if restart != RestartPlayback::Never {
@@ -238,11 +296,11 @@ fn initial_source(config: &Config, cli: &Cli, session: Option<&std::path::Path>)
             let start = session
                 .resume_at()
                 .map_or(StartMode::FirstPlay, StartMode::Resume);
-            return Launch::Open(session.source, start);
+            return Launch::Open(session.source, start, true);
         }
     }
     match &config.default_source {
-        Some(s) => Launch::Open(s.clone(), StartMode::FirstPlay),
+        Some(s) => Launch::Open(s.clone(), StartMode::FirstPlay, false),
         None => Launch::Idle,
     }
 }

@@ -351,6 +351,10 @@ settings.remember_window:
   en-GB: "Remember window size and position"
 settings.remember_window_info:
   en-GB: "Open Bloom at the same size and place on screen as when you last closed it."
+settings.close_to_tray:
+  en-GB: "Minimise to tray on close"
+settings.close_to_tray_info:
+  en-GB: "Closing the window leaves Bloom running as an icon in the panel's tray. Music carries on and films pause. Hover over the icon to see what's playing, or click it to bring the window back."
 settings.fit_to_video:
   en-GB: "Resize window to fit video"
 settings.fit_to_video_info:
@@ -1243,3 +1247,25 @@ music.month.12:
   en-GB: "Dec"
 about.crate.jiff:
   en-GB: "Showing dates and times in your time zone"
+tray.show:
+  en-GB: "Show Bloom"
+tray.play:
+  en-GB: "Play"
+tray.pause:
+  en-GB: "Pause"
+tray.previous:
+  en-GB: "Previous"
+tray.next:
+  en-GB: "Next"
+tray.stop:
+  en-GB: "Stop"
+tray.quit:
+  en-GB: "Quit Bloom"
+tray.nothing_playing:
+  en-GB: "Nothing playing"
+tray.paused:
+  en-GB: "Paused"
+controls.go_to_album:
+  en-GB: "Go to album"
+controls.go_to_artist:
+  en-GB: "Go to artist"

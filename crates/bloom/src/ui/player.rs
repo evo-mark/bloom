@@ -69,16 +69,19 @@ use crate::disc_probe;
 use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{Recent, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind};
 use crate::library::{
-    AlbumEntry, Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus, TrackEntry,
+    AlbumEntry, ArtistEntry, Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus,
+    TrackEntry,
 };
 use crate::makemkv::{self, UnlockError};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
 use crate::play_stats::{self, Listening, PlayStats};
+use crate::queues::{self, SavedQueues, SavedSong, SavedVideo};
 use crate::regions::DiscRegions;
 use crate::screenshot;
 use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
 use crate::thumbnails::Thumbnailer;
+use crate::tray::{Tray, TrayState};
 use crate::{bdplus, keys};
 
 /// Blu-ray graphics planes are always addressed in 1920x1080 coordinates.
@@ -227,6 +230,10 @@ pub struct PlayerView {
     /// How often each song's been played.
     play_stats: PlayStats,
     play_stats_path: Option<PathBuf>,
+    /// Where the queues are kept between runs, and what was last written
+    /// there (less the song's position), so only changes are.
+    queues_path: Option<PathBuf>,
+    queues_saved: String,
     /// The disc being tried in other regions after a region warning, and
     /// the regions tried so far.
     region_tries: Option<(String, Vec<Region>)>,
@@ -255,8 +262,16 @@ pub struct PlayerView {
     /// Video settings shared with the video pipeline (HDR, hardware
     /// decoding, the size frames are shown at).
     video_control: Arc<VideoControl>,
-    /// The main window (restored when picture-in-picture ends).
+    /// The main window (restored when picture-in-picture ends); `None`
+    /// while closed to the tray.
     main_window: Option<AnyWindowHandle>,
+    /// The tray icon, while "Minimise to tray on close" is on.
+    tray: Option<Tray>,
+    /// The window's closed to the tray (and where it was, to reopen it).
+    in_tray: bool,
+    tray_bounds: Option<gpui::WindowBounds>,
+    /// Where the desktop's and tray's requests go.
+    media_tx: async_channel::Sender<MediaCommand>,
     /// The picture-in-picture mini-player, while it's open.
     pip: Option<WindowHandle<MiniPlayer>>,
     /// The compositor can show the mini-player (layer shell).
@@ -403,13 +418,15 @@ impl PlayerView {
         let appearance = window.appearance();
         theme::apply(config.general.theme, appearance);
         // Follow the desktop switching between light and dark.
-        let _appearance = cx.observe_window_appearance(window, |view, window, cx| {
-            view.appearance = window.appearance();
-            view.apply_theme(cx);
-        });
+        let (_appearance, _visibility) = Self::window_subscriptions(window, cx);
+        Self::watch_close(window, cx);
         let _keystrokes = cx.observe_keystrokes(|view, ev, _, cx| view.keystroke_done(ev, cx));
         let (media_tx, media_rx) = async_channel::unbounded();
-        let desktop = Desktop::start(media_tx);
+        let desktop = Desktop::start(media_tx.clone());
+        let tray = config
+            .interface
+            .close_to_tray
+            .then(|| Tray::start(media_tx.clone()));
         let (library_tx, library_rx) = async_channel::unbounded();
         let library = Library::start(
             config.audio.folders.clone(),
@@ -436,22 +453,21 @@ impl PlayerView {
                 }
             }
         });
-        let _media_commands = cx.spawn_in(window, async move |this, cx| {
+        // Not tied to the window: they work while it's closed to the tray.
+        let _media_commands = cx.spawn(async move |this, cx| {
             while let Ok(command) = media_rx.recv().await {
-                let handled = this.update_in(cx, |view, window, cx| {
-                    view.media_command(command, window, cx);
+                let handled = this.update(cx, |view, cx| {
+                    view.media_command(command, cx);
                 });
                 if handled.is_err() {
                     break;
                 }
             }
         });
-        let _visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
-            view.window_visibility_changed(visibility.is_visible(), cx);
-        });
         // Record where we were, so "Restart playback" can continue from here.
         let _quit = cx.on_app_quit(|view, _| {
             view.save_session();
+            view.save_queues_now();
             async {}
         });
         let video_control = VideoControl::new(config.video.hdr(), config.video.hardware_decoding);
@@ -509,6 +525,8 @@ impl PlayerView {
                 .map(PlayStats::load)
                 .unwrap_or_default(),
             play_stats_path,
+            queues_path: SavedQueues::default_path(),
+            queues_saved: String::new(),
             region_tries: None,
             disc_picker: None,
             disc_probes: Probes::default(),
@@ -522,6 +540,10 @@ impl PlayerView {
             audio_devices: Vec::new(),
             video_control,
             main_window: Some(window.window_handle()),
+            tray,
+            in_tray: false,
+            tray_bounds: None,
+            media_tx,
             pip: None,
             pip_supported: pip::supported(cx),
             pip_display: None,
@@ -783,6 +805,134 @@ impl PlayerView {
     /// "Pause video when minimised": pause as the window goes out of sight
     /// (unless the mini-player has taken over), and carry on when it's back
     /// if that pause was ours.
+    /// Following the window's light/dark appearance, and whether it can be
+    /// seen.
+    fn window_subscriptions(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Subscription, Subscription) {
+        let appearance = cx.observe_window_appearance(window, |view, window, cx| {
+            view.appearance = window.appearance();
+            view.apply_theme(cx);
+        });
+        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            view.window_visibility_changed(visibility.is_visible(), cx);
+        });
+        (appearance, visibility)
+    }
+
+    /// Closing the window may only send it to the tray.
+    fn watch_close(window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.close_to_tray(window, cx));
+            true
+        });
+    }
+
+    /// A new window for the player (back from the tray).
+    pub(super) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.appearance = window.appearance();
+        self.apply_theme(cx);
+        (self._appearance, self._visibility) = Self::window_subscriptions(window, cx);
+        Self::watch_close(window, cx);
+        self.main_window = Some(window.window_handle());
+    }
+
+    /// The window's closing: if there's a tray to go to, keep playing
+    /// there (a film pauses unless the mini-player shows it).
+    fn close_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.config.interface.close_to_tray || !self.tray.as_ref().is_some_and(Tray::shown) {
+            return; // closing quits
+        }
+        self.tray_bounds = Some(window.window_bounds());
+        if self.pip.is_none() && self.engine.is_some() && !self.paused {
+            self.send_engine(Command::SetPaused(true));
+            self.paused_while_hidden = true;
+        }
+        self.in_tray = true;
+        self.main_window = None;
+        self.close_popovers();
+        hold_player(cx.entity(), cx);
+    }
+
+    /// Close the queue, quick menu and any open select.
+    fn close_popovers(&mut self) {
+        self.queue_open = false;
+        self.quick_menu = None;
+        self.open_select = None;
+    }
+
+    /// Bring the window forward, reopening it if it's in the tray (and
+    /// carrying on with a film paused when it went there).
+    pub(super) fn show_window(&mut self, cx: &mut Context<Self>) {
+        if !self.in_tray {
+            if let Some(main) = self.main_window {
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+            return;
+        }
+        self.in_tray = false;
+        let bounds = self.tray_bounds.take().unwrap_or_else(|| {
+            gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                None,
+                gpui::size(px(1280.), px(720. + 36.)),
+                cx,
+            ))
+        });
+        reopen_main_window(bounds, cx);
+        if std::mem::take(&mut self.paused_while_hidden) && self.paused {
+            self.send_engine(Command::SetPaused(false));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.interface.close_to_tray = on, cx);
+        if on && self.tray.is_none() {
+            self.tray = Some(Tray::start(self.media_tx.clone()));
+            self.update_tray();
+        } else if !on {
+            self.tray = None;
+        }
+    }
+
+    /// What's playing, for the tray icon's tooltip and menu.
+    fn tray_state(&self) -> TrayState {
+        if self.source.is_none()
+            && let Some(song) = &self.song
+        {
+            let detail = [song.artist.as_str(), song.album.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" – ");
+            return TrayState {
+                title: Some(song.track.title.clone()),
+                detail: Some(detail).filter(|d| !d.is_empty()),
+                paused: song.player.paused(),
+            };
+        }
+        let playing = self.source.is_some() && self.engine.is_some();
+        TrayState {
+            title: playing.then(|| self.now_playing_title()),
+            detail: None,
+            paused: self.paused,
+        }
+    }
+
+    fn update_tray(&mut self) {
+        if self.tray.is_some() {
+            let state = self.tray_state();
+            if let Some(tray) = &mut self.tray {
+                tray.update(state);
+            }
+        }
+    }
+
     fn window_visibility_changed(&mut self, visible: bool, cx: &mut Context<Self>) {
         if visible {
             if std::mem::take(&mut self.paused_while_hidden) && self.paused {
@@ -897,6 +1047,7 @@ impl PlayerView {
             PlayChoice::Song(song) => self.song_queue.push_back(song),
             PlayChoice::Video(video) => self.video_queue.push_back(video),
         }
+        self.queues_changed(cx);
     }
 
     /// The "Play this?" prompt's answer.
@@ -931,6 +1082,7 @@ impl PlayerView {
         if let Some(next) = self.video_queue.pop_front() {
             tracing::info!(next = %next.path.display(), "film finished: playing the next queued");
             self.open(next.path, next.start, cx);
+            self.queues_changed(cx);
         }
     }
 
@@ -1077,6 +1229,7 @@ impl PlayerView {
                 if let Some(video) = self.video_queue.remove(i) {
                     self.close_queue(cx);
                     self.open(video.path, video.start, cx);
+                    self.queues_changed(cx);
                 }
             }
             None => {}
@@ -1096,6 +1249,7 @@ impl PlayerView {
             Some(QueueKind::Videos) => shift(&mut self.video_queue, i, by),
             None => {}
         }
+        self.queues_changed(cx);
         cx.notify();
     }
 
@@ -1110,6 +1264,7 @@ impl PlayerView {
             }
             None => {}
         }
+        self.queues_changed(cx);
         cx.notify();
     }
 
@@ -1120,12 +1275,24 @@ impl PlayerView {
             Some(QueueKind::Videos) => self.video_queue.clear(),
             None => {}
         }
+        self.queues_changed(cx);
         cx.notify();
     }
 
     /// Play a song from the library now (opened off the UI thread; the one
     /// playing carries on until it's ready).
     fn play_track(&mut self, choice: SongChoice, cx: &mut Context<Self>) {
+        self.open_song(choice, None, cx);
+    }
+
+    /// Open a song: playing, or paused at `paused_at` (put back as it was
+    /// last time).
+    fn open_song(
+        &mut self,
+        choice: SongChoice,
+        paused_at: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
         if self.source.is_some() {
             return;
         }
@@ -1134,6 +1301,7 @@ impl PlayerView {
             artist,
             album,
             cover,
+            album_key,
             ..
         } = choice;
         self.song_request += 1;
@@ -1142,9 +1310,14 @@ impl PlayerView {
         let device = self.config.audio.device.clone();
         let gain = self.config.audio.gain();
         let normalise = self.config.audio.normalise;
-        let opening = cx
-            .background_executor()
-            .spawn(async move { MusicPlayer::open(&path, device.as_deref(), gain, normalise) });
+        let opening = cx.background_executor().spawn(async move {
+            let paused = paused_at.is_some();
+            let mut player = MusicPlayer::open(&path, device.as_deref(), gain, normalise, paused)?;
+            if let Some(at) = paused_at.filter(|at| !at.is_zero()) {
+                player.seek(at);
+            }
+            Ok::<_, String>(player)
+        });
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             let _ = this.update(cx, |view, cx| {
@@ -1159,6 +1332,7 @@ impl PlayerView {
                             track,
                             artist,
                             album,
+                            album_key,
                             cover,
                             id: request as u32,
                             waveform: None,
@@ -1169,6 +1343,7 @@ impl PlayerView {
                         view.start_song_ticker(cx);
                         view.measure_waveform(cx);
                         view.publish_to_desktop();
+                        view.queues_changed(cx);
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, file = %track.path.display(), "can't play");
@@ -1233,6 +1408,130 @@ impl PlayerView {
     }
 
     /// Stop the song (if one's playing), and forget the queue.
+    /// The queues are kept between runs while Restart playback is on and
+    /// played items are being saved (Settings → Privacy).
+    fn keeps_queues(&self) -> bool {
+        self.config.privacy.save_recent
+            && self.config.general.restart_playback != RestartPlayback::Never
+    }
+
+    /// The queues, and the song playing, as they're kept for next time.
+    fn saved_queues(&self) -> SavedQueues {
+        if !self.keeps_queues() {
+            return SavedQueues::default();
+        }
+        let song = self.song.as_ref().filter(|_| self.source.is_none());
+        let privacy = &self.config.privacy;
+        SavedQueues {
+            song: song.map(|s| {
+                SongChoice {
+                    track: s.track.clone(),
+                    artist: s.artist.clone(),
+                    album: s.album.clone(),
+                    cover: s.cover.clone(),
+                    album_key: s.album_key.clone(),
+                    from_album: false,
+                }
+                .to_saved()
+            }),
+            position: song
+                .filter(|_| privacy.remember_position)
+                .map_or(0., |s| s.player.position().as_secs_f64()),
+            songs: self.song_queue.iter().map(SongChoice::to_saved).collect(),
+            videos: self
+                .video_queue
+                .iter()
+                .filter(|v| !privacy.excludes(&v.path, None))
+                .map(VideoChoice::to_saved)
+                .collect(),
+        }
+    }
+
+    /// A queue, or the song playing, has changed: keep them for next time
+    /// (written off the UI thread).
+    fn queues_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.queues_path.clone() else {
+            return;
+        };
+        let mut saved = self.saved_queues();
+        // Its position moves all the time: only written with a change, and
+        // on quitting.
+        let position = std::mem::take(&mut saved.position);
+        let unchanged = saved.to_text();
+        if unchanged == self.queues_saved {
+            return;
+        }
+        self.queues_saved = unchanged;
+        saved.position = position;
+        let text = if saved.is_empty() {
+            String::new()
+        } else {
+            saved.to_text()
+        };
+        cx.background_executor()
+            .spawn(async move { queues::save_text(&path, &text) })
+            .detach();
+    }
+
+    /// On quitting: the queues, with where the song had got to.
+    fn save_queues_now(&mut self) {
+        if let Some(path) = &self.queues_path {
+            let saved = self.saved_queues();
+            let text = if saved.is_empty() {
+                String::new()
+            } else {
+                saved.to_text()
+            };
+            queues::save_text(path, &text);
+        }
+    }
+
+    /// At launch: the queues as they were last time. A song comes back
+    /// paused where it was, unless a film's starting (`film`): then it's
+    /// first in the queue. The film queue only comes back with last time's
+    /// film (`restored_film`).
+    pub(super) fn restore_queues(
+        &mut self,
+        film: bool,
+        restored_film: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = &self.queues_path else {
+            return;
+        };
+        if !self.keeps_queues() {
+            return;
+        }
+        let saved = SavedQueues::load(path).without_missing();
+        let privacy = &self.config.privacy;
+        if restored_film {
+            self.video_queue = saved
+                .videos
+                .into_iter()
+                .filter(|v| !privacy.excludes(&v.path, None))
+                .map(VideoChoice::from_saved)
+                .collect();
+        }
+        self.song_queue = saved
+            .songs
+            .into_iter()
+            .map(SongChoice::from_saved)
+            .collect();
+        if let Some(song) = saved.song.map(SongChoice::from_saved) {
+            if film {
+                self.song_queue.push_front(song);
+            } else {
+                let at = Duration::try_from_secs_f64(saved.position).unwrap_or_default();
+                self.open_song(song, Some(at), cx);
+            }
+        }
+        tracing::info!(
+            songs = self.song_queue.len(),
+            videos = self.video_queue.len(),
+            "queues from last time"
+        );
+    }
+
     pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
         self.song_request += 1;
         self.song_queue.clear();
@@ -1248,6 +1547,7 @@ impl PlayerView {
             self.publish_to_desktop();
             cx.notify();
         }
+        self.queues_changed(cx);
     }
 
     fn toggle_song_pause(&mut self, cx: &mut Context<Self>) {
@@ -1300,6 +1600,7 @@ impl PlayerView {
         song.track = choice.track;
         song.artist = choice.artist;
         song.album = choice.album;
+        song.album_key = choice.album_key;
         song.cover = choice.cover;
         song.waveform = None;
         song.listening = Listening::default();
@@ -1310,6 +1611,7 @@ impl PlayerView {
         tracing::debug!(file = %path.display(), "playing on into the next song");
         self.measure_waveform(cx);
         self.publish_to_desktop();
+        self.queues_changed(cx);
         cx.notify();
     }
 
@@ -1409,6 +1711,7 @@ impl PlayerView {
                 title: song.track.title.clone().into(),
                 artist: song.artist.clone().into(),
                 cover: song.cover.clone(),
+                in_library: self.song_in_library().is_some(),
             }),
             remaining: self.controls.remaining,
             hover: self.seek_hover,
@@ -1501,12 +1804,7 @@ impl PlayerView {
     }
 
     /// A request from the desktop: media keys, the panel's controls.
-    fn media_command(
-        &mut self,
-        command: MediaCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn media_command(&mut self, command: MediaCommand, cx: &mut Context<Self>) {
         let playing = self.engine.is_some() || self.song.is_some();
         match command {
             MediaCommand::Play if playing && self.paused => self.toggle_pause_any(cx),
@@ -1539,7 +1837,7 @@ impl PlayerView {
                 self.apply_volume(cx);
                 self.save_settings();
             }
-            MediaCommand::Raise => window.activate_window(),
+            MediaCommand::Raise => self.show_window(cx),
             MediaCommand::Quit => cx.quit(),
             _ => {}
         }
@@ -1548,6 +1846,7 @@ impl PlayerView {
     /// Tell the desktop what's playing, and keep the screen on while a film
     /// plays (not paused, not a disc menu). Only changes go out.
     fn publish_to_desktop(&mut self) {
+        self.update_tray();
         if self.source.is_none()
             && let Some(song) = &self.song
         {
@@ -2572,6 +2871,7 @@ impl PlayerView {
         }
         // Stopping the film stops what was to follow it.
         self.video_queue.clear();
+        self.queues_changed(cx);
         if matches!(self.play_prompt, Some(PlayChoice::Video(_))) {
             self.play_prompt = None;
         }
@@ -2757,7 +3057,35 @@ impl PlayerView {
         picture: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.music_nav.open(key, picture);
+        self.music_nav.open(key, picture, None, true);
+        cx.notify();
+    }
+
+    /// The playing song's album in the library, and the album's artist.
+    fn song_in_library(&self) -> Option<(&AlbumEntry, &ArtistEntry)> {
+        let key = self.song.as_ref()?.album_key.as_ref()?;
+        let album = self.music.albums.iter().find(|a| &a.key == key)?;
+        let artist = self
+            .music
+            .artists
+            .iter()
+            .find(|a| a.key == album.artist_key)?;
+        Some((album, artist))
+    }
+
+    /// Show the playing song's artist's page: at its album if `at_album`.
+    pub(super) fn show_song_page(&mut self, at_album: bool, cx: &mut Context<Self>) {
+        let Some((album, artist)) = self.song_in_library() else {
+            return;
+        };
+        let (key, picture) = (artist.key.clone(), artist.picture.clone());
+        let album = at_album.then(|| album.key.clone());
+        // Their picture flies from the grid or list if that's showing.
+        let from_grid = self.sidebar_item == SidebarItem::Music && self.music_nav.artist.is_none();
+        self.close_popovers();
+        self.sidebar_item = SidebarItem::Music;
+        self.music_nav.close(false);
+        self.music_nav.open(key, picture, album, from_grid);
         cx.notify();
     }
 
@@ -3396,6 +3724,8 @@ impl PlayerView {
             self.config.general.restart_playback = value;
             self.save_settings();
         }
+        // Kept for next time, or not.
+        self.queues_changed(cx);
         cx.notify();
     }
 
@@ -3434,6 +3764,7 @@ impl PlayerView {
 
     pub(super) fn set_save_recent(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.privacy.save_recent = on, cx);
+        self.queues_changed(cx);
     }
 
     pub(super) fn set_remember_position(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -3780,6 +4111,10 @@ impl PlayerView {
         }
         if let Some(path) = &self.session_path {
             Session::clear(path);
+        }
+        if let Some(path) = &self.queues_path {
+            queues::clear(path);
+            self.queues_saved.clear();
         }
         crate::subtitles::clear_cache();
         self.privacy.cleared = true;
@@ -5244,11 +5579,7 @@ impl PlayerView {
     }
 
     fn restore_main(&mut self, cx: &mut Context<Self>) {
-        if let Some(main) = self.main_window {
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
-            });
-        }
+        self.show_window(cx);
     }
 
     /// The playback controller, while visible (drives its own fade).
@@ -5331,6 +5662,68 @@ pub(super) struct VideoChoice {
     pub title: String,
 }
 
+impl VideoChoice {
+    fn to_saved(&self) -> SavedVideo {
+        SavedVideo {
+            path: self.path.clone(),
+            title: self.title.clone(),
+            title_number: match self.start {
+                StartMode::Title(n) => Some(n),
+                _ => None,
+            },
+            top_menu: self.start == StartMode::TopMenu,
+        }
+    }
+
+    fn from_saved(saved: SavedVideo) -> Self {
+        let start = match (saved.title_number, saved.top_menu) {
+            (Some(n), _) => StartMode::Title(n),
+            (None, true) => StartMode::TopMenu,
+            (None, false) => StartMode::FirstPlay,
+        };
+        Self {
+            path: saved.path,
+            start,
+            title: saved.title,
+        }
+    }
+}
+
+impl SongChoice {
+    fn to_saved(&self) -> SavedSong {
+        SavedSong {
+            path: self.track.path.clone(),
+            title: self.track.title.clone(),
+            number: self.track.number,
+            disc: self.track.disc,
+            duration_ms: self.track.duration_ms,
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            cover: self.cover.clone(),
+            album_key: self.album_key.clone(),
+            from_album: self.from_album,
+        }
+    }
+
+    fn from_saved(saved: SavedSong) -> Self {
+        Self {
+            track: TrackEntry {
+                path: saved.path,
+                title: saved.title,
+                number: saved.number,
+                disc: saved.disc,
+                duration_ms: saved.duration_ms,
+            },
+            artist: saved.artist,
+            album: saved.album,
+            // A cover that's gone shows the stand-in.
+            cover: saved.cover.filter(|c| c.exists()),
+            album_key: saved.album_key,
+            from_album: saved.from_album,
+        }
+    }
+}
+
 /// A title this long or longer is a film (not an extra or a trailer).
 const FEATURE_LENGTH: Duration = Duration::from_secs(20 * 60);
 /// Playing to within this of a film's end is watching it to the end (the
@@ -5389,6 +5782,8 @@ struct Song {
     track: TrackEntry,
     artist: String,
     album: String,
+    /// Its album in the library ([`AlbumEntry::key`]).
+    album_key: Option<String>,
     cover: Option<PathBuf>,
     /// Tells the desktop it's a new track.
     id: u32,
@@ -5880,6 +6275,36 @@ mod tests {
             cover: None,
             album_key: None,
             from_album,
+        }
+    }
+
+    #[test]
+    fn queued_items_are_kept_as_they_were() {
+        let song = SongChoice {
+            album_key: Some("veni".into()),
+            ..chosen("Main Offender", true)
+        };
+        let back = SongChoice::from_saved(song.to_saved());
+        assert_eq!(back.track, song.track);
+        assert_eq!(
+            (back.artist, back.album, back.album_key, back.from_album),
+            (song.artist, song.album, song.album_key, true)
+        );
+        for start in [
+            StartMode::FirstPlay,
+            StartMode::TopMenu,
+            StartMode::Title(3),
+        ] {
+            let video = VideoChoice {
+                path: "/films/heat".into(),
+                start,
+                title: "Heat".into(),
+            };
+            let back = VideoChoice::from_saved(video.to_saved());
+            assert_eq!(
+                (back.path, back.start, back.title),
+                (video.path, start, video.title)
+            );
         }
     }
 

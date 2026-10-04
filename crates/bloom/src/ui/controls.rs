@@ -153,6 +153,8 @@ pub(super) struct NowPlaying {
     pub title: SharedString,
     pub artist: SharedString,
     pub cover: Option<std::path::PathBuf>,
+    /// Its album's in the library (so the cover and artist link to it).
+    pub in_library: bool,
 }
 
 /// What the controller displays.
@@ -230,7 +232,7 @@ pub(super) fn controller(
         None => "".into(),
     };
     let music = model.now_playing.is_some();
-    let now_playing = model.now_playing.map(now_playing);
+    let now_playing = model.now_playing.map(|song| now_playing(song, cx));
     let track = match model.waveform {
         Some(levels) => SeekTrack::Waveform(levels),
         None => SeekTrack::for_playlist(model.playlist, duration),
@@ -373,8 +375,12 @@ const NOW_PLAYING_W: f32 = 240.0;
 const NOW_PLAYING_ART: f32 = 40.0;
 
 /// The song's cover, title and artist.
-fn now_playing(song: NowPlaying) -> impl IntoElement {
+/// Clicking the cover goes to its album (on the artist's page), and the
+/// artist's name to their page.
+fn now_playing(song: NowPlaying, cx: &mut Context<PlayerView>) -> impl IntoElement + use<> {
+    let linked = song.in_library;
     let cover = div()
+        .id("now-playing-cover")
         .flex_none()
         .size(px(NOW_PLAYING_ART))
         .rounded_sm()
@@ -396,6 +402,29 @@ fn now_playing(song: NowPlaying) -> impl IntoElement {
                     .size(px(18.))
                     .text_color(colors().overlay_muted),
             ),
+        })
+        .when(linked, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.opacity(0.8))
+                .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                    "controls.go_to_album"
+                ))))
+                .on_click(cx.listener(|view, _, _, cx| view.show_song_page(true, cx)))
+        });
+    let artist = div()
+        .id("now-playing-artist")
+        .min_w(px(0.))
+        .text_xs()
+        .truncate()
+        .text_color(colors().overlay_muted)
+        .child(song.artist)
+        .when(linked, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.text_color(colors().overlay_text))
+                .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                    "controls.go_to_artist"
+                ))))
+                .on_click(cx.listener(|view, _, _, cx| view.show_song_page(false, cx)))
         });
     div()
         .flex_none()
@@ -411,13 +440,7 @@ fn now_playing(song: NowPlaying) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .child(div().text_sm().truncate().child(song.title))
-                .child(
-                    div()
-                        .text_xs()
-                        .truncate()
-                        .text_color(colors().overlay_muted)
-                        .child(song.artist),
-                ),
+                .child(div().flex().min_w(px(0.)).child(artist)),
         )
 }
 

@@ -110,11 +110,13 @@ impl MusicPlayer {
     /// [`AudioDevice::id`](crate::AudioDevice); `None`, or a device that's
     /// gone: the system default) at `gain` (0..=1).
     /// `normalise`: bring it to the same loudness as every other song.
+    /// `paused`: ready to play, but silent until unpaused.
     pub fn open(
         path: &Path,
         device: Option<&str>,
         gain: f32,
         normalise: bool,
+        paused: bool,
     ) -> Result<Self, String> {
         ffmpeg::init().map_err(|e| e.to_string())?;
         // Timestamp warnings on ordinary MP3s are noise.
@@ -124,7 +126,7 @@ impl MusicPlayer {
         let output = AudioOutput::open(device)?;
         let queue = output.queue();
         queue.set_gain(gain);
-        queue.set_paused(false);
+        queue.set_paused(paused);
         let shared = Arc::new(Shared::default());
         shared.starts().push(Start {
             id: 0,
@@ -152,7 +154,7 @@ impl MusicPlayer {
             shared,
             commands: Some(commands),
             thread: Some(thread),
-            paused: false,
+            paused,
             current: Cell::new((0, duration)),
             last: Cell::new(Duration::ZERO),
             next: None,
@@ -1081,7 +1083,8 @@ mod tests {
         let Some(path) = std::env::var_os("BLOOM_MUSIC") else {
             return;
         };
-        let mut player = MusicPlayer::open(Path::new(&path), None, 0.0, false).expect("opens");
+        let mut player =
+            MusicPlayer::open(Path::new(&path), None, 0.0, false, false).expect("opens");
         let duration = player.duration().expect("a length");
         std::thread::sleep(Duration::from_millis(1500));
         let at = player.position();

@@ -62,7 +62,7 @@ While a film plays, Bloom keeps your screen from dimming or locking. Pause it, o
 
 ## Queueing the next film
 
-Open another disc or folder while a film plays (with **Open Disc**, **Open Folder** or a recent item) and it's added to the video queue, to play once the film's over: when the film reaches its end credits and the disc moves on to its menu, Bloom opens the next one. Click the **queue** button at the bottom right of the controls to see the queue, play something from it straight away, change its order or remove things. Stopping the film empties the queue. To open discs straight away instead, or be asked each time, change Settings → Media → Playback → **When something is playing**.
+Open another disc or folder while a film plays (with **Open Disc**, **Open Folder** or a recent item) and it's added to the video queue, to play once the film's over: when the film reaches its end credits and the disc moves on to its menu, Bloom opens the next one. Click the **queue** button at the bottom right of the controls to see the queue, play something from it straight away, change its order or remove things. Stopping the film empties the queue. If you quit while a film's playing, the queue comes back with the film the next time Bloom carries on with it (Settings → General → **Restart playback**). To open discs straight away instead, or be asked each time, change Settings → Media → Playback → **When something is playing**.
 
 ## Stopping
 

@@ -575,6 +575,9 @@ pub struct InterfaceConfig {
     pub filename_in_title: bool,
     /// Reopen the window where it was, at the same size.
     pub remember_window: bool,
+    /// Closing the window leaves Bloom running, as an icon in the panel's
+    /// tray.
+    pub close_to_tray: bool,
     /// Resize the window to the video's size when playback starts.
     pub fit_to_video: FitToVideo,
     /// Open with the small player controls instead of the full bar.
@@ -594,6 +597,7 @@ impl Default for InterfaceConfig {
             always_on_top: false,
             filename_in_title: true,
             remember_window: false,
+            close_to_tray: false,
             fit_to_video: FitToVideo::Never,
             start_compact: false,
             auto_hide: AutoHide::Always,
@@ -985,6 +989,7 @@ mod tests {
         assert!(!i.always_on_top);
         assert!(i.filename_in_title);
         assert!(!i.remember_window);
+        assert!(!i.close_to_tray);
         assert_eq!(i.fit_to_video, FitToVideo::Never);
         assert!(!i.start_compact);
         assert_eq!(i.auto_hide, AutoHide::Always);

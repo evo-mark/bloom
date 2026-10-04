@@ -21,6 +21,7 @@ Under **Advanced Options** at the bottom of the page, **Reset all settings** put
 |---|---|
 | **Auto-hide controls** | When the playback controls hide by themselves after the pointer stops moving: **Always**, **In Fullscreen Only** or **Never**. |
 | **Hide after** | How many seconds the pointer must stay still before the controls hide. At 0 seconds they hide as soon as it stops. |
+| **Minimise to tray on close** | Off by default. When it's on, closing the window leaves Bloom running as an icon in the panel's tray. Music carries on playing, and a film pauses (unless the mini-player is showing it). Hover over the icon to see what's playing, click it to bring the window back, or right-click it to play, pause, skip, stop or quit. If the panel has no tray, closing the window quits as usual. |
 | **Pause video when minimised** | Under **Advanced Options**. Pauses the film while Bloom's window is minimised and carries on when you bring it back. It does nothing while the mini-player is open, so the film you're watching there keeps playing. |
 
 ::: info Coming soon
@@ -33,7 +34,7 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 
 | Setting | What it does |
 |---|---|
-| **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. |
+| **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. Unless it's **Never**, your queues are kept too: the song you were listening to comes back paused where you left it, with the songs queued after it, and a restored film brings back the discs and folders queued after it. |
 | **When something is playing** | What choosing another song while one plays, or another disc or folder while a film plays, does: **Play immediately**, **Add to queue** (the default: it plays next, after anything already queued), **Ask** (you choose each time) or **Ignore**. Songs and videos have separate queues. |
 | **Queue entire album** | When you play a song from an album, queue the rest of the album after it, so the album plays on from there. Songs you've queued yourself play after the album. On by default. |
 | **Blu-ray region** | The region Bloom tells Blu-ray discs it's in. **Automatic** (the default) starts with your country's region; if a disc stops at a region warning, Bloom plays it again in the next region and remembers which one the disc needs. Or choose **A** (the Americas, East Asia), **B** (Europe, Africa, Oceania) or **C** (Central and South Asia, China, Russia). 4K discs have no region. Takes effect the next time you open a disc. |

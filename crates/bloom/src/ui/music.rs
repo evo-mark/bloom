@@ -64,6 +64,8 @@ pub(super) struct MusicNav {
     /// Kept so the grid is where it was on the way back.
     list_scroll: UniformListScrollHandle,
     page_scroll: ScrollHandle,
+    /// The album to scroll the page to once it's laid out.
+    scroll_to_album: RefCell<Option<String>>,
 }
 
 /// The artist's picture, flying between the grid or list and their page.
@@ -78,9 +80,21 @@ struct Flight {
 }
 
 impl MusicNav {
-    /// Show `key`'s page, their picture flying there from the grid or list.
-    pub(super) fn open(&mut self, key: String, picture: Option<PathBuf>) {
-        let from = self.art_bounds.borrow().get(&key).copied();
+    /// Show `key`'s page (at `album`'s section, if given), their picture
+    /// flying there from the grid or list if `from_grid` (it's showing).
+    pub(super) fn open(
+        &mut self,
+        key: String,
+        picture: Option<PathBuf>,
+        album: Option<String>,
+        from_grid: bool,
+    ) {
+        let from = self
+            .art_bounds
+            .borrow()
+            .get(&key)
+            .copied()
+            .filter(|_| from_grid);
         self.flight = from.map(|from| Flight {
             key: key.clone(),
             picture: picture.clone(),
@@ -90,6 +104,7 @@ impl MusicNav {
         });
         self.hero_bounds.set(None);
         self.page_scroll = ScrollHandle::new();
+        *self.scroll_to_album.borrow_mut() = album;
         self.artist = Some((key, picture));
     }
 
@@ -1041,38 +1056,39 @@ pub(super) fn artist_page(
                 .child(div().text_color(colors().muted).child(summary)),
         )
         .child(plays);
+    // Asked to show one of the albums (the header's the page's first item).
+    if let Some(album) = nav.scroll_to_album.borrow_mut().take()
+        && let Some(i) = their_albums.iter().position(|a| a.key == album)
+    {
+        nav.page_scroll.scroll_to_top_of_item(1 + i);
+    }
     // Everything but the picture fades in as it flies.
-    let sections = div()
-        .flex()
-        .flex_col()
-        .gap_10()
-        .children(
-            their_albums
-                .into_iter()
-                .map(|album| album_section(album, playing, cx)),
-        )
-        .with_animation(
-            ElementId::Name(format!("artist-sections-{}", artist.key).into()),
-            Animation::new(FLIGHT),
-            |d, t| d.opacity(t),
-        );
+    let sections = their_albums.into_iter().map(|album| {
+        div()
+            .flex_none()
+            .child(album_section(album, playing, cx))
+            .with_animation(
+                ElementId::Name(format!("artist-album-{}", album.key).into()),
+                Animation::new(FLIGHT),
+                |d, t| d.opacity(t),
+            )
+    });
+    // The header and each album are the scrolled items (so the page can
+    // be scrolled to an album).
     div()
         .id("artist-page")
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&nav.page_scroll)
         .bg(colors().background)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_10()
-                .px(px(PAD))
-                .pt_6()
-                .pb_12()
-                .child(header)
-                .child(sections),
-        )
+        .flex()
+        .flex_col()
+        .gap_10()
+        .px(px(PAD))
+        .pt_6()
+        .pb_12()
+        .child(header.flex_none())
+        .children(sections)
         .into_any_element()
 }
 
@@ -1553,7 +1569,7 @@ mod tests {
         };
         let mut nav = MusicNav::default();
         nav.art_bounds.borrow_mut().insert("hives".into(), at(0.));
-        nav.open("hives".into(), None);
+        nav.open("hives".into(), None, None, true);
         let now = Instant::now();
         // The page isn't laid out yet: it waits where it took off.
         assert_eq!(nav.flight_frame(now).unwrap().bounds, at(0.));
@@ -1568,6 +1584,21 @@ mod tests {
         assert_eq!(nav.flight_frame(now).unwrap().bounds, at(200.));
         assert!(nav.flight_frame(now + FLIGHT).is_none());
         assert!(nav.artist.is_none());
+    }
+
+    #[test]
+    fn no_flight_from_a_grid_thats_not_showing() {
+        let mut nav = MusicNav::default();
+        nav.art_bounds.borrow_mut().insert(
+            "hives".into(),
+            Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(100.), px(100.)),
+            },
+        );
+        nav.open("hives".into(), None, Some("veni".into()), false);
+        assert!(nav.flight_frame(Instant::now()).is_none());
+        assert_eq!(nav.scroll_to_album.borrow().as_deref(), Some("veni"));
     }
 
     #[test]

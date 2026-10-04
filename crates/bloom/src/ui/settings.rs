@@ -802,6 +802,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         ),
                     ))
                     .child(setting_row(
+                        "close-to-tray",
+                        t!("settings.close_to_tray"),
+                        t!("settings.close_to_tray_info"),
+                        switch(
+                            "close-to-tray-switch",
+                            ui.close_to_tray,
+                            |view, on, cx| view.set_close_to_tray(on, cx),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
                         "fit-to-video",
                         t!("settings.fit_to_video"),
                         t!("settings.fit_to_video_info"),

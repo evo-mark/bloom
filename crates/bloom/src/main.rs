@@ -11,12 +11,14 @@ mod library;
 mod makemkv;
 mod opensubtitles;
 mod play_stats;
+mod queues;
 mod regions;
 mod screenshot;
 mod session;
 mod subtitles;
 mod theaudiodb;
 mod thumbnails;
+mod tray;
 mod ui;
 
 use std::path::PathBuf;
