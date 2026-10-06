@@ -658,6 +658,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                             cx,
                         ),
                     ))
+                    .child(setting_row(
+                        "inertial-scrolling",
+                        t!("settings.inertial_scrolling"),
+                        t!("settings.inertial_scrolling_info"),
+                        switch(
+                            "inertial-scrolling-switch",
+                            c.inertial_scrolling,
+                            |view, on, cx| {
+                                view.update_config(|c| c.controls.inertial_scrolling = on, cx)
+                            },
+                            cx,
+                        ),
+                    ))
             }
             SettingsPage::Integrations => {
                 let lb = &config.integrations.listenbrainz;

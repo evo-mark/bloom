@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, FocusHandle,
-    KeyDownEvent, ObjectFit, Pixels, ScrollHandle, ScrollStrategy, SharedString, Transformation,
-    UniformListScrollHandle, WeakEntity, canvas, div, img, percentage, point, prelude::*, px, size,
-    svg, uniform_list,
+    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle,
+    ScrollStrategy, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
+    img, percentage, point, prelude::*, px, size, svg, uniform_list,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
 use super::settings::select_sized;
 use super::theme::colors;
@@ -66,6 +67,9 @@ pub(super) struct MusicNav {
     page_scroll: ScrollHandle,
     /// The album to scroll the page to once it's laid out.
     scroll_to_album: RefCell<Option<String>>,
+    /// A touchpad scroll carrying on after the fingers lift (Settings →
+    /// Controls → Mouse → "Inertial scrolling").
+    inertia: Inertia,
 }
 
 /// The artist's picture, flying between the grid or list and their page.
@@ -103,6 +107,7 @@ impl MusicNav {
             started: None,
         });
         self.hero_bounds.set(None);
+        self.inertia.stop();
         self.page_scroll = ScrollHandle::new();
         *self.scroll_to_album.borrow_mut() = album;
         self.artist = Some((key, picture));
@@ -114,6 +119,7 @@ impl MusicNav {
         let Some((key, picture)) = self.artist.take() else {
             return;
         };
+        self.inertia.stop();
         self.flight = None;
         if let Some(from) = self.hero_bounds.get().filter(|_| animate) {
             self.flight = Some(Flight {
@@ -159,6 +165,38 @@ impl MusicNav {
             bounds,
             picture: flight.picture.clone(),
         })
+    }
+
+    /// A scroll over the artist's page or the grid or list, for inertial
+    /// scrolling. True if it set off a fling.
+    pub(super) fn scrolled(&mut self, ev: &ScrollEvent) -> bool {
+        self.inertia.scroll(ev, Instant::now())
+    }
+
+    /// Stop a fling (a click, or the setting turned off).
+    pub(super) fn stop_fling(&mut self) {
+        self.inertia.stop();
+    }
+
+    /// Move a fling on to `now`, scrolling whichever of the page and the
+    /// grid or list is showing. True while it's still going.
+    pub(super) fn fling(&mut self, now: Instant) -> bool {
+        let Some(by) = self.inertia.step(now) else {
+            return false;
+        };
+        let handle = if self.artist.is_some() {
+            self.page_scroll.clone()
+        } else {
+            self.list_scroll.0.borrow().base_handle.clone()
+        };
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        let to = clamp_offset(offset, by, max);
+        handle.set_offset(to);
+        // Up against the end: nowhere further to go.
+        if to == offset {
+            self.inertia.stop();
+        }
+        self.inertia.flinging()
     }
 
     /// The artist whose picture is in flight, and whether to the page.
@@ -823,6 +861,11 @@ fn items(
     })
     .track_scroll(&list_scroll)
     .size_full()
+    .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.music_scrolled(ev, cx)))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|view, _, _, _| view.stop_music_fling()),
+    )
     .into_any_element()
 }
 
@@ -1007,6 +1050,7 @@ pub(super) fn artist_page(
     snapshot: &Snapshot,
     nav: &MusicNav,
     playing: Option<&Path>,
+    menu_for: Option<&Path>,
     stats: &PlayStats,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
@@ -1062,11 +1106,13 @@ pub(super) fn artist_page(
     {
         nav.page_scroll.scroll_to_top_of_item(1 + i);
     }
+    let on_scroll = cx.listener(|view, ev: &ScrollEvent, _, cx| view.music_scrolled(ev, cx));
+    let on_press = cx.listener(|view, _, _, _| view.stop_music_fling());
     // Everything but the picture fades in as it flies.
     let sections = their_albums.into_iter().map(|album| {
         div()
             .flex_none()
-            .child(album_section(album, playing, cx))
+            .child(album_section(album, playing, menu_for, cx))
             .with_animation(
                 ElementId::Name(format!("artist-album-{}", album.key).into()),
                 Animation::new(FLIGHT),
@@ -1080,6 +1126,8 @@ pub(super) fn artist_page(
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&nav.page_scroll)
+        .on_scroll(on_scroll)
+        .on_mouse_down(MouseButton::Left, on_press)
         .bg(colors().background)
         .flex()
         .flex_col()
@@ -1313,6 +1361,7 @@ fn played_at(secs: i64) -> String {
 fn album_section(
     album: &AlbumEntry,
     playing: Option<&Path>,
+    menu_for: Option<&Path>,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let total: u64 = album.track_list.iter().map(|t| t.duration_ms).sum();
@@ -1344,7 +1393,7 @@ fn album_section(
                     .into_any_element(),
             );
         }
-        rows.push(track_row(album, track, playing, cx));
+        rows.push(track_row(album, track, playing, menu_for, cx));
     }
     div()
         .flex()
@@ -1374,15 +1423,18 @@ fn album_section(
         .into_any_element()
 }
 
-/// A track: click to play it. The one playing is highlighted, with a
+/// A track: click to play it, right-click for its menu (it stays
+/// highlighted while that's open). The one playing is highlighted, with a
 /// speaker in place of its number.
 fn track_row(
     album: &AlbumEntry,
     track: &TrackEntry,
     playing: Option<&Path>,
+    menu_for: Option<&Path>,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let on = playing == Some(track.path.as_path());
+    let menu_open = menu_for == Some(track.path.as_path());
     let number = div()
         .w(px(28.))
         .flex_none()
@@ -1400,6 +1452,7 @@ fn track_row(
         number.child(track.number.map(|n| n.to_string()).unwrap_or_default())
     };
     let choice = song_choice(album, track);
+    let for_menu = choice.clone();
     div()
         .id(ElementId::Name(
             format!("track-{}", track.path.display()).into(),
@@ -1415,7 +1468,16 @@ fn track_row(
         .text_sm()
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
+        .when(menu_open, |d| d.bg(colors().hover))
         .on_click(cx.listener(move |view, _, _, cx| view.choose_song(choice.clone(), cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                // Not the video's menu too.
+                cx.stop_propagation();
+                view.open_song_menu(for_menu.clone(), ev.position, cx);
+            }),
+        )
         .child(number)
         .child(
             div()

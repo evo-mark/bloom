@@ -144,7 +144,7 @@ pub(super) fn menu(
     .with_priority(1)
 }
 
-fn item(
+pub(super) fn item(
     id: &'static str,
     label: SharedString,
     shortcut: SharedString,

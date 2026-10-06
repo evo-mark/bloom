@@ -53,6 +53,8 @@ use super::settings::{
 use super::shortcut_editor::{self, ShortcutEditor};
 use super::shortcuts;
 use super::sidebar::{self, SidebarItem};
+use super::song_menu::{self, SongMenu, SongMenuModel};
+use super::tag_editor::{self, Status as TagStatus, TagEditor};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
@@ -80,6 +82,7 @@ use crate::regions::DiscRegions;
 use crate::screenshot;
 use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
+use crate::tags::{self, Field, TagError, Tags};
 use crate::thumbnails::Thumbnailer;
 use crate::tray::{Tray, TrayState};
 use crate::{bdplus, keys};
@@ -300,6 +303,10 @@ pub struct PlayerView {
     secondary: Option<SecondaryAudio>,
     /// The "Search OpenSubtitles" dialog, while open.
     os_search: Option<SearchState>,
+    /// A song's right-click menu, while open.
+    song_menu: Option<SongMenu>,
+    /// The "Edit tags" dialog, while open.
+    tag_editor: Option<TagEditor>,
     /// Give keyboard focus back to the player on the next render (after a
     /// dialog with a text field closes).
     refocus_player: bool,
@@ -559,6 +566,8 @@ impl PlayerView {
             media_transition: None,
             secondary: None,
             os_search: None,
+            song_menu: None,
+            tag_editor: None,
             refocus_player: false,
             pending_subtitles: None,
             pending_audio: None,
@@ -978,6 +987,275 @@ impl PlayerView {
         } else {
             self.choose_while_playing(PlayChoice::Song(choice), cx);
         }
+    }
+
+    /// A song was right-clicked: its menu, at `at`.
+    pub(super) fn open_song_menu(
+        &mut self,
+        song: SongChoice,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.song_menu = Some(SongMenu { at, song });
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_song_menu(&mut self, cx: &mut Context<Self>) {
+        self.song_menu = None;
+        cx.notify();
+    }
+
+    /// The song the menu's open for, if any.
+    pub(super) fn song_menu_path(&self) -> Option<&Path> {
+        self.song_menu.as_ref().map(|m| m.song.track.path.as_path())
+    }
+
+    /// `song` and the songs after it on its album (just `song` if its
+    /// album isn't in the library); those after marked `from_album` if
+    /// asked.
+    pub(super) fn album_from(&self, song: &SongChoice, from_album: bool) -> Vec<SongChoice> {
+        let album = song
+            .album_key
+            .as_ref()
+            .and_then(|key| self.music.albums.iter().find(|a| &a.key == key));
+        let Some(album) = album else {
+            return vec![song.clone()];
+        };
+        let mut rest: Vec<SongChoice> = album_queue(album, &song.track.path, Default::default())
+            .into_iter()
+            .map(|mut s| {
+                s.from_album = from_album;
+                s
+            })
+            .collect();
+        rest.insert(0, song.clone());
+        rest
+    }
+
+    /// Add `songs` to the end of the queue (the first plays now if no song
+    /// is playing).
+    pub(super) fn queue_songs(&mut self, songs: Vec<SongChoice>, cx: &mut Context<Self>) {
+        if self.source.is_some() || songs.is_empty() {
+            return;
+        }
+        let mut songs = songs.into_iter();
+        if self.song.is_none()
+            && let Some(first) = songs.next()
+        {
+            self.play_track(first, cx);
+        }
+        let songs: Vec<SongChoice> = songs.collect();
+        match songs.as_slice() {
+            [] => {}
+            [song] => self.show_notice(t!("queue.added", title = song.track.title), cx),
+            [first, ..] => self.show_notice(
+                t!(
+                    "queue.added_songs",
+                    count = songs.len(),
+                    album = first.album
+                ),
+                cx,
+            ),
+        }
+        self.song_queue.extend(songs);
+        self.queues_changed(cx);
+        cx.notify();
+    }
+
+    /// Empty the queue and play `songs` in order, now.
+    pub(super) fn play_now(&mut self, songs: Vec<SongChoice>, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            return;
+        }
+        let mut songs = songs.into_iter();
+        let Some(first) = songs.next() else {
+            return;
+        };
+        self.song_queue = songs.collect();
+        self.play_track(first, cx);
+        self.queues_changed(cx);
+        cx.notify();
+    }
+
+    /// Forget how often `song` has been played.
+    pub(super) fn forget_song_plays(&mut self, song: &SongChoice, cx: &mut Context<Self>) {
+        self.play_stats
+            .forget(&song.artist, &song.album, &song.track.title);
+        self.save_play_stats(cx);
+        self.show_notice(t!("music.plays_forgotten", title = song.track.title), cx);
+    }
+
+    /// "Edit tags" for `song`: the dialog opens at once and fills in once
+    /// its tags are read (off the UI thread).
+    pub(super) fn open_tag_editor(
+        &mut self,
+        song: SongChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus: [FocusHandle; Field::ALL.len()] = std::array::from_fn(|_| cx.focus_handle());
+        window.focus(&focus[0], cx);
+        let path = song.track.path.clone();
+        self.tag_editor = Some(TagEditor {
+            path: path.clone(),
+            title: song.track.title.clone(),
+            before: None,
+            values: Tags::default(),
+            focus,
+            status: TagStatus::Reading,
+        });
+        cx.notify();
+        let reading = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { tags::read(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |view, cx| {
+                // Still open, for the same file.
+                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.path == path) else {
+                    return;
+                };
+                match read {
+                    Ok(tags) => {
+                        editor.values = tags.clone();
+                        editor.before = Some(tags);
+                        editor.status = TagStatus::Ready;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, file = %path.display(), "can't read tags");
+                        editor.status = TagStatus::CantRead(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn close_tag_editor(&mut self, cx: &mut Context<Self>) {
+        self.tag_editor = None;
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn focus_tag_field(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &self.tag_editor {
+            window.focus(&editor.focus[i], cx);
+            cx.notify();
+        }
+    }
+
+    /// A key in field `i`: typing edits it, Tab moves between the fields,
+    /// Enter saves (Esc, not handled here, closes the dialog).
+    pub(super) fn tag_editor_key(
+        &mut self,
+        i: usize,
+        ev: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(editor) = &mut self.tag_editor else {
+            return;
+        };
+        if ev.keystroke.key == "tab" {
+            let n = Field::ALL.len();
+            let next = if ev.keystroke.modifiers.shift {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            };
+            window.focus(&editor.focus[next], cx);
+        } else if editor.before.is_none() {
+            // Nothing to edit until the tags are read.
+            if ev.keystroke.key == "escape" {
+                return;
+            }
+        } else {
+            let field = Field::ALL[i];
+            let value = editor.values.get_mut(field);
+            match edit_query(value, ev, clipboard) {
+                Some(true) => {
+                    self.save_tags(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => {
+                    if field.numeric() {
+                        value.retain(|c| c.is_ascii_digit());
+                    }
+                }
+                None => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Write the edited tags to the file, off the UI thread; the dialog
+    /// closes once they're saved.
+    pub(super) fn save_tags(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.tag_editor.as_mut().filter(|e| e.can_save()) else {
+            return;
+        };
+        let Some(before) = editor.before.clone() else {
+            return;
+        };
+        if before == editor.values {
+            self.close_tag_editor(cx);
+            return;
+        }
+        editor.status = TagStatus::Saving;
+        let (path, after) = (editor.path.clone(), editor.values.clone());
+        let saving = cx.background_executor().spawn({
+            let path = path.clone();
+            let after = after.clone();
+            async move { tags::write(&path, &before, &after) }
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update(cx, |view, cx| {
+                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.path == path) else {
+                    return;
+                };
+                match saved {
+                    Ok(()) => {
+                        let title = if after.title.trim().is_empty() {
+                            editor.title.clone()
+                        } else {
+                            after.title.trim().to_string()
+                        };
+                        view.close_tag_editor(cx);
+                        view.show_notice(t!("tags.saved", title = title), cx);
+                    }
+                    Err(e) => {
+                        let message = match e {
+                            TagError::NotANumber(field) => t!(
+                                "tags.not_a_number",
+                                field = tag_editor::field_label(field)
+                            )
+                            .into_owned(),
+                            TagError::File(e) => {
+                                tracing::warn!(error = %e, file = %path.display(), "can't save tags");
+                                t!("tags.cant_save", error = e).into_owned()
+                            }
+                        };
+                        editor.status = TagStatus::Error(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// A disc or folder was chosen (Open Disc, Open Folder, a recent item):
@@ -3045,6 +3323,20 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// A scroll over the artist's page or the Music grid or list: with
+    /// Settings → Controls → Mouse → "Inertial scrolling" on, a touchpad
+    /// swipe carries on after the fingers lift.
+    pub(super) fn music_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.config.controls.inertial_scrolling && self.music_nav.scrolled(ev) {
+            cx.notify();
+        }
+    }
+
+    /// A click on the artist's page or the grid or list stops a fling.
+    pub(super) fn stop_music_fling(&mut self) {
+        self.music_nav.stop_fling();
+    }
+
     pub(super) fn set_music_view(&mut self, view: MusicView, cx: &mut Context<Self>) {
         self.music_nav.close(false);
         self.update_config(|c| c.music.view = view, cx);
@@ -3420,6 +3712,8 @@ impl PlayerView {
 
     fn overlay_open(&self) -> bool {
         self.os_search.is_some()
+            || self.song_menu.is_some()
+            || self.tag_editor.is_some()
             || self.shortcut_editor.is_some()
             || self.media_menu.is_some()
             || self.settings.is_some()
@@ -3443,6 +3737,10 @@ impl PlayerView {
             self.cancel_reset_settings(cx);
         } else if self.os_search.is_some() {
             self.close_opensubtitles(cx);
+        } else if self.tag_editor.is_some() {
+            self.close_tag_editor(cx);
+        } else if self.song_menu.is_some() {
+            self.close_song_menu(cx);
         } else if self.media_menu.is_some() {
             self.close_media_menu(cx);
         } else if self.open_select.is_some() {
@@ -5825,6 +6123,10 @@ impl Render for PlayerView {
         if flight.is_some() {
             window.request_animation_frame();
         }
+        // A touchpad scroll carrying on after the fingers lifted.
+        if music_showing && self.music_nav.fling(Instant::now()) {
+            window.request_animation_frame();
+        }
         // The Music tab's grid or list, when it's the one showing.
         let mut music_model = (music_showing && artist.is_none()).then(|| music::MusicModel {
             config: self.config.music.clone(),
@@ -6016,6 +6318,7 @@ impl Render for PlayerView {
                                                 &self.music,
                                                 &self.music_nav,
                                                 self.song_path(),
+                                                self.song_menu_path(),
                                                 &self.play_stats,
                                                 cx,
                                             ))
@@ -6188,6 +6491,36 @@ impl Render for PlayerView {
             })
             .when_some(self.os_search.as_ref(), |d, state| {
                 d.child(opensubtitles_dialog::dialog(state, cx))
+            })
+            .when_some(self.song_menu.as_ref(), |d, menu| {
+                let model = SongMenuModel {
+                    can_play: self.source.is_none(),
+                    more_after: self.album_from(&menu.song, false).len() > 1,
+                    plays: self
+                        .play_stats
+                        .get(&menu.song.artist, &menu.song.album, &menu.song.track.title)
+                        .map_or(0, |p| p.count),
+                };
+                d.child(
+                    overlay::backdrop(
+                        "song-menu-backdrop",
+                        false,
+                        |view, cx| view.close_song_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_song_menu(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(song_menu::menu(menu, model, cx))
+            })
+            .when_some(self.tag_editor.as_ref(), |d, editor| {
+                let focused = editor.focus.iter().position(|f| f.is_focused(window));
+                d.child(tag_editor::dialog(editor, focused, cx))
             })
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))

@@ -146,6 +146,26 @@ impl PlayStats {
         Some(1 + self.artists.values().filter(|a| a.count > plays).count())
     }
 
+    /// Forget one song's plays (its artist's totals are worked out again
+    /// from their other songs).
+    pub fn forget(&mut self, artist: &str, album: &str, title: &str) {
+        if self.songs.remove(&key(artist, album, title)).is_none() {
+            return;
+        }
+        let artist = normalise(artist);
+        let mut total = ArtistPlays::default();
+        for (key, song) in &self.songs {
+            if key.split('\n').next() == Some(artist.as_str()) {
+                total.add(song);
+            }
+        }
+        if total.count == 0 {
+            self.artists.remove(&artist);
+        } else {
+            self.artists.insert(artist, total);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.songs.clear();
         self.artists.clear();
@@ -318,5 +338,31 @@ mod tests {
         let back = PlayStats::from_text(&stats.to_text()).unwrap();
         assert_eq!(back.artist("The Hives"), Some(hives));
         assert_eq!(back.artist_rank("Pulp"), Some(2));
+    }
+
+    #[test]
+    fn forgets_one_song() {
+        let mut stats = PlayStats::default();
+        stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", 100);
+        stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", 300);
+        stats.record_at("The Hives", "Veni Vidi Vicious", "Find Another Girl", 200);
+        stats.record_at("Blur", "Parklife", "Parklife", 50);
+
+        stats.forget("Hives, The", "Veni Vidi Vicious", "main offender");
+        assert_eq!(
+            stats.get("The Hives", "Veni Vidi Vicious", "Main Offender"),
+            None
+        );
+        assert_eq!(
+            stats.artist("The Hives"),
+            Some(ArtistPlays {
+                count: 1,
+                first_played: 200,
+                last_played: 200
+            })
+        );
+        stats.forget("The Hives", "Veni Vidi Vicious", "Find Another Girl");
+        assert_eq!(stats.artist("The Hives"), None, "no plays left");
+        assert_eq!(stats.artist_rank("Blur"), Some(1));
     }
 }

@@ -16,6 +16,7 @@ mod regions;
 mod screenshot;
 mod session;
 mod subtitles;
+mod tags;
 mod theaudiodb;
 mod thumbnails;
 mod tray;

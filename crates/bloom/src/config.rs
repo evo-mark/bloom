@@ -52,6 +52,9 @@ pub struct ControlsConfig {
     pub horizontal_scroll: HorizontalScrollAction,
     /// Reverse both scroll directions.
     pub natural_scrolling: bool,
+    /// Touchpad scrolling in lists and pages carries on after the fingers
+    /// lift, slowing to a stop.
+    pub inertial_scrolling: bool,
 }
 
 impl Default for ControlsConfig {
@@ -67,6 +70,7 @@ impl Default for ControlsConfig {
             scroll: ScrollAction::Nothing,
             horizontal_scroll: HorizontalScrollAction::Nothing,
             natural_scrolling: false,
+            inertial_scrolling: false,
         }
     }
 }
@@ -1194,6 +1198,7 @@ mod tests {
         assert_eq!(c.scroll, ScrollAction::Nothing);
         assert_eq!(c.horizontal_scroll, HorizontalScrollAction::Nothing);
         assert!(!c.natural_scrolling);
+        assert!(!c.inertial_scrolling);
         let text = toml::to_string(&Config::default()).unwrap();
         assert!(!text.contains("[controls.shortcuts]"), "{text}");
 

@@ -695,6 +695,10 @@ settings.natural_scrolling:
   en-GB: "Natural (reverse) scrolling"
 settings.natural_scrolling_info:
   en-GB: "Reverse the direction of both kinds of scrolling, as on a phone: scroll down to turn the volume up, left to seek forward."
+settings.inertial_scrolling:
+  en-GB: "Inertial scrolling"
+settings.inertial_scrolling_info:
+  en-GB: "Touchpad scrolling in the music library carries on after you lift your fingers, slowing to a stop. Touch the touchpad and move, or click, to stop it sooner."
 settings.mouse.play_pause:
   en-GB: "Play/Pause"
 settings.mouse.fullscreen:
@@ -1269,3 +1273,53 @@ controls.go_to_album:
   en-GB: "Go to album"
 controls.go_to_artist:
   en-GB: "Go to artist"
+song_menu.queue_song:
+  en-GB: "Add song to queue"
+song_menu.queue_album:
+  en-GB: "Add album to queue"
+song_menu.play_song:
+  en-GB: "Clear queue and play song"
+song_menu.play_album:
+  en-GB: "Clear queue and play album"
+song_menu.edit_tags:
+  en-GB: "Edit tags…"
+song_menu.reset_plays:
+  en-GB: "Reset play history (%{count} plays)"
+song_menu.reset_plays_one:
+  en-GB: "Reset play history (1 play)"
+queue.added_songs:
+  en-GB: "Added to queue: %{count} songs from %{album}"
+music.plays_forgotten:
+  en-GB: "Play history reset: %{title}"
+tags.title:
+  en-GB: "Edit tags"
+tags.field.title:
+  en-GB: "Title"
+tags.field.artist:
+  en-GB: "Artist"
+tags.field.album_artist:
+  en-GB: "Album artist"
+tags.field.album:
+  en-GB: "Album"
+tags.field.track:
+  en-GB: "Track"
+tags.field.disc:
+  en-GB: "Disc"
+tags.field.year:
+  en-GB: "Year"
+tags.reading:
+  en-GB: "Reading tags…"
+tags.saving:
+  en-GB: "Saving…"
+tags.cant_read:
+  en-GB: "Couldn't read this file's tags: %{error}"
+tags.cant_save:
+  en-GB: "Couldn't save the tags: %{error}"
+tags.not_a_number:
+  en-GB: "%{field} must be a whole number."
+tags.cancel:
+  en-GB: "Cancel"
+tags.save:
+  en-GB: "Save"
+tags.saved:
+  en-GB: "Tags saved: %{title}"
