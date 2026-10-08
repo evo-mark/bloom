@@ -19,12 +19,48 @@ use rust_i18n::t;
 
 use crate::desktop::MediaCommand;
 
-/// Matches the installed icon (`packaging/linux/install.sh`).
+/// Match the installed icons (`packaging/linux/install.sh`).
 const ICON_NAME: &str = "bloom";
+/// The logo in one colour, which the panel recolours to suit itself.
+const SYMBOLIC_ICON_NAME: &str = "bloom-symbolic";
 /// Drawn for the tray when the icon theme has no "bloom" (e.g. not
 /// installed).
-const LOGO: &[u8] = include_bytes!("../../../logo.svg");
+const LOGO: &str = include_str!("../../../logo.svg");
+/// The logo's colour, in [`LOGO`].
+const LOGO_COLOUR: &str = "#0f9b8e";
 const PIXMAP_SIZES: [u32; 3] = [22, 32, 64];
+
+/// How the tray icon looks (Settings → Interface → "Monochrome tray
+/// icon").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayIcon {
+    /// The logo in its colour.
+    #[default]
+    Colour,
+    /// The logo in one colour, to suit a monochrome panel: white on a dark
+    /// desktop, near black on a light one, when the panel can't recolour
+    /// the symbolic icon itself.
+    Monochrome { light: bool },
+}
+
+impl TrayIcon {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Colour => ICON_NAME,
+            Self::Monochrome { .. } => SYMBOLIC_ICON_NAME,
+        }
+    }
+
+    /// The colour the logo's drawn in.
+    fn colour(self) -> &'static str {
+        match self {
+            Self::Colour => LOGO_COLOUR,
+            Self::Monochrome { light: false } => "#ffffff",
+            // The usual colour of symbolic icons.
+            Self::Monochrome { light: true } => "#2e3436",
+        }
+    }
+}
 
 /// What's playing, as the tray shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -34,6 +70,7 @@ pub struct TrayState {
     /// A song's artist and album.
     pub detail: Option<String>,
     pub paused: bool,
+    pub icon: TrayIcon,
 }
 
 /// Handle to the tray's thread. Dropping it takes the icon away.
@@ -85,7 +122,7 @@ fn run(
         state: TrayState::default(),
         commands,
         shown: shown.clone(),
-        pixmaps: logo_pixmaps(),
+        pixmaps: (TrayIcon::Colour, logo_pixmaps(LOGO_COLOUR)),
     };
     let handle = match item.spawn() {
         Ok(handle) => handle,
@@ -101,7 +138,15 @@ fn run(
         while let Ok(newer) = rx.try_recv() {
             state = newer;
         }
-        if handle.update(|tray| tray.state = state).is_none() {
+        if handle
+            .update(|tray| {
+                if tray.pixmaps.0 != state.icon {
+                    tray.pixmaps = (state.icon, logo_pixmaps(state.icon.colour()));
+                }
+                tray.state = state;
+            })
+            .is_none()
+        {
             break;
         }
     }
@@ -113,7 +158,8 @@ struct BloomTray {
     state: TrayState,
     commands: async_channel::Sender<MediaCommand>,
     shown: Arc<AtomicBool>,
-    pixmaps: Vec<ksni::Icon>,
+    /// The logo drawn for an icon style.
+    pixmaps: (TrayIcon, Vec<ksni::Icon>),
 }
 
 impl BloomTray {
@@ -136,11 +182,11 @@ impl ksni::Tray for BloomTray {
     }
 
     fn icon_name(&self) -> String {
-        ICON_NAME.into()
+        self.state.icon.name().into()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        self.pixmaps.clone()
+        self.pixmaps.1.clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -256,10 +302,11 @@ fn escape_mnemonics(text: &str) -> String {
     text.replace('_', "__")
 }
 
-/// The logo at a few sizes, as ARGB in network byte order.
-fn logo_pixmaps() -> Vec<ksni::Icon> {
+/// The logo in `colour` at a few sizes, as ARGB in network byte order.
+fn logo_pixmaps(colour: &str) -> Vec<ksni::Icon> {
     use resvg::{tiny_skia, usvg};
-    let Ok(tree) = usvg::Tree::from_data(LOGO, &usvg::Options::default()) else {
+    let svg = LOGO.replace(LOGO_COLOUR, colour);
+    let Ok(tree) = usvg::Tree::from_data(svg.as_bytes(), &usvg::Options::default()) else {
         return Vec::new();
     };
     PIXMAP_SIZES
@@ -299,6 +346,7 @@ mod tests {
             title: Some("Rock & Roll".into()),
             detail: Some("Led Zeppelin – IV".into()),
             paused: true,
+            ..TrayState::default()
         };
         let (title, description) = tooltip(&state);
         assert_eq!(title, "Rock & Roll");
@@ -308,11 +356,38 @@ mod tests {
 
     #[test]
     fn draws_the_logo() {
-        let icons = logo_pixmaps();
+        let icons = logo_pixmaps(LOGO_COLOUR);
         assert_eq!(icons.len(), PIXMAP_SIZES.len());
         let big = icons.last().unwrap();
         assert_eq!(big.data.len(), 64 * 64 * 4);
         assert!(big.data.chunks(4).any(|p| p[0] == 255), "something opaque");
+    }
+
+    #[test]
+    fn monochrome_icons_are_one_colour() {
+        let teal = [0x0f, 0x9b, 0x8e];
+        let opaque = |icons: Vec<ksni::Icon>| -> Vec<[u8; 3]> {
+            let big = icons.last().unwrap().data.clone();
+            big.chunks(4)
+                .filter(|p| p[0] == 255)
+                .map(|p| [p[1], p[2], p[3]])
+                .collect()
+        };
+        assert!(opaque(logo_pixmaps(LOGO_COLOUR)).contains(&teal));
+        let dark = TrayIcon::Monochrome { light: false };
+        assert_eq!(dark.name(), "bloom-symbolic");
+        assert!(
+            opaque(logo_pixmaps(dark.colour()))
+                .iter()
+                .all(|c| *c == [255; 3])
+        );
+        let light = TrayIcon::Monochrome { light: true };
+        assert!(
+            opaque(logo_pixmaps(light.colour()))
+                .iter()
+                .all(|c| *c == [0x2e, 0x34, 0x36])
+        );
+        assert_eq!(TrayIcon::Colour.name(), "bloom");
     }
 
     #[test]

@@ -84,7 +84,7 @@ use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
 use crate::tags::{self, Field, TagError, Tags};
 use crate::thumbnails::Thumbnailer;
-use crate::tray::{Tray, TrayState};
+use crate::tray::{Tray, TrayIcon, TrayState};
 use crate::{bdplus, keys};
 
 /// Blu-ray graphics planes are always addressed in 1920x1080 coordinates.
@@ -823,6 +823,8 @@ impl PlayerView {
         let appearance = cx.observe_window_appearance(window, |view, window, cx| {
             view.appearance = window.appearance();
             view.apply_theme(cx);
+            // A monochrome tray icon follows the desktop's light or dark.
+            view.update_tray();
         });
         let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             view.window_visibility_changed(visibility.is_visible(), cx);
@@ -923,6 +925,7 @@ impl PlayerView {
                 title: Some(song.track.title.clone()),
                 detail: Some(detail).filter(|d| !d.is_empty()),
                 paused: song.player.paused(),
+                icon: self.tray_icon(),
             };
         }
         let playing = self.source.is_some() && self.engine.is_some();
@@ -930,7 +933,26 @@ impl PlayerView {
             title: playing.then(|| self.now_playing_title()),
             detail: None,
             paused: self.paused,
+            icon: self.tray_icon(),
         }
+    }
+
+    /// The tray icon's look: Settings → Interface → "Monochrome tray icon",
+    /// drawn to suit the desktop's light or dark appearance.
+    fn tray_icon(&self) -> TrayIcon {
+        if !self.config.interface.monochrome_tray_icon {
+            return TrayIcon::Colour;
+        }
+        let light = matches!(
+            self.appearance,
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        );
+        TrayIcon::Monochrome { light }
+    }
+
+    pub(super) fn set_monochrome_tray_icon(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.interface.monochrome_tray_icon = on, cx);
+        self.update_tray();
     }
 
     fn update_tray(&mut self) {

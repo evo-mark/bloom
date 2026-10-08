@@ -826,6 +826,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         ),
                     ))
                     .child(setting_row(
+                        "monochrome-tray-icon",
+                        t!("settings.monochrome_tray_icon"),
+                        t!("settings.monochrome_tray_icon_info"),
+                        switch(
+                            "monochrome-tray-icon-switch",
+                            ui.monochrome_tray_icon,
+                            |view, on, cx| view.set_monochrome_tray_icon(on, cx),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
                         "fit-to-video",
                         t!("settings.fit_to_video"),
                         t!("settings.fit_to_video_info"),

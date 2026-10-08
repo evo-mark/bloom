@@ -21,7 +21,7 @@ refresh() {
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -f "$bindir/bloom" "$apps/bloom.desktop" "$icons/bloom.svg"
+    rm -f "$bindir/bloom" "$apps/bloom.desktop" "$icons/bloom.svg" "$icons/bloom-symbolic.svg"
     refresh
     echo "Removed Bloom (settings, keys and history in ~/.config, ~/.local/share and ~/.local/state are kept)."
     exit 0
@@ -38,6 +38,10 @@ mkdir -p "$bindir" "$apps" "$icons"
 install -m 755 "$src" "$bindir/.bloom.new"
 mv -f "$bindir/.bloom.new" "$bindir/bloom"
 install -m 644 "$repo/logo.svg" "$icons/bloom.svg"
+# The logo in one colour, for Settings → Interface → "Monochrome tray icon"
+# (panels recolour symbolic icons to suit themselves).
+sed 's/#0f9b8e/#2e3436/' "$repo/logo.svg" > "$icons/bloom-symbolic.svg"
+chmod 644 "$icons/bloom-symbolic.svg"
 sed "s|^Exec=.*|Exec=\"$bindir/bloom\" %f|" "$repo/packaging/linux/bloom.desktop" > "$apps/bloom.desktop"
 chmod 644 "$apps/bloom.desktop"
 refresh
@@ -46,3 +50,4 @@ echo "Installed:"
 echo "  $bindir/bloom"
 echo "  $apps/bloom.desktop"
 echo "  $icons/bloom.svg"
+echo "  $icons/bloom-symbolic.svg"
