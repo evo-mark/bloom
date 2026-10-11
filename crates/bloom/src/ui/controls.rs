@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bloom_engine::PlaylistInfo;
+use bloom_engine::disc::{Uo, UoMask};
 use gpui::{
     Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, SharedString,
     Stateful, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, svg,
@@ -159,6 +160,8 @@ pub(super) struct NowPlaying {
 
 /// What the controller displays.
 pub(super) struct ControlsModel<'a> {
+    /// What the disc forbids right now: those controls are greyed out.
+    pub blocked: UoMask,
     pub paused: bool,
     /// Presented playlist time.
     pub time: Option<Duration>,
@@ -238,6 +241,12 @@ pub(super) fn controller(
         None => SeekTrack::for_playlist(model.playlist, duration),
     };
     let mut menu = model.media_menu;
+    let blocked = model.blocked;
+    let pause_uo = if model.paused {
+        Uo::PauseOff
+    } else {
+        Uo::PauseOn
+    };
 
     let transport = div()
         .flex_none()
@@ -246,15 +255,22 @@ pub(super) fn controller(
         .gap_1()
         .child(
             icon_button("step-back", "icons/skip-back.svg", 20.)
-                .on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx))),
+                .map(|d| greyed(d, blocked.blocks(Uo::SkipToPrevPoint)))
+                .when(!blocked.blocks(Uo::SkipToPrevPoint), |d| {
+                    d.on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx)))
+                }),
         )
         .child(play_button(
             model.paused,
+            !blocked.blocks(pause_uo),
             cx.listener(|view, _, _, cx| view.toggle_pause(cx)),
         ))
         .child(
             icon_button("step-forward", "icons/skip-forward.svg", 20.)
-                .on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx))),
+                .map(|d| greyed(d, blocked.blocks(Uo::SkipToNextPoint)))
+                .when(!blocked.blocks(Uo::SkipToNextPoint), |d| {
+                    d.on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx)))
+                }),
         )
         // Music: stop (and empty the queue).
         .when(music, |d| {
@@ -272,17 +288,22 @@ pub(super) fn controller(
         .items_center()
         .gap_3()
         .child(time_label(elapsed).justify_end())
-        .child(seek_bar(
-            time,
-            duration,
-            track,
-            model.playlist,
-            model.hover,
-            model.preview,
-            model.bar_width,
-            model.seek_bounds,
-            cx,
-        ))
+        .child(
+            seek_bar(
+                time,
+                duration,
+                track,
+                model.playlist,
+                model.hover,
+                model.preview,
+                model.bar_width,
+                model.seek_bounds,
+                cx,
+            )
+            .when(blocked.blocks(Uo::TimeSearch), |d| {
+                d.opacity(DISABLED_OPACITY).cursor_default()
+            }),
+        )
         .child(
             time_label(total)
                 .id("time-total")
@@ -463,8 +484,21 @@ fn time_label(text: SharedString) -> Div {
 const PLAY_W: f32 = 52.0;
 
 /// The play/pause button: a filled teal rectangle, row height.
+/// How strongly a control the disc forbids right now shows.
+const DISABLED_OPACITY: f32 = 0.35;
+
+/// `button` faded and inert when `disabled` (the disc forbids it here).
+fn greyed(button: Stateful<Div>, disabled: bool) -> Stateful<Div> {
+    if disabled {
+        button.opacity(DISABLED_OPACITY).cursor_default()
+    } else {
+        button
+    }
+}
+
 fn play_button(
     paused: bool,
+    enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let icon = if paused {
@@ -481,10 +515,16 @@ fn play_button(
         .items_center()
         .justify_center()
         .rounded_md()
-        .cursor_pointer()
         .bg(colors().play)
-        .hover(|s| s.bg(colors().play_hover))
-        .on_click(on_click)
+        .map(|d| {
+            if enabled {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(colors().play_hover))
+                    .on_click(on_click)
+            } else {
+                d.opacity(DISABLED_OPACITY)
+            }
+        })
         .child(
             svg()
                 .path(icon)

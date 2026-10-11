@@ -37,6 +37,8 @@ pub struct DiscSummary {
 /// The main feature.
 #[derive(Debug, Clone)]
 pub struct MainTitle {
+    /// Its `xxxxx.mpls` number.
+    pub playlist: u32,
     pub duration: Duration,
     pub chapters: usize,
     pub video: Option<VideoTrack>,
@@ -127,6 +129,7 @@ pub fn probe(
         }
         (
             MainTitle {
+                playlist: t.playlist,
                 duration: t.duration,
                 chapters: t.chapters.len(),
                 video: videos.first().cloned(),

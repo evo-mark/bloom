@@ -1,5 +1,7 @@
-//! Recently played sources, shown in the quick menu's "Open Recent". Stored at
-//! `$XDG_STATE_HOME/bloom/recent.toml`, most recent first.
+//! Recently played sources, shown in the quick menu's "Open Recent" and on
+//! the Recent page. Stored at `$XDG_STATE_HOME/bloom/recent.toml`, most
+//! recent first. Songs played recently are kept apart, in
+//! `recent_songs.toml` ([`RecentSongs`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,10 +10,13 @@ use bloom_engine::PlaybackPosition;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{project_dirs, write_atomic};
+use crate::queues::SavedSong;
 use crate::session::SavedPosition;
 
 /// Entries kept on disk (the menu shows fewer).
-const MAX_ENTRIES: usize = 10;
+const MAX_ENTRIES: usize = 30;
+/// Songs kept on disk.
+const MAX_SONGS: usize = 50;
 
 /// What a source is, for its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +73,23 @@ pub struct RecentEntry {
     /// Secondary audio file mixed over this source.
     #[serde(default)]
     pub secondary: Option<SavedSecondary>,
+    /// A disc's file-system label, telling it from other discs played in
+    /// the same drive (and whether it's in the drive now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
+    /// The title [`Self::position`] is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<Watched>,
+}
+
+/// The disc title last watched.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Watched {
+    /// Its length, in seconds.
+    pub length: f64,
+    /// It's the disc's main feature (`None`: not known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<bool>,
 }
 
 /// A remembered disc audio track; the language lets it be matched if
@@ -104,6 +126,25 @@ pub enum SavedSubtitles {
 }
 
 impl RecentEntry {
+    /// It's the disc labelled `label` (as the drive reports it): its label
+    /// was recorded, or its name matches ignoring case, spaces and
+    /// punctuation ("BUFFYTHEVAMPIRESLAYER" is "Buffy the Vampire Slayer").
+    pub fn is_disc_labelled(&self, label: &str) -> bool {
+        let squash = |s: &str| {
+            s.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        match &self.volume {
+            Some(volume) => volume == label,
+            None => self
+                .name
+                .as_deref()
+                .is_some_and(|n| !squash(n).is_empty() && squash(n) == squash(label)),
+        }
+    }
+
     pub fn display_name(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
             self.source.file_name().map_or_else(
@@ -152,9 +193,15 @@ impl Recent {
         &self.entries
     }
 
-    /// Mark `source` as played now, moving it to the front.
-    pub fn touch(&mut self, source: &Path) {
-        let mut entry = match self.entries.iter().position(|e| e.source == source) {
+    /// Mark `source` as played now, moving it to the front. For a disc,
+    /// `volume` is its label: a different disc in the same drive gets an
+    /// entry of its own.
+    pub fn touch(&mut self, source: &Path, volume: Option<&str>) {
+        let disc = SourceKind::of(source) == SourceKind::Disc;
+        let same = |e: &RecentEntry| {
+            e.source == source && (!disc || volume.is_none() || e.volume.as_deref() == volume)
+        };
+        let mut entry = match self.entries.iter().position(same) {
             Some(i) => self.entries.remove(i),
             None => RecentEntry {
                 source: source.to_path_buf(),
@@ -164,8 +211,13 @@ impl Recent {
                 subtitles: None,
                 audio: None,
                 secondary: None,
+                volume: None,
+                watched: None,
             },
         };
+        if disc && volume.is_some() {
+            entry.volume = volume.map(str::to_owned);
+        }
         entry.last_played = now();
         self.entries.insert(0, entry);
         self.entries.truncate(MAX_ENTRIES);
@@ -183,6 +235,13 @@ impl Recent {
     pub fn set_position(&mut self, source: &Path, position: PlaybackPosition) {
         if let (Some(e), Some(p)) = (self.find(source), SavedPosition::from_position(position)) {
             e.position = Some(p);
+        }
+    }
+
+    /// What title `source`'s position is in.
+    pub fn set_watched(&mut self, source: &Path, watched: Watched) {
+        if let Some(e) = self.find(source) {
+            e.watched = Some(watched);
         }
     }
 
@@ -234,6 +293,77 @@ impl Recent {
     }
 }
 
+/// Songs played recently, newest first: those that counted as a play
+/// (see [`crate::play_stats`]).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct RecentSongs {
+    #[serde(default, rename = "song")]
+    songs: Vec<RecentSong>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentSong {
+    #[serde(flatten)]
+    pub song: SavedSong,
+    /// Unix seconds.
+    pub played: u64,
+}
+
+impl RecentSongs {
+    pub fn default_path() -> Option<PathBuf> {
+        let dirs = project_dirs()?;
+        let dir = dirs.state_dir().unwrap_or(dirs.data_local_dir());
+        Some(dir.join("recent_songs.toml"))
+    }
+
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| {
+                toml::from_str(&t)
+                    .inspect_err(|e| tracing::warn!(error = %e, "ignoring unreadable recent songs"))
+                    .ok()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        let result = toml::to_string_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| write_atomic(path, &text));
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "could not save recent songs");
+        }
+    }
+
+    /// Newest first.
+    pub fn songs(&self) -> &[RecentSong] {
+        &self.songs
+    }
+
+    /// `song` was played now: to the front (once).
+    pub fn record(&mut self, mut song: SavedSong) {
+        song.from_album = false;
+        self.songs.retain(|s| s.song.path != song.path);
+        self.songs.insert(
+            0,
+            RecentSong {
+                song,
+                played: now(),
+            },
+        );
+        self.songs.truncate(MAX_SONGS);
+    }
+
+    pub fn forget(&mut self, mut forget: impl FnMut(&RecentSong) -> bool) {
+        self.songs.retain(|s| !forget(s));
+    }
+
+    pub fn clear(&mut self) {
+        self.songs.clear();
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -244,6 +374,70 @@ fn now() -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn each_disc_in_a_drive_has_its_own_entry() {
+        let mut r = Recent::default();
+        let drive = Path::new("/dev/sr0");
+        r.touch(drive, Some("FILM_A"));
+        r.set_position(drive, pos(1, 600));
+        r.touch(drive, Some("FILM_B"));
+        assert_eq!(r.entries().len(), 2, "another disc");
+        assert_eq!(r.entries()[0].volume.as_deref(), Some("FILM_B"));
+        assert_eq!(r.entries()[0].position, None, "not the other disc's place");
+        r.touch(drive, Some("FILM_A"));
+        assert_eq!(r.entries().len(), 2, "the first disc again");
+        assert!(r.entries()[0].position.is_some());
+        // Files aren't told apart by label.
+        r.touch(Path::new("/films/x.mkv"), None);
+        r.touch(Path::new("/films/x.mkv"), Some("ignored"));
+        assert_eq!(r.entries().len(), 3);
+    }
+
+    #[test]
+    fn knows_its_disc_by_label() {
+        let mut r = Recent::default();
+        let drive = Path::new("/dev/sr0");
+        r.touch(drive, None);
+        r.set_name(drive, Some("Buffy the Vampire Slayer".into()));
+        let old = &r.entries()[0];
+        assert!(old.is_disc_labelled("BUFFYTHEVAMPIRESLAYER"), "by name");
+        assert!(!old.is_disc_labelled("PROJECT_HAIL_MARY"));
+        r.touch(drive, Some("PHM_DISC1"));
+        let new = &r.entries()[0];
+        assert!(new.is_disc_labelled("PHM_DISC1"), "by label");
+        assert!(!new.is_disc_labelled("PHM_DISC2"));
+    }
+
+    fn song(path: &str) -> SavedSong {
+        SavedSong {
+            path: PathBuf::from(path),
+            title: path.into(),
+            number: None,
+            disc: None,
+            duration_ms: 0,
+            artist: "A".into(),
+            album: "B".into(),
+            cover: None,
+            album_key: None,
+            from_album: true,
+        }
+    }
+
+    #[test]
+    fn recent_songs_newest_first_once_each() {
+        let mut r = RecentSongs::default();
+        r.record(song("/a.flac"));
+        r.record(song("/b.flac"));
+        r.record(song("/a.flac"));
+        let paths: Vec<_> = r.songs().iter().map(|s| s.song.path.clone()).collect();
+        assert_eq!(paths, [PathBuf::from("/a.flac"), PathBuf::from("/b.flac")]);
+        assert!(!r.songs()[0].song.from_album);
+        // Saved and read back.
+        let text = toml::to_string_pretty(&r).unwrap();
+        let back: RecentSongs = toml::from_str(&text).unwrap();
+        assert_eq!(back.songs(), r.songs());
+    }
 
     fn pos(title: u32, secs: u64) -> PlaybackPosition {
         PlaybackPosition {
@@ -256,13 +450,16 @@ mod tests {
     #[test]
     fn touch_orders_dedupes_and_caps() {
         let mut r = Recent::default();
-        for i in 0..12 {
-            r.touch(Path::new(&format!("/d{i}")));
+        for i in 0..MAX_ENTRIES + 2 {
+            r.touch(Path::new(&format!("/d{i}")), None);
         }
         assert_eq!(r.entries().len(), MAX_ENTRIES);
-        assert_eq!(r.entries()[0].source, Path::new("/d11"));
+        assert_eq!(
+            r.entries()[0].source,
+            Path::new(&format!("/d{}", MAX_ENTRIES + 1))
+        );
 
-        r.touch(Path::new("/d5"));
+        r.touch(Path::new("/d5"), None);
         assert_eq!(r.entries()[0].source, Path::new("/d5"));
         assert_eq!(
             r.entries()
@@ -277,10 +474,10 @@ mod tests {
     fn keeps_film_position_while_in_menus() {
         let mut r = Recent::default();
         let src = Path::new("/disc");
-        r.touch(src);
+        r.touch(src, None);
         r.set_position(src, pos(1, 600));
         r.set_position(src, pos(0, 30)); // back in the Top Menu
-        r.touch(src); // reopened
+        r.touch(src, None); // reopened
         assert_eq!(
             r.entries()[0].position.unwrap().to_position().time,
             Duration::from_secs(595)
@@ -293,7 +490,7 @@ mod tests {
     fn remembers_subtitles() {
         let mut r = Recent::default();
         let src = Path::new("/disc");
-        r.touch(src);
+        r.touch(src, None);
         let disc = SavedSubtitles::Disc {
             number: 3,
             language: "eng".into(),
@@ -313,7 +510,7 @@ mod tests {
     fn remembers_audio_and_secondary() {
         let mut r = Recent::default();
         let src = Path::new("/disc");
-        r.touch(src);
+        r.touch(src, None);
         let audio = SavedAudio {
             number: 2,
             language: "zho".into(),
@@ -338,7 +535,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bloom-recent-{}", std::process::id()));
         let path = dir.join("recent.toml");
         let mut r = Recent::default();
-        r.touch(&dir);
+        r.touch(&dir, None);
         r.set_position(&dir, pos(1, 60));
         r.save(&path);
         assert_eq!(Recent::load(&path).entries(), r.entries());

@@ -6,6 +6,7 @@ mod breadcrumbs;
 mod controls;
 mod disc_picker;
 mod frames;
+mod framing;
 mod hover;
 mod inertia;
 mod insert_prompt;
@@ -20,6 +21,7 @@ mod player;
 mod previews;
 mod queue_panel;
 mod quick_menu;
+mod recent;
 mod resume_prompt;
 mod settings;
 mod shortcut_editor;
@@ -31,6 +33,7 @@ mod theme;
 mod title_bar;
 mod unlock;
 mod video_menu;
+mod videos;
 
 use gpui::{
     App, Application, Bounds, Entity, Global, WindowBounds, WindowId, WindowOptions, actions,

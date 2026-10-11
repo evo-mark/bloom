@@ -13,6 +13,7 @@
 //! and everything else talks to it through channels.
 
 mod engine;
+mod file;
 mod overlay_schedule;
 mod sink;
 
@@ -20,6 +21,7 @@ pub use bloom_disc::{AudioTrack, PlaylistInfo, SubtitleTrack, VideoTrack};
 pub use engine::{
     Command, Engine, EngineConfig, EngineEvent, PlaybackPosition, SkipMenus, StartMode, Streams,
 };
-pub use sink::{NullSink, PtsClock, StreamSink};
+pub use file::is_media_file;
+pub use sink::{FileInfo, NullSink, PtsClock, StreamSink};
 
 pub use bloom_disc as disc;

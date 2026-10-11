@@ -1,6 +1,10 @@
-//! Destination for the BDAV transport stream produced by libbluray.
+//! Destination for the BDAV transport stream produced by libbluray, or
+//! the player of a plain media file (MKV, MP4…).
 
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use bloom_disc::AudioTrack;
 
 /// Reads the presentation clock: the 90 kHz PTS currently on screen/heard.
 pub type PtsClock = std::sync::Arc<dyn Fn() -> Option<i64> + Send + Sync>;
@@ -65,6 +69,35 @@ pub trait StreamSink: Send + 'static {
     fn pts(&self) -> Option<i64> {
         None
     }
+
+    /// Play a media file (not a disc), reading it itself, from `start`.
+    /// Its audio streams are chosen with [`select_audio`](Self::select_audio)
+    /// by [`AudioTrack::pid`] (for a file, the stream's index).
+    fn open_file(&mut self, _path: &Path, _start: Duration) -> Result<FileInfo, String> {
+        Err("this output can't play files".into())
+    }
+
+    /// Carry on playing the file from `to` (file time, from 0).
+    fn seek_file(&mut self, _to: Duration) {}
+
+    /// The file has been read to its end since it was opened or last
+    /// sought (what's still queued may not have played yet).
+    fn file_ended(&self) -> bool {
+        true
+    }
+}
+
+/// What's in a media file, from [`StreamSink::open_file`].
+#[derive(Debug, Clone, Default)]
+pub struct FileInfo {
+    /// Its title tag, if it has one.
+    pub title: Option<String>,
+    pub duration: Duration,
+    /// Chapter start times.
+    pub chapters: Vec<Duration>,
+    pub audio: Vec<AudioTrack>,
+    /// The stream timestamp (90 kHz) of file time 0.
+    pub start_pts: i64,
 }
 
 /// Placeholder sink until a real decoder backend exists: discards data but

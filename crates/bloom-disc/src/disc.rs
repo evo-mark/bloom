@@ -11,6 +11,7 @@ use libbluray_sys as ffi;
 
 use crate::overlay::{Command, Compositor, OverlaySink, decode_rle, ycbcr_to_argb};
 use crate::settings::{self, PlayerSettings};
+use crate::uo::PlaylistUo;
 use crate::{CLOCK_HZ, Error, Event, Key, Result};
 
 /// `bd_video_format_e::BLURAY_VIDEO_FORMAT_2160P`
@@ -145,6 +146,9 @@ impl AudioTrack {
             0x85 => "DTS-HD HRA",
             0x86 => "DTS-HD MA",
             0xa2 => "DTS Express",
+            // MPEG-TS stream types of audio in media files.
+            0x03 | 0x04 => "MPEG Audio",
+            0x0f => "AAC",
             _ => "Audio",
         }
     }
@@ -596,6 +600,38 @@ impl Disc {
         // buffer of `size` bytes that we own.
         let ok =
             unsafe { ffi::bd_get_meta_file(self.bd.as_ptr(), name.as_ptr(), &mut data, &mut size) };
+        if ok == 0 || data.is_null() {
+            return None;
+        }
+        let bytes = usize::try_from(size)
+            .ok()
+            // SAFETY: `size` bytes at `data`, freed right after copying.
+            .map(|n| unsafe { std::slice::from_raw_parts(data.cast::<u8>(), n) }.to_vec());
+        unsafe { free(data) };
+        bytes
+    }
+
+    /// What playlist `playlist` (`xxxxx.mpls`) forbids the viewer to do,
+    /// throughout and in each play item.
+    pub fn playlist_uo(&mut self, playlist: u32) -> Option<PlaylistUo> {
+        let bytes = self.read_file(&format!("BDMV/PLAYLIST/{playlist:05}.mpls"))?;
+        PlaylistUo::parse(&bytes)
+    }
+
+    /// Read a file from the disc (`path` from its root, e.g.
+    /// `BDMV/PLAYLIST/00001.mpls`). Works on unmounted discs and images
+    /// too.
+    fn read_file(&mut self, path: &str) -> Option<Vec<u8>> {
+        unsafe extern "C" {
+            fn free(p: *mut c_void);
+        }
+        let path = CString::new(path).ok()?;
+        let mut data: *mut c_void = std::ptr::null_mut();
+        let mut size: i64 = 0;
+        // SAFETY: valid handle and C string; on success `data` is a malloc'd
+        // buffer of `size` bytes that we own.
+        let ok =
+            unsafe { ffi::bd_read_file(self.bd.as_ptr(), path.as_ptr(), &mut data, &mut size) };
         if ok == 0 || data.is_null() {
             return None;
         }

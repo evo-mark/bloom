@@ -12,6 +12,8 @@ use ffmpeg_next as ffmpeg;
 use crate::VideoFrame;
 use crate::control::VideoControl;
 use crate::decode::{Msg, to_90k};
+use crate::deint::Deinterlacer;
+use crate::frame::display_aspect;
 use crate::hdr::{
     CpuToneMap, HdrProcessing, PlaceboGraph, ToneMapper, Transfer, content_peak, hdr_transfer,
     rgb48_scaler,
@@ -28,12 +30,18 @@ pub(crate) fn run(
     control: Arc<VideoControl>,
 ) {
     let mut current: Option<(u64, decoder::Video, Rational)> = None;
+    // Frames before this (90 kHz) are discarded: see `Msg::Start`.
+    let mut from = crate::decode::NO_SKIP;
     let mut converter = Converter::new(control);
     let mut decoded = ffmpeg::frame::Video::empty();
     let mut ready = Vec::new();
     // Whether the current decoder's frames have been looked at (to log
     // where decoding happens, once per decoder).
     let mut reported = false;
+    let mut deint = Deint::default();
+    let mut fields = Vec::new();
+    // The shape of the stream's frames (see [`display_aspect`]).
+    let mut aspect = 16.0 / 9.0;
 
     while let Ok(msg) = packets.recv() {
         let (generation, packet) = match msg {
@@ -41,13 +49,17 @@ pub(crate) fn run(
                 generation,
                 decoder,
                 time_base,
+                from: skip,
             } => {
+                from = skip;
                 current = Some((generation, decoder, time_base));
                 reported = false;
+                deint = Deint::default();
                 continue;
             }
             Msg::Stop => {
                 current = None;
+                deint = Deint::default();
                 continue;
             }
             Msg::Packet { generation, packet } => (generation, Some(packet)),
@@ -74,6 +86,9 @@ pub(crate) fn run(
                 continue;
             };
             let pts = to_90k(pts, *time_base);
+            if pts < from {
+                continue; // before where a seek was asked to go
+            }
             let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
             let on_gpu = hw::is_hw_frame(&decoded);
             if !reported {
@@ -85,15 +100,128 @@ pub(crate) fn run(
                     if on_gpu { "GPU (VA-API)" } else { "CPU" }
                 );
             }
-            if let Err(e) = converter.convert(&mut decoded, pts, rate, generation, &mut ready) {
+            aspect = display_aspect(&decoded);
+            let result = if deint.wants(&decoded, generation) {
+                deint.run(&mut decoded, pts, &mut fields).and_then(|()| {
+                    fields.drain(..).try_for_each(|(pts, mut field)| {
+                        converter.convert(&mut field, pts, rate, generation, &mut ready)
+                    })
+                })
+            } else {
+                converter.convert(&mut decoded, pts, rate, generation, &mut ready)
+            };
+            if let Err(e) = result {
+                fields.clear();
                 tracing::warn!(error = %e, "frame conversion failed");
                 continue;
             }
-            for frame in ready.drain(..) {
+            for mut frame in ready.drain(..) {
+                frame.aspect = aspect;
                 if frames.send((generation, frame)).is_err() {
                     return; // presenter gone: shutting down
                 }
             }
+        }
+        if packet.is_none() {
+            // The segment's end: the deinterlacer's last frames too.
+            let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
+            if deint.flush(&mut fields).is_ok() {
+                for (pts, mut field) in fields.drain(..) {
+                    if converter
+                        .convert(&mut field, pts, rate, generation, &mut ready)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            fields.clear();
+            for mut frame in ready.drain(..) {
+                frame.aspect = aspect;
+                if frames.send((generation, frame)).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Deinterlacing for the current stream: off until a frame says it's
+/// interlaced (see [`crate::deint`]).
+struct Deint {
+    filter: Option<Deinterlacer>,
+    /// The generation it's deinterlacing.
+    generation: u64,
+    /// bwdif couldn't be set up: show frames as they are.
+    failed: bool,
+    /// GPU frames copied to memory for it.
+    downloaded: ffmpeg::frame::Video,
+}
+
+impl Default for Deint {
+    fn default() -> Self {
+        Self {
+            filter: None,
+            generation: 0,
+            failed: false,
+            downloaded: ffmpeg::frame::Video::empty(),
+        }
+    }
+}
+
+impl Deint {
+    /// `frame` (decoded in `generation`) goes through the deinterlacer.
+    fn wants(&mut self, frame: &ffmpeg::frame::Video, generation: u64) -> bool {
+        if self.filter.is_some() && self.generation != generation {
+            self.filter = None; // a seek: what it holds is stale
+        }
+        if self.failed {
+            return false;
+        }
+        // HDR (UHD) is never interlaced: those frames stay on their path.
+        self.filter.is_some()
+            || (frame.is_interlaced() && hdr_transfer(frame).is_none()) && {
+                self.generation = generation;
+                true
+            }
+    }
+
+    fn run(
+        &mut self,
+        src: &mut ffmpeg::frame::Video,
+        pts: i64,
+        out: &mut Vec<(i64, ffmpeg::frame::Video)>,
+    ) -> Result<(), ffmpeg::Error> {
+        let frame = if hw::is_hw_frame(src) {
+            hw::download(src, &mut self.downloaded)?;
+            &mut self.downloaded
+        } else {
+            src
+        };
+        if !self.filter.as_ref().is_some_and(|f| f.fits(frame)) {
+            if let Some(mut old) = self.filter.take() {
+                let _ = old.flush(out);
+            }
+            match Deinterlacer::new(frame) {
+                Ok(filter) => self.filter = Some(filter),
+                Err(e) => {
+                    tracing::warn!(error = %e, "can't deinterlace; showing frames as they are");
+                    self.failed = true;
+                    out.push((pts, frame.clone()));
+                    return Ok(());
+                }
+            }
+        }
+        self.filter
+            .as_mut()
+            .expect("made above")
+            .run(frame, pts, out)
+    }
+
+    fn flush(&mut self, out: &mut Vec<(i64, ffmpeg::frame::Video)>) -> Result<(), ffmpeg::Error> {
+        match self.filter.take() {
+            Some(mut filter) => filter.flush(out),
+            None => Ok(()),
         }
     }
 }
@@ -234,6 +362,10 @@ impl Converter {
             }
             self.path = None;
             self.key = None;
+            // The scaler fills `out` at the size it was made for, and refuses
+            // one already allocated at another ("Output changed"): a new
+            // stream or window size needs a fresh one.
+            self.out = ffmpeg::frame::Video::empty();
             // SAFETY: valid frame; the pointer is only used while `src` lives.
             let hw_frames = hw::is_hw_frame(src).then(|| unsafe { (*src.as_ptr()).hw_frames_ctx });
             self.path = Some(self.open(key, hw_frames, rate)?);
@@ -267,6 +399,7 @@ impl Converter {
                 frames.push(VideoFrame {
                     width: key.out.0,
                     height: key.out.1,
+                    aspect: key.out.0 as f32 / key.out.1 as f32,
                     pts,
                     bgra,
                 });
@@ -400,6 +533,7 @@ pub(crate) fn full_size(
     Ok(VideoFrame {
         width: w,
         height: h,
+        aspect: crate::frame::display_aspect(frame),
         pts,
         bgra,
     })
@@ -430,6 +564,7 @@ fn packed(frame: &ffmpeg::frame::Video, pts: i64) -> VideoFrame {
     VideoFrame {
         width: w as u32,
         height: h as u32,
+        aspect: w as f32 / h as f32,
         pts,
         bgra,
     }

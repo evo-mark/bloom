@@ -80,11 +80,87 @@ quick.about:
 quick.nothing_played:
   en-GB: "Nothing played yet"
 
+framing.video:
+  en-GB: "Video"
+framing.aspect_ratio:
+  en-GB: "Aspect Ratio"
+framing.crop:
+  en-GB: "Crop"
+framing.default:
+  en-GB: "Default"
+framing.auto:
+  en-GB: "Auto"
+framing.none:
+  en-GB: "None"
+videos.films:
+  en-GB: "Films"
+videos.tv:
+  en-GB: "TV"
+videos.looking:
+  en-GB: "Looking for videos…"
+videos.no_folders:
+  en-GB: "Choose the folders where your films and TV are kept, and they'll appear here."
+videos.choose_folders:
+  en-GB: "Choose video folders"
+videos.no_films:
+  en-GB: "No films were found in your video folders."
+videos.no_shows:
+  en-GB: "No TV episodes were found in your video folders. Episodes are recognised by names like “Show S01E02” or by being in a “Season 1” folder."
+videos.credit:
+  en-GB: "Film and TV information and pictures from TheTVDB"
+videos.seasons:
+  en-GB: "%{n} seasons"
+videos.one_episode:
+  en-GB: "1 episode"
+videos.episodes:
+  en-GB: "%{n} episodes"
+videos.specials:
+  en-GB: "Specials"
+videos.season_n:
+  en-GB: "Season %{n}"
+videos.special_n:
+  en-GB: "Special %{n}"
+videos.episode_code:
+  en-GB: "S%{season} E%{n}"
+recent.video:
+  en-GB: "Video"
+recent.audio:
+  en-GB: "Audio"
+recent.no_videos:
+  en-GB: "Nothing to carry on watching. Videos you play show here, and discs while they're in the drive."
+recent.no_songs:
+  en-GB: "Songs you play show here."
+recent.not_saving:
+  en-GB: "Bloom isn't saving recently played items. You can turn this on in Privacy settings."
+recent.privacy_settings:
+  en-GB: "Privacy Settings"
+recent.clear_videos:
+  en-GB: "Clear Video History"
+recent.clear_songs:
+  en-GB: "Clear Song History"
+recent.clear_sure:
+  en-GB: "Clear it all?"
+recent.cancel:
+  en-GB: "Cancel"
+recent.clear:
+  en-GB: "Clear"
+recent.main_feature:
+  en-GB: "Main feature"
+recent.title_n:
+  en-GB: "Title %{n}"
+recent.stopped_at_of:
+  en-GB: "Stopped at %{time} of %{length}"
+recent.stopped_at_time:
+  en-GB: "Stopped at %{time}"
+recent.song_detail:
+  en-GB: "%{artist} · %{album}"
 recent.stopped_at:
   en-GB: "Stopped at %{time} · Title %{title}"
 recent.not_started:
   en-GB: "Not started"
 
+playback.not_allowed:
+  en-GB: "The disc doesn't allow that here"
 playback.play:
   en-GB: "Play"
 playback.pause:
@@ -168,7 +244,7 @@ resume.open_disc:
 reset.title:
   en-GB: "Reset all settings?"
 reset.body:
-  en-GB: "Every setting goes back to its default, including language, theme, volume and sound output. Your imported keys, recently played items, and the key file path and OpenSubtitles API key in config.toml are kept. This can't be undone."
+  en-GB: "Every setting goes back to its default, including language, theme, volume and sound output. Your imported keys, recently played items, and the key file path and the OpenSubtitles and TheTVDB API keys in config.toml are kept. This can't be undone."
 reset.cancel:
   en-GB: "Cancel"
 reset.confirm:
@@ -192,6 +268,10 @@ notice.screenshot_failed:
 
 error.ffmpeg:
   en-GB: "FFmpeg unavailable, video disabled: %{error}"
+error.drive_not_responding:
+  en-GB: "The drive isn't responding. Unplug it (and its power, if it has its own) and plug it back in, then try the disc again."
+error.disc_not_responding:
+  en-GB: "The disc isn't responding: nothing has come from it for a minute."
 error.playback_thread:
   en-GB: "Failed to start playback thread: %{error}"
 error.load_subtitles:
@@ -357,6 +437,10 @@ settings.monochrome_tray_icon:
   en-GB: "Monochrome tray icon"
 settings.monochrome_tray_icon_info:
   en-GB: "Show Bloom's icon in the tray in one colour, to match the panel's other icons, instead of in colour."
+settings.song_notifications:
+  en-GB: "Song notifications in the tray"
+settings.song_notifications_info:
+  en-GB: "While Bloom is in the tray, show a notification with the cover, title, artist and album as each song starts."
 settings.close_to_tray_info:
   en-GB: "Closing the window leaves Bloom running as an icon in the panel's tray. Music carries on and films pause. Hover over the icon to see what's playing, or click it to bring the window back."
 settings.fit_to_video:
@@ -369,6 +453,10 @@ settings.fit.always:
   en-GB: "Always"
 settings.playback_controls:
   en-GB: "Playback Controls"
+settings.pause_for_others:
+  en-GB: "Pause for other players"
+settings.pause_for_others_info:
+  en-GB: "While Bloom is in the mini-player or the tray, fade out and pause the music when another app starts playing, such as a video in your browser."
 settings.start_compact:
   en-GB: "Start in compact mode"
 settings.start_compact_info:
@@ -399,6 +487,26 @@ settings.smooth_motion:
   en-GB: "Smooth motion"
 settings.smooth_motion_info:
   en-GB: "Makes movement look smoother, especially when the camera pans. Turn it off if the picture looks blurry to you."
+settings.library_videos:
+  en-GB: "Videos"
+settings.library_audio:
+  en-GB: "Audio"
+settings.video_folders:
+  en-GB: "Video folders"
+settings.video_folders_info:
+  en-GB: "Folders (and their subfolders) where you keep your films and other videos."
+settings.video_folders_add:
+  en-GB: "Add Folders…"
+settings.video_folders_prompt:
+  en-GB: "Choose Video Folders"
+settings.video_folders_none:
+  en-GB: "No folders yet."
+settings.video_types:
+  en-GB: "Show video types"
+settings.video_types_info:
+  en-GB: "Which types of video file found in your video folders to show. Untick a type to leave it out. Types found later are shown until you untick them."
+settings.video_types_none_found:
+  en-GB: "No videos found"
 settings.audio_folders:
   en-GB: "Audio folders"
 settings.audio_folders_info:
@@ -425,6 +533,10 @@ settings.audio_types_none_found:
   en-GB: "No audio found"
 settings.download_art:
   en-GB: "Download missing artwork"
+settings.download_video_info:
+  en-GB: "Download film and TV information"
+settings.download_video_info_info:
+  en-GB: "Look up posters, titles and episode names on TheTVDB (thetvdb.com). Only the names of films and shows, and their years, are sent."
 settings.waveform:
   en-GB: "Show waveform"
 settings.waveform_info:
@@ -433,8 +545,6 @@ settings.download_art_info:
   en-GB: "When an album has no cover in its folder or files, or an artist has no picture, look for one on TheAudioDB (theaudiodb.com). Only the album and artist names are sent. TheAudioDB's artwork is made by its users."
 settings.sound_output:
   en-GB: "Device output"
-settings.library_section:
-  en-GB: "Library"
 settings.output:
   en-GB: "Output"
 settings.sound_output_info:
@@ -890,6 +1000,18 @@ keys.bdplus_info:
   en-GB: "Some discs have an extra layer of protection called BD+. To play them, add your vm0 folder here."
 keys.private_copy:
   en-GB: "Bloom keeps its own private copy, so you can delete or move the original. Changes apply the next time you open a disc."
+keys.makemkv:
+  en-GB: "Decrypt with MakeMKV"
+keys.makemkv_info:
+  en-GB: "Use your MakeMKV installation's libmmbd to decrypt discs, in place of libaacs and libbdplus. It plays discs your key file doesn't list, and avoids the key exchange that some USB drives hang on. Takes effect when Bloom restarts."
+keys.makemkv_not_installed:
+  en-GB: "MakeMKV isn't installed: discs are decrypted with your keys."
+keys.makemkv_restart:
+  en-GB: "Restart Bloom to apply."
+keys.makemkv_in_use:
+  en-GB: "Discs are being decrypted with MakeMKV."
+keys.makemkv_off:
+  en-GB: "Discs are being decrypted with your keys."
 keys.aacs_from_config:
   en-GB: "Using %{path} (set in Bloom's config file)."
 keys.aacs_added.one:
@@ -1161,6 +1283,8 @@ music.sort.year:
   en-GB: "Newest first"
 music.sort.most_albums:
   en-GB: "Most albums"
+music.sort.most_played:
+  en-GB: "Most played"
 music.listing:
   en-GB: "Looking for music…"
 music.reading:

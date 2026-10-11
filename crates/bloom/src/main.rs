@@ -9,7 +9,10 @@ mod history;
 mod keys;
 mod library;
 mod makemkv;
+mod mmbd;
+mod notifications;
 mod opensubtitles;
+mod other_players;
 mod play_stats;
 mod queues;
 mod regions;
@@ -21,6 +24,8 @@ mod theaudiodb;
 mod thumbnails;
 mod tray;
 mod ui;
+mod video_files;
+mod videos;
 
 use std::path::PathBuf;
 
@@ -38,7 +43,8 @@ rust_i18n::i18n!("locales", fallback = "en-GB");
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub struct Cli {
-    /// Disc device (e.g. /dev/sr0), ISO image, or folder containing BDMV/.
+    /// Disc device (e.g. /dev/sr0), ISO image, folder containing BDMV/, or a
+    /// video file (MKV, MP4…).
     pub source: Option<PathBuf>,
 
     /// libaacs KEYDB.cfg to use (overrides the config file).
@@ -75,6 +81,8 @@ fn main() -> Result<()> {
     if cli.keydb.is_some() {
         config.keydb = cli.keydb.clone();
     }
+    // SAFETY: still single-threaded (nothing above starts a thread).
+    unsafe { mmbd::choose(config.decryption) };
     rust_i18n::set_locale(config.general.language.code());
 
     ui::run(config, cli);

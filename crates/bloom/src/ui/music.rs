@@ -27,7 +27,7 @@ use super::settings::select_sized;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView};
 use crate::library::{AlbumEntry, ArtistEntry, Snapshot, Status, TrackEntry};
-use crate::play_stats::PlayStats;
+use crate::play_stats::{ArtistPlays, PlayStats};
 
 /// Identifies the sort select's option list.
 pub(super) const MUSIC_SORT: &str = "music-sort";
@@ -288,8 +288,15 @@ impl MusicNav {
     }
 }
 
+/// How often something's been played, for sorting by: the most plays
+/// first, then the latest played; never played last.
+fn by_plays(a: Option<ArtistPlays>, b: Option<ArtistPlays>) -> std::cmp::Ordering {
+    let plays = |p: Option<ArtistPlays>| p.map_or((0, 0), |p| (p.count, p.last_played));
+    plays(b).cmp(&plays(a))
+}
+
 /// Albums in `sort` order (indexes into `albums`).
-pub(super) fn album_order(albums: &[AlbumEntry], sort: AlbumSort) -> Vec<usize> {
+pub(super) fn album_order(albums: &[AlbumEntry], sort: AlbumSort, stats: &PlayStats) -> Vec<usize> {
     let mut order: Vec<usize> = (0..albums.len()).collect();
     let by_title = |a: &AlbumEntry, b: &AlbumEntry| {
         a.title_sort
@@ -308,13 +315,22 @@ pub(super) fn album_order(albums: &[AlbumEntry], sort: AlbumSort) -> Vec<usize> 
                 .then_with(|| a.title_sort.cmp(&b.title_sort)),
             AlbumSort::RecentlyAdded => b.added.cmp(&a.added).then_with(|| by_title(a, b)),
             AlbumSort::Year => b.year.cmp(&a.year).then_with(|| by_title(a, b)),
+            AlbumSort::MostPlayed => by_plays(
+                stats.album(&a.artist, &a.title),
+                stats.album(&b.artist, &b.title),
+            )
+            .then_with(|| by_title(a, b)),
         }
     });
     order
 }
 
 /// Artists in `sort` order (indexes into `artists`).
-pub(super) fn artist_order(artists: &[ArtistEntry], sort: ArtistSort) -> Vec<usize> {
+pub(super) fn artist_order(
+    artists: &[ArtistEntry],
+    sort: ArtistSort,
+    stats: &PlayStats,
+) -> Vec<usize> {
     let mut order: Vec<usize> = (0..artists.len()).collect();
     order.sort_by(|&i, &j| {
         let (a, b) = (&artists[i], &artists[j]);
@@ -328,6 +344,9 @@ pub(super) fn artist_order(artists: &[ArtistEntry], sort: ArtistSort) -> Vec<usi
                 .cmp(&a.albums)
                 .then_with(|| b.tracks.cmp(&a.tracks))
                 .then_with(by_name),
+            ArtistSort::MostPlayed => {
+                by_plays(stats.artist(&a.name), stats.artist(&b.name)).then_with(by_name)
+            }
         }
     });
     order
@@ -368,7 +387,12 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         .child(activity(status))
         .child(div().flex_1())
         .child(sort_select(&config, sort_open, cx))
-        .child(layout_toggle(config.layout, cx));
+        .child(layout_toggle(
+            "music",
+            config.layout,
+            |view, layout, cx| view.set_music_layout(layout, cx),
+            cx,
+        ));
 
     let body = if no_folders {
         empty(
@@ -680,6 +704,7 @@ fn album_sort_label(sort: AlbumSort) -> SharedString {
         AlbumSort::Artist => t!("music.sort.artist"),
         AlbumSort::RecentlyAdded => t!("music.sort.recently_added"),
         AlbumSort::Year => t!("music.sort.year"),
+        AlbumSort::MostPlayed => t!("music.sort.most_played"),
     }
     .into()
 }
@@ -690,16 +715,22 @@ fn artist_sort_label(sort: ArtistSort) -> SharedString {
         ArtistSort::ZToA => t!("music.sort.z_a"),
         ArtistSort::RecentlyAdded => t!("music.sort.recently_added"),
         ArtistSort::MostAlbums => t!("music.sort.most_albums"),
+        ArtistSort::MostPlayed => t!("music.sort.most_played"),
     }
     .into()
 }
 
-/// Grid and list buttons.
-fn layout_toggle(current: MusicLayout, cx: &mut Context<PlayerView>) -> impl IntoElement {
-    let button = |layout: MusicLayout, id: &'static str, icon: &'static str, tip: SharedString| {
+/// Grid and list buttons (`id` tells this pair from others).
+pub(super) fn layout_toggle(
+    id: &'static str,
+    current: MusicLayout,
+    on_change: fn(&mut PlayerView, MusicLayout, &mut Context<PlayerView>),
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let button = |layout: MusicLayout, n: usize, icon: &'static str, tip: SharedString| {
         let on = layout == current;
         div()
-            .id(id)
+            .id((id, n))
             .size(px(30.))
             .flex()
             .items_center()
@@ -719,20 +750,20 @@ fn layout_toggle(current: MusicLayout, cx: &mut Context<PlayerView>) -> impl Int
                 colors().muted
             }))
             .tooltip(super::overlay::tooltip(tip))
-            .on_click(cx.listener(move |view, _, _, cx| view.set_music_layout(layout, cx)))
+            .on_click(cx.listener(move |view, _, _, cx| on_change(view, layout, cx)))
     };
     div()
         .flex()
         .gap_0p5()
         .child(button(
             MusicLayout::Grid,
-            "music-grid",
+            0,
             "icons/layout-grid.svg",
             t!("music.grid").into(),
         ))
         .child(button(
             MusicLayout::List,
-            "music-list",
+            1,
             "icons/list.svg",
             t!("music.list").into(),
         ))
@@ -777,7 +808,7 @@ fn empty(
                     .text_color(colors().on_accent)
                     .hover(|s| s.bg(colors().accent_hover))
                     .child(label)
-                    .on_click(cx.listener(|view, _, _, cx| view.open_audio_settings(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.open_library_settings(cx))),
             )
         })
         .into_any_element()
@@ -1551,7 +1582,7 @@ mod tests {
             artist("Talking Heads", 3, 40),
         ];
         let names = |sort| -> Vec<&str> {
-            artist_order(&artists, sort)
+            artist_order(&artists, sort, &PlayStats::default())
                 .into_iter()
                 .map(|i| artists[i].name.as_str())
                 .collect()
@@ -1579,7 +1610,7 @@ mod tests {
             album("Veni Vidi Vicious", "The Hives", 2000, 2),
         ];
         let titles = |sort| -> Vec<&str> {
-            album_order(&albums, sort)
+            album_order(&albums, sort, &PlayStats::default())
                 .into_iter()
                 .map(|i| albums[i].title.as_str())
                 .collect()
@@ -1602,6 +1633,44 @@ mod tests {
         );
         assert_eq!(titles(AlbumSort::RecentlyAdded)[0], "Is This It");
         assert_eq!(titles(AlbumSort::Year)[0], "Is This It");
+    }
+
+    #[test]
+    fn sorts_by_plays() {
+        let mut stats = PlayStats::default();
+        for song in ["Main Offender", "Hate to Say I Told You So"] {
+            stats.record("The Hives", "Veni Vidi Vicious", song);
+        }
+        stats.record("Refused", "The Shape of Punk to Come", "New Noise");
+        let albums = vec![
+            album("Is This It", "The Strokes", 2001, 3),
+            album("The Shape of Punk to Come", "Refused", 1998, 1),
+            album("Veni Vidi Vicious", "Hives, The", 2000, 2),
+        ];
+        let titles: Vec<&str> = album_order(&albums, AlbumSort::MostPlayed, &stats)
+            .into_iter()
+            .map(|i| albums[i].title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Veni Vidi Vicious",
+                "The Shape of Punk to Come",
+                "Is This It"
+            ],
+            "never played comes last"
+        );
+
+        let artists = vec![
+            artist("The Strokes", 1, 30),
+            artist("Refused", 4, 10),
+            artist("The Hives", 2, 20),
+        ];
+        let names: Vec<&str> = artist_order(&artists, ArtistSort::MostPlayed, &stats)
+            .into_iter()
+            .map(|i| artists[i].name.as_str())
+            .collect();
+        assert_eq!(names, ["The Hives", "Refused", "The Strokes"]);
     }
 
     #[test]

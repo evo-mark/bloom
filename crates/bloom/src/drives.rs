@@ -38,15 +38,24 @@ impl DriveMedia {
 pub struct InsertWatch {
     /// Drives holding a Blu-ray at the last poll.
     loaded: HashSet<PathBuf>,
+    /// Those Blu-rays.
+    media: Vec<DriveMedia>,
 }
 
 impl InsertWatch {
     /// Starts from what's in the drives now: a disc already loaded when
     /// Bloom starts wasn't "inserted".
     pub fn new() -> Self {
+        let media = blu_rays();
         Self {
-            loaded: blu_rays().into_iter().map(|m| m.device).collect(),
+            loaded: media.iter().map(|m| m.device.clone()).collect(),
+            media,
         }
+    }
+
+    /// The Blu-rays in the drives at the last poll.
+    pub fn media(&self) -> &[DriveMedia] {
+        &self.media
     }
 
     /// Whether `device` held a Blu-ray at the last poll.
@@ -63,9 +72,10 @@ impl InsertWatch {
             .filter(|m| !self.loaded.contains(&m.device))
             .cloned()
             .collect();
-        let now: HashSet<PathBuf> = now.into_iter().map(|m| m.device).collect();
-        let removed = self.loaded.difference(&now).cloned().collect();
-        self.loaded = now;
+        let devices: HashSet<PathBuf> = now.iter().map(|m| m.device.clone()).collect();
+        let removed = self.loaded.difference(&devices).cloned().collect();
+        self.loaded = devices;
+        self.media = now;
         (inserted, removed)
     }
 }

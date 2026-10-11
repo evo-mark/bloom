@@ -20,6 +20,7 @@ mod locate;
 mod log;
 pub mod overlay;
 mod settings;
+mod uo;
 
 pub use disc::{
     AudioTrack, ClipTiming, Disc, DiscInfo, DiscMeta, EncryptionStatus, MetaThumbnail,
@@ -31,6 +32,7 @@ pub use key::Key;
 pub use locate::{find_discs, is_disc_root};
 pub use log::decrypt_failures;
 pub use settings::{PlayerSettings, Region};
+pub use uo::{PlaylistUo, Uo, UoMask};
 
 /// libbluray reads (and expects reads to be) in multiples of one "aligned
 /// unit": 32 TS packets of 192 bytes.

@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// Path to a user-supplied libaacs `KEYDB.cfg`.
     pub keydb: Option<PathBuf>,
+    /// What decrypts discs (Settings → Keys); applies from the next start.
+    pub decryption: Decryption,
     /// Default disc device / folder to open on launch.
     pub default_source: Option<PathBuf>,
     pub general: GeneralConfig,
@@ -26,6 +28,7 @@ pub struct Config {
     pub music: MusicConfig,
     pub player: PlayerConfig,
     pub opensubtitles: OpenSubtitlesConfig,
+    pub thetvdb: TheTvdbConfig,
     pub privacy: PrivacyConfig,
     pub integrations: IntegrationsConfig,
     pub controls: ControlsConfig,
@@ -102,6 +105,17 @@ pub enum DoubleClickAction {
 
 impl DoubleClickAction {
     pub const ALL: [Self; 2] = [Self::Fullscreen, Self::Nothing];
+}
+
+/// What decrypts Blu-ray discs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decryption {
+    /// MakeMKV's libmmbd, when it's installed (else libaacs).
+    #[default]
+    MakeMkv,
+    /// libaacs and libbdplus, with the user's KEYDB.
+    Libaacs,
 }
 
 /// What the scroll wheel does over the video.
@@ -236,8 +250,9 @@ impl HistoryExclusion {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenSubtitlesConfig {
-    /// API key from opensubtitles.com. Kept out of the source tree; the
-    /// `BLOOM_OPENSUBTITLES_API_KEY` environment variable overrides it.
+    /// API key from opensubtitles.com, overriding the one built in. Kept
+    /// out of the source tree; the `BLOOM_OPENSUBTITLES_API_KEY`
+    /// environment variable overrides it.
     pub api_key: Option<String>,
 }
 
@@ -251,15 +266,60 @@ impl std::fmt::Debug for OpenSubtitlesConfig {
     }
 }
 
-impl OpenSubtitlesConfig {
-    /// The key to use: environment variable first, then the config file.
-    pub fn api_key(&self) -> Option<String> {
-        std::env::var(crate::opensubtitles::API_KEY_ENV)
-            .ok()
-            .or_else(|| self.api_key.clone())
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty())
+/// TheTVDB, for the Videos page's posters, titles and episode names.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TheTvdbConfig {
+    /// Project API key from thetvdb.com, overriding the one built in. Kept
+    /// out of the source tree; the `BLOOM_THETVDB_API_KEY` environment
+    /// variable overrides it.
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for TheTvdbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the key (e.g. in logs).
+        let key = self.api_key.as_ref().map(|_| "<set>");
+        f.debug_struct("TheTvdbConfig")
+            .field("api_key", &key)
+            .finish()
     }
+}
+
+impl TheTvdbConfig {
+    /// The key to use: the environment variable, the config file, or the
+    /// key built into Bloom (`BLOOM_THETVDB_API_KEY` when it was compiled).
+    pub fn api_key(&self) -> Option<String> {
+        choose_key(
+            std::env::var(crate::videos::tvdb::API_KEY_ENV).ok(),
+            self.api_key.as_deref(),
+            option_env!("BLOOM_THETVDB_API_KEY"),
+        )
+    }
+}
+
+impl OpenSubtitlesConfig {
+    /// The key to use: the environment variable, the config file, or the
+    /// key built into Bloom (`BLOOM_OPENSUBTITLES_API_KEY` when it was
+    /// compiled).
+    pub fn api_key(&self) -> Option<String> {
+        choose_key(
+            std::env::var(crate::opensubtitles::API_KEY_ENV).ok(),
+            self.api_key.as_deref(),
+            option_env!("BLOOM_OPENSUBTITLES_API_KEY"),
+        )
+    }
+}
+
+/// An application API key: from the environment, else the config file,
+/// else the one built in (blank ones don't count).
+fn choose_key(env: Option<String>, file: Option<&str>, built_in: Option<&str>) -> Option<String> {
+    [env.as_deref(), file, built_in]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|k| !k.is_empty())
+        .map(String::from)
 }
 
 /// The Music tab: what it shows and how.
@@ -300,15 +360,18 @@ pub enum AlbumSort {
     RecentlyAdded,
     /// Newest release first.
     Year,
+    /// The most plays of its songs together first.
+    MostPlayed,
 }
 
 impl AlbumSort {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::AToZ,
         Self::ZToA,
         Self::Artist,
         Self::RecentlyAdded,
         Self::Year,
+        Self::MostPlayed,
     ];
 }
 
@@ -320,14 +383,17 @@ pub enum ArtistSort {
     ZToA,
     RecentlyAdded,
     MostAlbums,
+    /// The most plays of their songs together first.
+    MostPlayed,
 }
 
 impl ArtistSort {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::AToZ,
         Self::ZToA,
         Self::RecentlyAdded,
         Self::MostAlbums,
+        Self::MostPlayed,
     ];
 }
 
@@ -353,6 +419,16 @@ pub struct VideoConfig {
     pub hdr_dolby_vision: bool,
     /// Decode video on the graphics card (VA-API) where it can.
     pub hardware_decoding: bool,
+    /// Folders where video files are kept (Settings → Library).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<PathBuf>,
+    /// Video file types (lowercase extensions) left out of what's found
+    /// there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_extensions: Vec<String>,
+    /// Look the films and shows up on TheTVDB, for posters, titles and
+    /// episode names (Settings → Library). Needs `[thetvdb] api_key`.
+    pub download_info: bool,
 }
 
 impl Default for VideoConfig {
@@ -367,6 +443,9 @@ impl Default for VideoConfig {
             hdr_processing: HdrProcessing::default(),
             hdr_dolby_vision: true,
             hardware_decoding: true,
+            folders: Vec::new(),
+            hidden_extensions: Vec::new(),
+            download_info: true,
         }
     }
 }
@@ -515,6 +594,9 @@ pub struct AudioConfig {
     pub waveform: bool,
     /// Bring every song to the same loudness.
     pub normalise: bool,
+    /// While Bloom is in the mini-player or the tray, fade out and pause
+    /// the music when another program starts playing.
+    pub pause_for_other_players: bool,
 }
 
 impl Default for AudioConfig {
@@ -529,6 +611,7 @@ impl Default for AudioConfig {
             download_art: true,
             waveform: true,
             normalise: false,
+            pause_for_other_players: false,
         }
     }
 }
@@ -549,13 +632,14 @@ impl AudioConfig {
 impl Config {
     /// "Reset all settings": every setting back to its default, keeping only
     /// what's set by hand in the file (key file path, default source and
-    /// OpenSubtitles API key) and the ListenBrainz token (a credential, not
+    /// OpenSubtitles and TheTVDB API keys) and the ListenBrainz token (a credential, not
     /// a preference).
     pub fn reset(&self) -> Self {
         let mut reset = Self {
             keydb: self.keydb.clone(),
             default_source: self.default_source.clone(),
             opensubtitles: self.opensubtitles.clone(),
+            thetvdb: self.thetvdb.clone(),
             ..Self::default()
         };
         reset.integrations.listenbrainz.token = self.integrations.listenbrainz.token.clone();
@@ -564,7 +648,9 @@ impl Config {
 
     /// The file holds a credential (API key or token).
     fn has_secrets(&self) -> bool {
-        self.opensubtitles.api_key.is_some() || self.integrations.listenbrainz.token.is_some()
+        self.opensubtitles.api_key.is_some()
+            || self.thetvdb.api_key.is_some()
+            || self.integrations.listenbrainz.token.is_some()
     }
 }
 
@@ -585,6 +671,9 @@ pub struct InterfaceConfig {
     /// The tray icon in one colour, to suit the panel, rather than the
     /// logo's.
     pub monochrome_tray_icon: bool,
+    /// A desktop notification as each song starts while Bloom's in the
+    /// tray.
+    pub song_notifications: bool,
     /// Resize the window to the video's size when playback starts.
     pub fit_to_video: FitToVideo,
     /// Open with the small player controls instead of the full bar.
@@ -596,6 +685,10 @@ pub struct InterfaceConfig {
     /// Pause while the window is minimised (or otherwise out of sight) and
     /// carry on when it's back.
     pub pause_when_minimised: bool,
+    /// The Recent page as tiles or a list.
+    pub recent_layout: MusicLayout,
+    /// The Videos page as tiles or a list.
+    pub videos_layout: MusicLayout,
 }
 
 impl Default for InterfaceConfig {
@@ -606,11 +699,14 @@ impl Default for InterfaceConfig {
             remember_window: false,
             close_to_tray: false,
             monochrome_tray_icon: false,
+            song_notifications: false,
             fit_to_video: FitToVideo::Never,
             start_compact: false,
             auto_hide: AutoHide::Always,
             hide_after_secs: 3,
             pause_when_minimised: false,
+            recent_layout: MusicLayout::List,
+            videos_layout: MusicLayout::Grid,
         }
     }
 }
@@ -948,6 +1044,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn api_keys_come_from_the_environment_then_the_file_then_the_build() {
+        let key =
+            |env: Option<&str>, file, built_in| choose_key(env.map(String::from), file, built_in);
+        assert_eq!(
+            key(Some("env"), Some("file"), Some("built")).as_deref(),
+            Some("env")
+        );
+        assert_eq!(
+            key(None, Some(" file "), Some("built")).as_deref(),
+            Some("file")
+        );
+        assert_eq!(
+            key(Some(""), Some(""), Some("built")).as_deref(),
+            Some("built")
+        );
+        assert_eq!(key(None, None, None), None);
+    }
+
+    #[test]
     fn save_round_trips() {
         let dir = std::env::temp_dir().join(format!("bloom-config-{}", std::process::id()));
         let path = dir.join("config.toml");
@@ -999,6 +1114,7 @@ mod tests {
         assert!(!i.remember_window);
         assert!(!i.close_to_tray);
         assert!(!i.monochrome_tray_icon);
+        assert!(!i.song_notifications);
         assert_eq!(i.fit_to_video, FitToVideo::Never);
         assert!(!i.start_compact);
         assert_eq!(i.auto_hide, AutoHide::Always);

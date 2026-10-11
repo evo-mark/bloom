@@ -62,6 +62,8 @@ pub(super) struct SubtitleChoice {
     pub detail: Option<SharedString>,
     pub checked: bool,
     pub pick: SubtitlePick,
+    /// The disc allows choosing it now.
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub(super) struct AudioChoice {
     pub label: SharedString,
     pub detail: SharedString,
     pub checked: bool,
+    /// The disc allows switching audio now.
+    pub enabled: bool,
 }
 
 /// The loaded secondary audio file and its mix.
@@ -253,16 +257,18 @@ fn audio_tab(
         .into_iter()
         .map(|t| {
             let n = t.number;
-            row(t.label, Some(t.detail), t.checked)
+            row(t.label, Some(t.detail), t.checked, t.enabled)
                 .id(("audio-track", n as usize))
-                .on_click(cx.listener(move |view, _, _, cx| view.pick_audio(n, cx)))
+                .when(t.enabled, |d| {
+                    d.on_click(cx.listener(move |view, _, _, cx| view.pick_audio(n, cx)))
+                })
                 .into_any_element()
         })
         .collect();
     let has_tracks = !tracks.is_empty();
 
     let secondary = match secondary {
-        None => row(t!("media.add_audio_file").into(), None, false)
+        None => row(t!("media.add_audio_file").into(), None, false, true)
             .id("secondary-add")
             .on_click(cx.listener(|view, _, _, cx| view.add_secondary_audio(cx)))
             .into_any_element(),
@@ -348,10 +354,12 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
         .map(|c| {
             let pick = c.pick;
             let separated = pick == SubtitlePick::External;
-            row(c.label, c.detail, c.checked)
+            row(c.label, c.detail, c.checked, c.enabled)
                 .id(SharedString::from(format!("sub-{pick:?}")))
                 .when(separated, |d| d.mt_1())
-                .on_click(cx.listener(move |view, _, _, cx| view.pick_subtitle(pick, cx)))
+                .when(c.enabled, |d| {
+                    d.on_click(cx.listener(move |view, _, _, cx| view.pick_subtitle(pick, cx)))
+                })
                 .into_any_element()
         })
         .collect();
@@ -376,12 +384,12 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
                 .px_1()
                 .pb_1()
                 .child(
-                    row(t!("media.open_subtitle_file").into(), None, false)
+                    row(t!("media.open_subtitle_file").into(), None, false, true)
                         .id("sub-add")
                         .on_click(cx.listener(|view, _, _, cx| view.add_external_subtitles(cx))),
                 )
                 .child(
-                    row(t!("media.search_opensubtitles").into(), None, false)
+                    row(t!("media.search_opensubtitles").into(), None, false, true)
                         .id("sub-search")
                         .on_click(
                             cx.listener(|view, _, window, cx| view.open_opensubtitles(window, cx)),
@@ -452,7 +460,8 @@ pub(super) fn format_offset(ms: i64) -> String {
     format!("{sign}{:.1} s", ms.unsigned_abs() as f64 / 1000.0)
 }
 
-fn row(label: SharedString, detail: Option<SharedString>, checked: bool) -> Div {
+/// A choice in a list; greyed out (and not clickable) unless `enabled`.
+fn row(label: SharedString, detail: Option<SharedString>, checked: bool, enabled: bool) -> Div {
     div()
         .flex()
         .items_center()
@@ -461,8 +470,13 @@ fn row(label: SharedString, detail: Option<SharedString>, checked: bool) -> Div 
         .py_1p5()
         .rounded_md()
         .text_sm()
-        .cursor_pointer()
-        .hover(|s| s.bg(colors().hover))
+        .map(|d| {
+            if enabled {
+                d.cursor_pointer().hover(|s| s.bg(colors().hover))
+            } else {
+                d.text_color(colors().disabled)
+            }
+        })
         .child(
             div()
                 .w(px(14.))

@@ -1,0 +1,239 @@
+//! Media files (MKV, MP4…) read by the demux thread itself, rather than a
+//! disc's stream pushed to it: seekable, so a seek reopens the file at the
+//! new place instead of flushing a stream.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use bloom_engine::{AudioTrack, FileInfo};
+use ffmpeg::format::context::Input;
+use ffmpeg::{Rational, media};
+use ffmpeg_next as ffmpeg;
+
+use crate::decode::{AudioSelection, Msg, Outputs, start_audio, start_video, to_90k};
+use crate::hw::HwDevice;
+use crate::input::Generation;
+
+/// Where to play a file from.
+pub(crate) struct Request {
+    pub(crate) path: PathBuf,
+    pub(crate) start: Duration,
+}
+
+/// Hands file requests from the sink to the demux thread.
+pub(crate) struct Files {
+    request: Mutex<Option<Request>>,
+    /// The generation whose file has been read to its end.
+    ended: AtomicU64,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            request: Mutex::new(None),
+            ended: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+impl Files {
+    fn lock(&self) -> MutexGuard<'_, Option<Request>> {
+        self.request.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ask for `request`, under a new generation (returned), so whatever's
+    /// playing stops. The generation's bumped with the request in place, so
+    /// the demux thread can't see the one without the other.
+    pub(crate) fn ask(&self, request: Request, latest: &Generation) -> u64 {
+        let mut slot = self.lock();
+        *slot = Some(request);
+        latest.bump()
+    }
+
+    /// The request waiting, and the generation it's for.
+    pub(crate) fn take(&self, latest: &Generation) -> Option<(Request, u64)> {
+        let mut slot = self.lock();
+        let request = slot.take()?;
+        Some((request, latest.get()))
+    }
+
+    pub(crate) fn has_ended(&self, latest: &Generation) -> bool {
+        self.ended.load(Ordering::Acquire) == latest.get()
+    }
+
+    fn end(&self, generation: u64) {
+        self.ended.store(generation, Ordering::Release);
+    }
+}
+
+/// What's in the file at `path`.
+pub(crate) fn probe(path: &Path) -> Result<FileInfo, String> {
+    let input = ffmpeg::format::input(path).map_err(|e| e.to_string())?;
+    let start_pts = start_pts(&input);
+    let duration = Duration::from_micros(u64::try_from(input.duration()).unwrap_or(0));
+    let mut chapters: Vec<Duration> = input
+        .chapters()
+        .map(|c| ticks(to_90k(c.start(), c.time_base()) - start_pts))
+        .collect();
+    chapters.sort();
+    chapters.dedup();
+    let title = input
+        .metadata()
+        .get("title")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from);
+    let audio = input
+        .streams()
+        .filter(|s| s.parameters().medium() == media::Type::Audio)
+        .zip(1..)
+        .map(|(s, number)| audio_track(&s, number))
+        .collect();
+    Ok(FileInfo {
+        title,
+        duration,
+        chapters,
+        audio,
+        start_pts,
+    })
+}
+
+/// The stream time (90 kHz) of the file's start. A little before 0 (an
+/// audio codec's priming samples) counts as 0; transport streams start
+/// anywhere.
+fn start_pts(input: &Input) -> i64 {
+    // SAFETY: a valid, open format context.
+    let start = unsafe { (*input.as_ptr()).start_time };
+    if start == ffmpeg::ffi::AV_NOPTS_VALUE {
+        0
+    } else {
+        to_90k(start, Rational::new(1, ffmpeg::ffi::AV_TIME_BASE)).max(0)
+    }
+}
+
+fn ticks(t: i64) -> Duration {
+    Duration::from_micros(u64::try_from(t).unwrap_or(0) * 1_000 / 90)
+}
+
+/// A file's audio stream as a track; its `pid` is the stream's index.
+fn audio_track(stream: &ffmpeg::format::stream::Stream<'_>, number: u32) -> AudioTrack {
+    let parameters = stream.parameters();
+    // SAFETY: `as_ptr` points at the stream's live AVCodecParameters.
+    let channels = unsafe { (*parameters.as_ptr()).ch_layout.nb_channels };
+    let language = stream
+        .metadata()
+        .get("language")
+        .filter(|l| *l != "und")
+        .unwrap_or_default()
+        .to_string();
+    AudioTrack {
+        number,
+        pid: u16::try_from(stream.index()).unwrap_or(u16::MAX),
+        language,
+        coding_type: coding_type(parameters.id()),
+        format: match channels {
+            1 => 1,
+            2 => 3,
+            n if n > 2 => 6,
+            _ => 0,
+        },
+    }
+}
+
+/// The MPEG-TS stream type of an audio codec, as Blu-ray tracks give it.
+fn coding_type(codec: ffmpeg::codec::Id) -> u8 {
+    use ffmpeg::codec::Id;
+    match codec {
+        Id::PCM_S16LE | Id::PCM_S16BE | Id::PCM_S24LE | Id::PCM_S24BE | Id::PCM_BLURAY => 0x80,
+        Id::AC3 => 0x81,
+        Id::DTS => 0x82,
+        Id::TRUEHD => 0x83,
+        Id::EAC3 => 0x84,
+        Id::MP2 | Id::MP3 => 0x03,
+        Id::AAC => 0x0f,
+        _ => 0,
+    }
+}
+
+/// Play `request` from the demux thread until the file ends or a seek or
+/// stop changes the generation. Returns `false` if the decoder threads
+/// have shut down.
+pub(crate) fn demux(
+    request: Request,
+    generation: u64,
+    latest: &Generation,
+    selection: &AudioSelection,
+    out: &Outputs,
+    hw: Option<&HwDevice>,
+    files: &Files,
+) -> bool {
+    let mut input = match ffmpeg::format::input(&request.path) {
+        Ok(input) => input,
+        Err(e) => {
+            tracing::warn!(error = %e, file = %request.path.display(), "can't open file");
+            files.end(generation);
+            return true;
+        }
+    };
+    let start_pts = start_pts(&input);
+    let mut from = crate::decode::NO_SKIP;
+    if !request.start.is_zero() {
+        let start_us = i64::try_from(request.start.as_micros()).unwrap_or(i64::MAX);
+        let ts = start_pts * 100 / 9 + start_us;
+        // The key frame at or before `ts`; what's before `ts` is decoded
+        // but not shown.
+        if let Err(e) = input.seek(ts, ..ts + 1) {
+            tracing::warn!(error = %e, "seek failed; playing from the start");
+        } else {
+            from = start_pts + to_90k(start_us, Rational::new(1, 1_000_000));
+        }
+    }
+
+    let mut video_index = None;
+    if let Some(stream) = input.streams().best(media::Type::Video) {
+        match start_video(&stream, generation, &out.video, hw, from) {
+            Some(index) => video_index = index,
+            None => return false,
+        }
+    }
+    if video_index.is_none() && out.video.send(Msg::Stop).is_err() {
+        return false;
+    }
+    // A file's streams are chosen by index.
+    let audio: Vec<_> = input
+        .streams()
+        .filter(|s| s.parameters().medium() == media::Type::Audio)
+        .map(|s| crate::decode::AudioStream::by_index(&s))
+        .collect();
+    let best_audio = input.streams().best(media::Type::Audio).map(|s| s.index());
+    let mut selected = None; // (selection value, stream index)
+
+    for (stream, packet) in input.packets() {
+        if latest.get() != generation {
+            return true; // sought or stopped
+        }
+        let wanted = selection.get();
+        if selected.map(|(w, _)| w) != Some(wanted) {
+            let index = start_audio(&audio, wanted, best_audio, generation, &out.audio, from);
+            let Some(index) = index else { return false };
+            selected = Some((wanted, index));
+            // A track change mid-file only matters from here on.
+            from = crate::decode::NO_SKIP;
+        }
+        let index = stream.index();
+        let gone = if Some(index) == video_index {
+            out.video.send(Msg::Packet { generation, packet }).is_err()
+        } else if selected.is_some_and(|(_, a)| a == Some(index)) {
+            out.audio.send(Msg::Packet { generation, packet }).is_err()
+        } else {
+            false
+        };
+        if gone {
+            return false;
+        }
+    }
+    files.end(generation);
+    video_index.is_none() || out.video.send(Msg::End { generation }).is_ok()
+}

@@ -36,7 +36,7 @@ pub struct PlayRecord {
     pub last_played: i64,
 }
 
-/// All of one artist's plays.
+/// All of one artist's (or one album's) plays.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ArtistPlays {
     pub count: u32,
@@ -70,6 +70,13 @@ pub struct PlayStats {
     /// Totals by artist (as [`normalise`]d), kept up to date.
     #[serde(skip)]
     artists: HashMap<String, ArtistPlays>,
+    /// Totals by album (artist and title, as [`normalise`]d, one per
+    /// line), kept up to date.
+    #[serde(skip)]
+    albums: HashMap<String, ArtistPlays>,
+    /// Goes up with every change, so sorts by plays know to sort again.
+    #[serde(skip)]
+    version: u64,
 }
 
 impl PlayStats {
@@ -92,15 +99,24 @@ impl PlayStats {
 
     fn from_text(text: &str) -> serde_json::Result<Self> {
         let mut stats: Self = serde_json::from_str(text)?;
-        for (key, song) in &stats.songs {
-            let artist = key.split('\n').next().unwrap_or_default();
-            stats
-                .artists
-                .entry(artist.to_string())
+        stats.total_up();
+        Ok(stats)
+    }
+
+    /// Work out the artists' and albums' totals from the songs.
+    fn total_up(&mut self) {
+        self.artists.clear();
+        self.albums.clear();
+        for (key, song) in &self.songs {
+            self.artists
+                .entry(artist_of(key).to_string())
+                .or_default()
+                .add(song);
+            self.albums
+                .entry(album_of(key).to_string())
                 .or_default()
                 .add(song);
         }
-        Ok(stats)
     }
 
     /// The file's contents, to write with [`save_text`] (off the UI thread).
@@ -131,12 +147,27 @@ impl PlayStats {
             last_played: at,
         };
         self.artists.entry(normalise(artist)).or_default().add(&one);
+        self.albums
+            .entry(album_key(artist, album))
+            .or_default()
+            .add(&one);
+        self.version += 1;
         song
     }
 
     /// All of `artist`'s plays, if they've been played.
     pub fn artist(&self, artist: &str) -> Option<ArtistPlays> {
         self.artists.get(&normalise(artist)).copied()
+    }
+
+    /// All the plays of `artist`'s album `album`, if it's been played.
+    pub fn album(&self, artist: &str, album: &str) -> Option<ArtistPlays> {
+        self.albums.get(&album_key(artist, album)).copied()
+    }
+
+    /// Goes up with every change to the counts.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Where `artist` is among the most played artists (1 = most played;
@@ -152,23 +183,15 @@ impl PlayStats {
         if self.songs.remove(&key(artist, album, title)).is_none() {
             return;
         }
-        let artist = normalise(artist);
-        let mut total = ArtistPlays::default();
-        for (key, song) in &self.songs {
-            if key.split('\n').next() == Some(artist.as_str()) {
-                total.add(song);
-            }
-        }
-        if total.count == 0 {
-            self.artists.remove(&artist);
-        } else {
-            self.artists.insert(artist, total);
-        }
+        self.total_up();
+        self.version += 1;
     }
 
     pub fn clear(&mut self) {
         self.songs.clear();
         self.artists.clear();
+        self.albums.clear();
+        self.version += 1;
     }
 }
 
@@ -187,6 +210,21 @@ fn key(artist: &str, album: &str, title: &str) -> String {
         normalise(album),
         normalise(title)
     )
+}
+
+/// `artist` and `album`, as [`key`] starts.
+fn album_key(artist: &str, album: &str) -> String {
+    format!("{}\n{}", normalise(artist), normalise(album))
+}
+
+/// The artist part of a [`key`].
+fn artist_of(key: &str) -> &str {
+    key.split('\n').next().unwrap_or_default()
+}
+
+/// The artist and album part of a [`key`].
+fn album_of(key: &str) -> &str {
+    key.rsplit_once('\n').map_or(key, |(album, _)| album)
 }
 
 fn now() -> i64 {
@@ -338,6 +376,17 @@ mod tests {
         let back = PlayStats::from_text(&stats.to_text()).unwrap();
         assert_eq!(back.artist("The Hives"), Some(hives));
         assert_eq!(back.artist_rank("Pulp"), Some(2));
+        assert_eq!(
+            back.album("hives, the", "veni vidi vicious").unwrap().count,
+            3
+        );
+        assert_eq!(
+            back.album("The Hives", "Tyrannosaurus Hives")
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(back.album("The Hives", "Barely Legal"), None);
     }
 
     #[test]
@@ -363,6 +412,8 @@ mod tests {
         );
         stats.forget("The Hives", "Veni Vidi Vicious", "Find Another Girl");
         assert_eq!(stats.artist("The Hives"), None, "no plays left");
+        assert_eq!(stats.album("The Hives", "Veni Vidi Vicious"), None);
+        assert_eq!(stats.album("Blur", "Parklife").unwrap().count, 1);
         assert_eq!(stats.artist_rank("Blur"), Some(1));
     }
 }

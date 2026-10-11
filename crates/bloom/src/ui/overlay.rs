@@ -66,15 +66,23 @@ pub(super) fn text_button(id: impl Into<ElementId>, label: impl IntoElement) -> 
 /// Width of [`info_icon`] tooltips (fixed, so longer text wraps).
 const TOOLTIP_W: f32 = 280.0;
 
-/// Hover tooltip: a small card of wrapping text.
-pub(super) struct Tooltip(SharedString);
+/// Hover tooltip: a small card of text, as wide as a short label, or
+/// [`TOOLTIP_W`] wide with the text wrapping (for explanations).
+pub(super) struct Tooltip {
+    text: SharedString,
+    wrap: bool,
+}
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(TOOLTIP_W))
-            .px_3()
-            .py_2()
+            .map(|d| {
+                if self.wrap {
+                    d.w(px(TOOLTIP_W)).px_3().py_2()
+                } else {
+                    d.whitespace_nowrap().px_2().py_1()
+                }
+            })
             .rounded_md()
             .bg(colors().surface)
             .border_1()
@@ -82,7 +90,7 @@ impl Render for Tooltip {
             .shadow_lg()
             .text_sm()
             .text_color(colors().text)
-            .child(self.0.clone())
+            .child(self.text.clone())
     }
 }
 
@@ -103,15 +111,36 @@ pub(super) fn info_icon(id: impl Into<ElementId>, text: impl Into<SharedString>)
                 .size(px(14.))
                 .text_color(colors().muted),
         )
-        .tooltip(tooltip(text))
+        .tooltip(explanation(text))
 }
 
-/// A hover tooltip showing `text`, for `.tooltip(...)`.
+/// A hover tooltip showing a short label, for `.tooltip(...)`: as wide as
+/// the label.
 pub(super) fn tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    tooltip_view(text.into(), false)
+}
+
+/// A hover tooltip explaining something in a sentence or two: the text
+/// wraps at [`TOOLTIP_W`].
+pub(super) fn explanation(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    tooltip_view(text.into(), true)
+}
+
+fn tooltip_view(
+    text: SharedString,
+    wrap: bool,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tooltip {
+            text: text.clone(),
+            wrap,
+        })
+        .into()
+    }
 }
 
 /// An outlined button for an ordinary action (e.g. opening a dialog).

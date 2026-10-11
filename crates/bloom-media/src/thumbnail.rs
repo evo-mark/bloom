@@ -96,6 +96,7 @@ fn scale(
         return Ok(VideoFrame {
             width: out_w,
             height: out_h,
+            aspect: out_w as f32 / out_h as f32,
             pts: to_90k(pts, time_base),
             bgra: tables.frame(&out),
         });
@@ -122,6 +123,7 @@ fn scale(
     Ok(VideoFrame {
         width: out_w,
         height: out_h,
+        aspect: out_w as f32 / out_h as f32,
         pts: to_90k(pts, time_base),
         bgra,
     })

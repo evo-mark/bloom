@@ -10,6 +10,9 @@
 //! transparent overlay across that monitor shows an outline where it will
 //! land; on release the mini-player reopens there. The spot and monitor are
 //! saved and used next time.
+//!
+//! For a film it shows the picture; for music, a small card with the song
+//! and the basic transport buttons.
 
 use rust_i18n::t;
 use std::cell::Cell;
@@ -31,13 +34,43 @@ use super::controls::{MIN_HIDE_AFTER, MOVE_THRESHOLD};
 use super::theme::colors;
 use crate::config::project_dirs;
 
-/// Mini-player size (16:9).
+/// Mini-player size for a film (16:9).
 pub(super) const WIDTH: f32 = 400.0;
 pub(super) const HEIGHT: f32 = 225.0;
+/// Mini-player size for music.
+const MUSIC_WIDTH: f32 = 340.0;
+const MUSIC_HEIGHT: f32 = 92.0;
+const MUSIC_COVER: f32 = 68.0;
 /// Gap from the screen edge for the first placement.
 const EDGE: f32 = 24.0;
 /// Pointer travel before a press on the video becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.0;
+
+/// What the mini-player shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// The film's picture.
+    Video,
+    /// The song playing, and play/pause, back, forward and stop.
+    Music,
+}
+
+impl Kind {
+    fn size(self) -> (f32, f32) {
+        match self {
+            Kind::Video => (WIDTH, HEIGHT),
+            Kind::Music => (MUSIC_WIDTH, MUSIC_HEIGHT),
+        }
+    }
+}
+
+/// The song, for the music mini-player.
+pub(super) struct PipSong {
+    pub title: gpui::SharedString,
+    pub artist: gpui::SharedString,
+    pub cover: Option<std::path::PathBuf>,
+    pub paused: bool,
+}
 
 /// Whether the mini-player can open here: Bloom is on Wayland and the
 /// compositor offers layer shell.
@@ -136,15 +169,16 @@ impl Placement {
         toml::from_str(&text).ok()
     }
 
-    /// Where to open on `screen`: the saved spot if it was on that monitor,
-    /// else its bottom-right corner.
-    pub(super) fn for_screen(saved: Option<Self>, screen: &Screen) -> Self {
+    /// Where to open a `kind` mini-player on `screen`: the saved spot if it
+    /// was on that monitor, else its bottom-right corner.
+    pub(super) fn for_screen(saved: Option<Self>, screen: &Screen, kind: Kind) -> Self {
+        let (w, h) = kind.size();
         let same = |p: &Self| p.display.is_some() && p.display == screen.uuid;
         let mut p = match saved.filter(same) {
             Some(p) => p,
             None => Self {
-                x: f32::from(screen.size.width) - WIDTH - EDGE,
-                y: f32::from(screen.size.height) - HEIGHT - EDGE,
+                x: f32::from(screen.size.width) - w - EDGE,
+                y: f32::from(screen.size.height) - h - EDGE,
                 display: screen.uuid.clone(),
                 area: None,
             },
@@ -153,7 +187,7 @@ impl Placement {
             .area
             .map(|(w, h)| size(px(w), px(h)))
             .unwrap_or(screen.size);
-        (p.x, p.y) = clamp(p.x, p.y, area);
+        (p.x, p.y) = clamp(p.x, p.y, area, kind);
         p
     }
 
@@ -173,25 +207,28 @@ impl Placement {
     }
 }
 
-/// Keep a mini-player at (`x`, `y`) wholly inside `area`.
-fn clamp(x: f32, y: f32, area: Size<Pixels>) -> (f32, f32) {
-    let max_x = (f32::from(area.width) - WIDTH).max(0.0);
-    let max_y = (f32::from(area.height) - HEIGHT).max(0.0);
+/// Keep a `kind` mini-player at (`x`, `y`) wholly inside `area`.
+fn clamp(x: f32, y: f32, area: Size<Pixels>, kind: Kind) -> (f32, f32) {
+    let (w, h) = kind.size();
+    let max_x = (f32::from(area.width) - w).max(0.0);
+    let max_y = (f32::from(area.height) - h).max(0.0);
     (x.clamp(0.0, max_x), y.clamp(0.0, max_y))
 }
 
-/// Open the mini-player at `placement` on `display` (asynchronously).
+/// Open a `kind` mini-player at `placement` on `display` (asynchronously).
 pub(super) fn open(
     player: WeakEntity<PlayerView>,
+    kind: Kind,
     placement: Placement,
     display: Option<DisplayId>,
     screen_size: Size<Pixels>,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<MiniPlayer>>> {
+    let (w, h) = kind.size();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
-            size(px(WIDTH), px(HEIGHT)),
+            size(px(w), px(h)),
         ))),
         titlebar: None,
         focus: false,
@@ -215,6 +252,7 @@ pub(super) fn open(
     cx.open_window(options, move |_, cx| {
         cx.new(|_| MiniPlayer {
             player,
+            kind,
             placement,
             display,
             screen_size,
@@ -230,6 +268,7 @@ pub(super) fn open(
 
 pub(super) struct MiniPlayer {
     player: WeakEntity<PlayerView>,
+    kind: Kind,
     placement: Placement,
     display: Option<DisplayId>,
     /// Size gpui reports for the monitor (until the overlay measures it).
@@ -281,6 +320,7 @@ impl MiniPlayer {
             self.placement.x + f32::from(offset.x),
             self.placement.y + f32::from(offset.y),
             self.area(),
+            self.kind,
         )
     }
 
@@ -409,9 +449,11 @@ impl MiniPlayer {
         };
         let area = self.area.clone();
         let pip = cx.entity().downgrade();
+        let kind = self.kind;
         let opening = cx.open_window(options, move |_, cx| {
             cx.new(|_| DragTarget {
                 at: point(px(x), px(y)),
+                kind,
                 area,
                 pip,
             })
@@ -472,8 +514,9 @@ impl MiniPlayer {
         placement.save();
         // Reopen there: a layer surface can't move while it's open.
         let player = self.player.clone();
+        let kind = self.kind;
         cx.defer(move |cx| {
-            let _ = player.update(cx, |view, cx| view.move_pip(placement, cx));
+            let _ = player.update(cx, |view, cx| view.move_pip(placement, kind, cx));
         });
     }
 }
@@ -486,15 +529,25 @@ fn close<V: 'static>(handle: WindowHandle<V>, cx: &mut App) {
 
 impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (picture, paused) = self
+        let kind = self.kind;
+        let (picture, song, paused, current) = self
             .player
             .update(cx, |view, cx| {
-                (
-                    view.pip_picture(WIDTH, HEIGHT, window, cx),
-                    view.is_paused(),
-                )
+                let picture = match kind {
+                    Kind::Video => view.pip_picture(WIDTH, HEIGHT, window, cx),
+                    Kind::Music => None,
+                };
+                (picture, view.pip_song(), view.is_paused(), view.pip_kind())
             })
-            .unwrap_or((None, false));
+            .unwrap_or((None, None, false, None));
+        if current != Some(kind) {
+            // What it was showing has stopped (or a film has started in
+            // place of the music): back to Bloom.
+            let player = self.player.clone();
+            cx.defer(move |cx| {
+                let _ = player.update(cx, |view, cx| view.exit_pip(cx));
+            });
+        }
         let this = cx.entity();
 
         div()
@@ -502,9 +555,15 @@ impl Render for MiniPlayer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(colors().video)
+            .map(|d| match kind {
+                Kind::Video => d.bg(colors().video).text_color(colors().on_video),
+                Kind::Music => d
+                    .bg(colors().surface)
+                    .text_color(colors().text)
+                    .border_1()
+                    .border_color(colors().border),
+            })
             .font_family(super::ui_font())
-            .text_color(colors().on_video)
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 view.hover_changed(*hovered, cx);
             }))
@@ -521,6 +580,7 @@ impl Render for MiniPlayer {
                 }),
             )
             .children(picture)
+            .children(song.map(|song| music_card(song, cx)))
             // While pressed, follow the pointer even outside the window (the
             // compositor keeps sending its motion to us until release).
             .when(self.press.is_some(), |d| {
@@ -547,7 +607,9 @@ impl Render for MiniPlayer {
             .map(|d| match self.dragging {
                 // The overlay shows where it's going; dim the original.
                 Some(_) => d.child(div().absolute().inset_0().bg(colors().video_scrim)),
-                None if self.hovered && !self.idle.hidden => d.child(hover_controls(paused, cx)),
+                None if kind == Kind::Video && self.hovered && !self.idle.hidden => {
+                    d.child(hover_controls(paused, cx))
+                }
                 None => d,
             })
     }
@@ -558,6 +620,7 @@ impl Render for MiniPlayer {
 pub(super) struct DragTarget {
     /// Top-left of the outline, in the usable area.
     at: Point<Pixels>,
+    kind: Kind,
     /// Receives the usable area's size (this window fills it).
     area: Rc<Cell<Option<Size<Pixels>>>>,
     pip: WeakEntity<MiniPlayer>,
@@ -569,7 +632,8 @@ impl Render for DragTarget {
         if area.width > px(0.) && area.height > px(0.) {
             self.area.set(Some(area));
         }
-        let (x, y) = clamp(f32::from(self.at.x), f32::from(self.at.y), area);
+        let (x, y) = clamp(f32::from(self.at.x), f32::from(self.at.y), area, self.kind);
+        let (w, h) = self.kind.size();
         let pip = self.pip.clone();
         div()
             .size_full()
@@ -584,8 +648,8 @@ impl Render for DragTarget {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
-                    .w(px(WIDTH))
-                    .h(px(HEIGHT))
+                    .w(px(w))
+                    .h(px(h))
                     .rounded_lg()
                     .border_2()
                     .border_color(colors().highlight)
@@ -631,13 +695,12 @@ fn hover_controls(paused: bool, cx: &mut Context<MiniPlayer>) -> impl IntoElemen
                     .text_color(colors().on_video),
             )
     };
-    let back =
-        button("pip-back", "icons/maximize.svg", 16.).on_click(cx.listener(|view, _, _, cx| {
-            let player = view.player.clone();
-            cx.defer(move |cx| {
-                let _ = player.update(cx, |view, cx| view.exit_pip(cx));
-            });
-        }));
+    let back = button("pip-back", "icons/pip.svg", 16.).on_click(cx.listener(|view, _, _, cx| {
+        let player = view.player.clone();
+        cx.defer(move |cx| {
+            let _ = player.update(cx, |view, cx| view.exit_pip(cx));
+        });
+    }));
     let play = button(
         "pip-play",
         if paused {
@@ -666,6 +729,140 @@ fn hover_controls(paused: bool, cx: &mut Context<MiniPlayer>) -> impl IntoElemen
         )
 }
 
+/// The music mini-player: the cover, the song and artist, and back,
+/// play/pause, forward and stop; "back to Bloom" in the corner.
+fn music_card(song: PipSong, cx: &mut Context<MiniPlayer>) -> impl IntoElement + use<> {
+    // Run `f` on the player (deferred: the player may be mid-update).
+    fn on_player(
+        f: fn(&mut PlayerView, &mut Context<PlayerView>),
+        cx: &mut Context<MiniPlayer>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |view, _, _, cx| {
+            let player = view.player.clone();
+            cx.defer(move |cx| {
+                let _ = player.update(cx, f);
+            });
+        })
+    }
+    let button = |id: &'static str, icon: &'static str, size: f32| {
+        div()
+            .id(id)
+            .flex_none()
+            .p_1p5()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(colors().hover))
+            // A press on a button isn't the start of a drag.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(svg().path(icon).size(px(size)).text_color(colors().text))
+    };
+    let play = div()
+        .id("pip-music-play")
+        .flex_none()
+        .size(px(32.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(colors().play)
+        .hover(|s| s.bg(colors().play_hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_player(|view, cx| view.toggle_pause(cx), cx))
+        .child(
+            svg()
+                .path(if song.paused {
+                    "icons/play.svg"
+                } else {
+                    "icons/pause.svg"
+                })
+                .size(px(16.))
+                .text_color(colors().play_icon),
+        );
+    let cover = div()
+        .flex_none()
+        .size(px(MUSIC_COVER))
+        .rounded_md()
+        .overflow_hidden()
+        .bg(colors().control)
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match song.cover {
+            Some(path) => d.child(
+                gpui::img(path)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            ),
+            None => d.child(
+                svg()
+                    .path("icons/music.svg")
+                    .size(px(24.))
+                    .text_color(colors().muted),
+            ),
+        });
+    div()
+        .absolute()
+        .inset_0()
+        .p_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(cover)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(div().text_sm().truncate().child(song.title))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(colors().muted)
+                                        .child(song.artist),
+                                ),
+                        )
+                        .child(
+                            button("pip-music-back", "icons/pip.svg", 12.)
+                                .on_click(on_player(|view, cx| view.exit_pip(cx), cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            button("pip-music-previous", "icons/skip-back.svg", 16.)
+                                .on_click(on_player(|view, cx| view.previous_chapter(cx), cx)),
+                        )
+                        .child(play)
+                        .child(
+                            button("pip-music-next", "icons/skip-forward.svg", 16.)
+                                .on_click(on_player(|view, cx| view.next_chapter(cx), cx)),
+                        )
+                        .child(
+                            button("pip-music-stop", "icons/stop.svg", 14.)
+                                .on_click(on_player(|view, cx| view.stop_by_user(cx), cx)),
+                        ),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,8 +870,12 @@ mod tests {
     #[test]
     fn stays_on_screen() {
         let area = size(px(1920.), px(1080.));
-        assert_eq!(clamp(150., 80., area), (150., 80.));
-        assert_eq!(clamp(5000., -500., area), (1920. - WIDTH, 0.));
+        assert_eq!(clamp(150., 80., area, Kind::Video), (150., 80.));
+        assert_eq!(clamp(5000., -500., area, Kind::Video), (1920. - WIDTH, 0.));
+        assert_eq!(
+            clamp(5000., 5000., area, Kind::Music),
+            (1920. - MUSIC_WIDTH, 1080. - MUSIC_HEIGHT)
+        );
     }
 
     #[test]
@@ -691,10 +892,10 @@ mod tests {
             area: Some((2560., 1400.)),
         };
         // Same monitor: kept, and clamped by the measured area.
-        let p = Placement::for_screen(Some(saved.clone()), &screen("left"));
+        let p = Placement::for_screen(Some(saved.clone()), &screen("left"), Kind::Video);
         assert_eq!((p.x, p.y), (2560. - WIDTH, 100.));
         // Another monitor: its bottom-right corner instead.
-        let p = Placement::for_screen(Some(saved), &screen("right"));
+        let p = Placement::for_screen(Some(saved), &screen("right"), Kind::Video);
         assert_eq!((p.x, p.y), (1920. - WIDTH - EDGE, 1080. - HEIGHT - EDGE));
         assert_eq!(p.display.as_deref(), Some("right"));
     }

@@ -9,19 +9,19 @@ use std::time::{Duration, Instant};
 use bloom_disc::overlay::OverlayUpdate;
 use bloom_disc::{
     ALIGNED_UNIT_SIZE, AudioTrack, Disc, DiscInfo, Event, Key, PlayerSettings, PlaylistInfo,
-    ReadOutcome, Region, SubtitleTrack, VideoTrack,
+    PlaylistUo, ReadOutcome, Region, SubtitleTrack, UoMask, VideoTrack,
 };
 
 use crate::StreamSink;
 use crate::overlay_schedule::OverlayScheduler;
 
 /// How often `EngineEvent::Position` is emitted during playback.
-const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 /// Units that failed to decrypt before playback is reported undecryptable:
 /// a scratch or two fails a few; a drive sending encrypted data fails all.
 const UNDECRYPTABLE_UNITS: u64 = 64;
 /// "Previous chapter" restarts the current one if this far into it.
-const RESTART_CHAPTER_AFTER: Duration = Duration::from_secs(3);
+pub(crate) const RESTART_CHAPTER_AFTER: Duration = Duration::from_secs(3);
 /// libbluray's title number for First Play.
 const FIRST_PLAY_TITLE: u32 = 0xFFFF;
 /// How long to wait for user input when libbluray has nothing to output.
@@ -80,7 +80,7 @@ impl PlaybackPosition {
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// Device node, ISO image, or BDMV folder.
+    /// Device node, ISO image, BDMV folder, or a media file (MKV, MP4…).
     pub source: PathBuf,
     /// User-provided libaacs `KEYDB.cfg`; `None` = libaacs default search path.
     pub keydb: Option<PathBuf>,
@@ -175,8 +175,46 @@ pub enum EngineEvent {
     /// with no menu graphics. Playing it with another region may help. Sent
     /// at most once.
     RegionWarning,
+    /// What the disc forbids the viewer to do now (seeking, skipping,
+    /// pausing, the menus...); sent when it changes.
+    Blocked(UoMask),
     /// The engine thread has exited.
     Stopped,
+}
+
+/// What the disc forbids, put together from the playlist playing, its
+/// play item and libbluray's own mask (Menu Call and Title Search).
+#[derive(Default)]
+struct UoState {
+    playlist: Option<PlaylistUo>,
+    item: u32,
+    title: UoMask,
+    sent: UoMask,
+}
+
+impl UoState {
+    /// Follow `event`; the mask now, if it's changed.
+    fn update(&mut self, event: &Event, disc: &mut Disc) -> Option<UoMask> {
+        match *event {
+            Event::Playlist(p) => {
+                self.playlist = disc.playlist_uo(p);
+                self.item = 0;
+            }
+            Event::PlayItem(i) => self.item = i,
+            Event::UoMaskChanged(bits) => self.title = UoMask::from_event(bits),
+            Event::PlaylistStop => self.playlist = None,
+            _ => return None,
+        }
+        let now = self
+            .playlist
+            .as_ref()
+            .map_or(UoMask::NONE, |p| p.at(self.item))
+            .union(self.title);
+        (now != self.sent).then(|| {
+            self.sent = now;
+            now
+        })
+    }
 }
 
 /// Streams of the clip that's playing.
@@ -225,16 +263,32 @@ impl Engine {
     }
 }
 
+/// How long stopping waits for the engine thread to finish.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // It finishes at its next read or event. A drive that's stopped
+        // answering can hold it in a read (or in libaacs talking to the
+        // drive) for good: then it's left to finish on its own, rather than
+        // freezing whoever's stopping it.
+        let deadline = Instant::now() + STOP_WAIT;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                tracing::warn!("engine thread not stopping (drive not responding?): leaving it");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = thread.join();
     }
 }
 
-type Emit = Arc<dyn Fn(EngineEvent) + Send + Sync>;
+pub(crate) type Emit = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
 fn run(
     config: EngineConfig,
@@ -242,6 +296,9 @@ fn run(
     commands: Receiver<Command>,
     emit: Emit,
 ) -> Result<(), String> {
+    if crate::file::is_media_file(&config.source) {
+        return crate::file::run(config, sink, commands, emit);
+    }
     let mut disc =
         Disc::open(&config.source, config.keydb.as_deref()).map_err(|e| e.to_string())?;
     let info = disc.info();
@@ -331,6 +388,7 @@ fn run(
     let mut region_reported = false;
     let mut paused = false;
     let mut playlist_info: Option<PlaylistInfo> = None;
+    let mut uo = UoState::default();
     let mut current_streams = Streams::default();
     // The viewer picked an audio stream (overrides language preference when
     // playing without menus).
@@ -585,6 +643,10 @@ fn run(
                             }
                         }
                     }
+                }
+                if let Some(mask) = uo.update(&event, &mut disc) {
+                    tracing::debug!(?mask, "user operations masked");
+                    emit(EngineEvent::Blocked(mask));
                 }
                 if let Event::Playlist(p) = event {
                     playlist_info = disc.playlist_info(p);

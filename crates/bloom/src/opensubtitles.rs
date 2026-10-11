@@ -12,7 +12,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 const BASE: &str = "https://api.opensubtitles.com/api/v1";
-/// Environment variable that overrides `[opensubtitles] api_key`.
+/// Environment variable that overrides `[opensubtitles] api_key` at run
+/// time; set when compiling, it builds the key into Bloom.
 pub const API_KEY_ENV: &str = "BLOOM_OPENSUBTITLES_API_KEY";
 
 /// One downloadable subtitle file from a search.

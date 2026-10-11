@@ -22,12 +22,13 @@ use super::overlay::{
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AUTO_REGION, AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig,
+    AUTO_REGION, AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig, Decryption,
     DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction, Language,
     MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
     UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
+use crate::mmbd;
 use crate::screenshot;
 use bloom_media::AudioDevice;
 
@@ -137,6 +138,7 @@ pub(super) const HDR_GAMUT: &str = "hdr-gamut";
 pub(super) const HDR_PROCESSING: &str = "hdr-processing";
 pub(super) const AUDIO_DEVICE: &str = "audio-device";
 pub(super) const AUDIO_TYPES: &str = "audio-types";
+pub(super) const VIDEO_TYPES: &str = "video-types";
 pub(super) const EXCLUSION_KIND: &str = "never-remember-kind";
 pub(super) const CLICK: &str = "click";
 pub(super) const DOUBLE_CLICK: &str = "double-click";
@@ -289,6 +291,8 @@ pub(super) struct PanelModel<'a> {
     /// How many audio files of each type the folders hold; `None` while
     /// first looking.
     pub audio_types: Option<&'a BTreeMap<String, usize>>,
+    /// The same for video files; `None` while counting.
+    pub video_types: Option<&'a BTreeMap<String, usize>>,
     pub integrations: &'a IntegrationsState,
     /// The ListenBrainz token field has keyboard focus.
     pub token_focused: bool,
@@ -311,6 +315,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         privacy,
         privacy_focused,
         audio_types,
+        video_types,
         integrations,
         token_focused,
         skip_fields,
@@ -837,6 +842,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         ),
                     ))
                     .child(setting_row(
+                        "song-notifications",
+                        t!("settings.song_notifications"),
+                        t!("settings.song_notifications_info"),
+                        switch(
+                            "song-notifications-switch",
+                            ui.song_notifications,
+                            |view, on, cx| {
+                                view.update_config(|c| c.interface.song_notifications = on, cx)
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
                         "fit-to-video",
                         t!("settings.fit_to_video"),
                         t!("settings.fit_to_video_info"),
@@ -925,32 +943,6 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ))
             }
             SettingsPage::Audio => d
-                .child(section_heading(t!("settings.library_section")))
-                .child(audio_folders(config, cx))
-                .when(!config.audio.folders.is_empty(), |d| {
-                    d.child(setting_row(
-                        "audio-types",
-                        t!("settings.audio_types"),
-                        t!("settings.audio_types_info"),
-                        audio_type_select(
-                            config,
-                            audio_types,
-                            open_select == Some(AUDIO_TYPES),
-                            cx,
-                        ),
-                    ))
-                })
-                .child(setting_row(
-                    "download-art",
-                    t!("settings.download_art"),
-                    t!("settings.download_art_info"),
-                    switch(
-                        "download-art-switch",
-                        config.audio.download_art,
-                        |view, on, cx| view.set_download_art(on, cx),
-                        cx,
-                    ),
-                ))
                 .child(section_heading(t!("settings.appearance")))
                 .child(setting_row(
                     "waveform",
@@ -978,6 +970,106 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         "normalise-switch",
                         config.audio.normalise,
                         |view, on, cx| view.set_normalise(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "pause-for-others",
+                    t!("settings.pause_for_others"),
+                    t!("settings.pause_for_others_info"),
+                    switch(
+                        "pause-for-others-switch",
+                        config.audio.pause_for_other_players,
+                        |view, on, cx| {
+                            view.update_config(|c| c.audio.pause_for_other_players = on, cx)
+                        },
+                        cx,
+                    ),
+                )),
+            SettingsPage::Library => d
+                .child(section_heading(t!("settings.library_videos")))
+                .child(folder_list(
+                    FolderList {
+                        id: "video-folders",
+                        add_id: "video-folder-add",
+                        remove_id: "video-folder-remove",
+                        title: t!("settings.video_folders"),
+                        info: t!("settings.video_folders_info"),
+                        add: t!("settings.video_folders_add"),
+                        none: t!("settings.video_folders_none"),
+                    },
+                    &config.video.folders,
+                    |view, cx| view.choose_video_folders(cx),
+                    |view, i, cx| view.remove_video_folder(i, cx),
+                    cx,
+                ))
+                .when(!config.video.folders.is_empty(), |d| {
+                    d.child(setting_row(
+                        "video-types",
+                        t!("settings.video_types"),
+                        t!("settings.video_types_info"),
+                        type_select(
+                            VIDEO_TYPES,
+                            &config.video.hidden_extensions,
+                            video_types,
+                            t!("settings.video_types_none_found"),
+                            |view, ext, cx| view.toggle_video_extension(ext, cx),
+                            open_select == Some(VIDEO_TYPES),
+                            cx,
+                        ),
+                    ))
+                    .child(setting_row(
+                        "download-video-info",
+                        t!("settings.download_video_info"),
+                        t!("settings.download_video_info_info"),
+                        switch(
+                            "download-video-info-switch",
+                            config.video.download_info,
+                            |view, on, cx| view.set_download_video_info(on, cx),
+                            cx,
+                        ),
+                    ))
+                })
+                .child(section_heading(t!("settings.library_audio")))
+                .child(folder_list(
+                    FolderList {
+                        id: "audio-folders",
+                        add_id: "audio-folder-add",
+                        remove_id: "audio-folder-remove",
+                        title: t!("settings.audio_folders"),
+                        info: t!("settings.audio_folders_info"),
+                        add: t!("settings.audio_folders_add"),
+                        none: t!("settings.audio_folders_none"),
+                    },
+                    &config.audio.folders,
+                    |view, cx| view.choose_audio_folders(cx),
+                    |view, i, cx| view.remove_audio_folder(i, cx),
+                    cx,
+                ))
+                .when(!config.audio.folders.is_empty(), |d| {
+                    d.child(setting_row(
+                        "audio-types",
+                        t!("settings.audio_types"),
+                        t!("settings.audio_types_info"),
+                        type_select(
+                            AUDIO_TYPES,
+                            &config.audio.hidden_extensions,
+                            audio_types,
+                            t!("settings.audio_types_none_found"),
+                            |view, ext, cx| view.toggle_audio_extension(ext, cx),
+                            open_select == Some(AUDIO_TYPES),
+                            cx,
+                        ),
+                    ))
+                })
+                .child(setting_row(
+                    "download-art",
+                    t!("settings.download_art"),
+                    t!("settings.download_art_info"),
+                    switch(
+                        "download-art-switch",
+                        config.audio.download_art,
+                        |view, on, cx| view.set_download_art(on, cx),
                         cx,
                     ),
                 )),
@@ -1193,7 +1285,39 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
                 .text_color(colors().muted)
                 .child(t!("keys.private_copy")),
         )
+        .child(div().h(px(1.)).bg(colors().border))
+        .child(makemkv_row(config, cx))
         .into_any_element()
+}
+
+/// "Decrypt with MakeMKV": its libmmbd in place of libaacs and libbdplus.
+fn makemkv_row(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let installed = mmbd::installed().is_some();
+    let wanted = config.decryption == Decryption::MakeMkv;
+    let (detail, colour): (SharedString, _) = if !installed {
+        (t!("keys.makemkv_not_installed").into(), colors().muted)
+    } else if wanted != mmbd::in_use() {
+        (t!("keys.makemkv_restart").into(), colors().highlight)
+    } else if mmbd::in_use() {
+        (t!("keys.makemkv_in_use").into(), colors().success)
+    } else {
+        (t!("keys.makemkv_off").into(), colors().muted)
+    };
+    let control = switch(
+        "decrypt-makemkv-switch",
+        installed && wanted,
+        |view, on, cx| view.set_decrypt_with_makemkv(on, cx),
+        cx,
+    );
+    setting_row_with_detail(
+        "decrypt-makemkv",
+        t!("keys.makemkv"),
+        t!("keys.makemkv_info"),
+        Some(div().text_color(colour).child(detail).into_any_element()),
+        div()
+            .when(!installed, |d| d.opacity(0.4).block_mouse_except_scroll())
+            .child(control),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1776,28 +1900,35 @@ fn add_button(
         .on_click(cx.listener(move |view, _, _, cx| on_add(view, cx)))
 }
 
-/// Settings → Audio → "Audio folders": the folders so far, and a button
-/// to choose more.
-fn audio_folders(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElement {
-    let add = add_button(
-        "audio-folder-add",
-        t!("settings.audio_folders_add"),
-        |view, cx| view.choose_audio_folders(cx),
-        cx,
-    );
+/// The strings and ids for a list of library folders (Settings → Library
+/// → "Video folders" / "Audio folders": the folders so far, and a button to
+/// choose more).
+struct FolderList {
+    id: &'static str,
+    add_id: &'static str,
+    remove_id: &'static str,
+    title: Cow<'static, str>,
+    info: Cow<'static, str>,
+    add: Cow<'static, str>,
+    none: Cow<'static, str>,
+}
+
+fn folder_list(
+    strings: FolderList,
+    folders: &[std::path::PathBuf],
+    on_add: fn(&mut PlayerView, &mut Context<PlayerView>),
+    on_remove: fn(&mut PlayerView, usize, &mut Context<PlayerView>),
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let add = add_button(strings.add_id, strings.add, on_add, cx);
     let header = div()
         .flex()
         .items_center()
         .justify_between()
         .gap_2()
-        .child(title_with_info(
-            "audio-folders",
-            t!("settings.audio_folders"),
-            t!("settings.audio_folders_info"),
-        ))
+        .child(title_with_info(strings.id, strings.title, strings.info))
         .child(add);
 
-    let folders = &config.audio.folders;
     let list = div()
         .flex()
         .flex_col()
@@ -1812,7 +1943,7 @@ fn audio_folders(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElem
                         .py_2()
                         .text_sm()
                         .text_color(colors().muted)
-                        .child(t!("settings.audio_folders_none")),
+                        .child(strings.none),
                 )
             } else {
                 d.children(folders.iter().enumerate().map(|(i, folder)| {
@@ -1832,11 +1963,11 @@ fn audio_folders(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElem
                                 .child(folder.display().to_string()),
                         )
                         .child(
-                            text_button(("audio-folder-remove", i), t!("common.remove"))
+                            text_button((strings.remove_id, i), t!("common.remove"))
                                 .text_sm()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.remove_audio_folder(i, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |view, _, _, cx| on_remove(view, i, cx)),
+                                ),
                         )
                 }))
             }
@@ -1851,15 +1982,18 @@ fn audio_folders(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElem
         .child(list)
 }
 
-/// Settings → Audio → "Show audio types": the types found in the audio
-/// folders, each with a tick; unticked ones are left out.
-fn audio_type_select(
-    config: &Config,
+/// Settings → Library → "Show video types" / "Show audio types": the
+/// types `found` in the folders (`None` while looking), each with a tick;
+/// unticked (`hidden`) ones are left out.
+fn type_select(
+    id: &'static str,
+    hidden: &[String],
     found: Option<&BTreeMap<String, usize>>,
+    none_found: Cow<'static, str>,
+    on_toggle: fn(&mut PlayerView, &str, &mut Context<PlayerView>),
     open: bool,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let hidden = &config.audio.hidden_extensions;
     let Some(found) = found else {
         return div()
             .text_color(colors().muted)
@@ -1874,7 +2008,7 @@ fn audio_type_select(
     if counts.is_empty() {
         return div()
             .text_color(colors().muted)
-            .child(t!("settings.audio_types_none_found"))
+            .child(none_found)
             .into_any_element();
     }
     let options: Vec<(SharedString, String, bool)> = counts
@@ -1902,17 +2036,16 @@ fn audio_type_select(
             .join(", ")
             .into()
     };
-    multi_select(AUDIO_TYPES, AUDIO_TYPES_W, label, &options, open, cx)
+    multi_select(id, AUDIO_TYPES_W, label, &options, open, on_toggle, cx)
 }
 
-/// A select whose options are each ticked or not: picking one toggles it
-/// and leaves the list open. `options` are (label, value, ticked).
 fn multi_select(
     id: &'static str,
     width: f32,
     label: SharedString,
     options: &[(SharedString, String, bool)],
     open: bool,
+    on_toggle: fn(&mut PlayerView, &str, &mut Context<PlayerView>),
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let button = div()
@@ -1972,9 +2105,7 @@ fn multi_select(
                         }),
                 )
                 .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.toggle_audio_extension(&value, cx)),
-                )
+                .on_click(cx.listener(move |view, _, _, cx| on_toggle(view, &value, cx)))
         });
         deferred(
             anchored()

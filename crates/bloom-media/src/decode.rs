@@ -13,8 +13,12 @@ use ffmpeg_next as ffmpeg;
 
 use crate::control::VideoControl;
 use crate::dovi;
+use crate::file::{self, Files};
 use crate::hw::{self, HwDevice};
 use crate::input::{Generation, Inbox, SegmentReader};
+
+/// [`Msg::Start`]'s `from` when nothing is to be discarded.
+pub(crate) const NO_SKIP: i64 = i64::MIN;
 
 /// FFmpeg I/O buffer size (multiple of the 6144-byte aligned unit).
 const IO_BUFFER: usize = 6144 * 16;
@@ -26,6 +30,9 @@ pub(crate) enum Msg<D> {
         generation: u64,
         decoder: D,
         time_base: Rational,
+        /// Discard what decodes before this (90 kHz): a file seek lands
+        /// on the key frame before where it was asked to go.
+        from: i64,
     },
     /// No stream of this kind until the next `Start`.
     Stop,
@@ -55,7 +62,7 @@ impl AudioSelection {
         self.0
             .store(pid.map_or(Self::NONE, i32::from), Ordering::Release);
     }
-    fn get(&self) -> i32 {
+    pub(crate) fn get(&self) -> i32 {
         self.0.load(Ordering::Acquire)
     }
 }
@@ -73,8 +80,22 @@ pub(crate) fn run(
     selection: Arc<AudioSelection>,
     out: Outputs,
     control: Arc<VideoControl>,
+    files: Arc<Files>,
 ) {
+    let hw = || {
+        control
+            .hardware_decoding()
+            .then(|| control.vaapi())
+            .flatten()
+    };
     loop {
+        // A file to play (or the same one, sought).
+        if let Some((request, generation)) = files.take(&latest) {
+            if !file::demux(request, generation, &latest, &selection, &out, hw(), &files) {
+                return;
+            }
+            continue;
+        }
         let generation = {
             let inbox = inbox.lock().unwrap_or_else(|e| e.into_inner());
             if inbox.is_closed() {
@@ -89,11 +110,7 @@ pub(crate) fn run(
         };
         match open(reader) {
             Ok(input) => {
-                let hw = control
-                    .hardware_decoding()
-                    .then(|| control.vaapi())
-                    .flatten();
-                if !demux_segment(input, generation, &latest, &selection, &out, hw) {
+                if !demux_segment(input, generation, &latest, &selection, &out, hw()) {
                     return; // decoder threads gone: shutting down
                 }
             }
@@ -113,7 +130,7 @@ fn open(reader: SegmentReader) -> Result<Input, ffmpeg::Error> {
     ffmpeg::format::input_from_stream(io, Some("bluray.m2ts"), Some(opts))
 }
 
-struct AudioStream {
+pub(crate) struct AudioStream {
     index: usize,
     pid: i32,
     time_base: Rational,
@@ -145,7 +162,7 @@ fn demux_segment(
     // Video.
     let mut video_index = None;
     if let Some(stream) = primary_video(&input) {
-        match start_video(&stream, generation, &out.video, hw) {
+        match start_video(&stream, generation, &out.video, hw, NO_SKIP) {
             Some(index) => video_index = index,
             None => return false,
         }
@@ -173,7 +190,7 @@ fn demux_segment(
 
         let wanted = selection.get();
         if selected.map(|(w, _)| w) != Some(wanted) {
-            let index = start_audio(&audio, wanted, best_audio, generation, &out.audio);
+            let index = start_audio(&audio, wanted, best_audio, generation, &out.audio, NO_SKIP);
             let Some(index) = index else { return false };
             selected = Some((wanted, index));
         }
@@ -198,7 +215,7 @@ fn demux_segment(
                 && video_index.is_none()
                 && stream.id() == PRIMARY_VIDEO_PID
             {
-                match start_video(&stream, generation, &out.video, hw) {
+                match start_video(&stream, generation, &out.video, hw, NO_SKIP) {
                     Some(i) => video_index = i,
                     None => return false,
                 }
@@ -239,15 +256,24 @@ impl AudioStream {
             parameters: s.parameters(),
         }
     }
+
+    /// A file's stream, chosen by its index rather than a PID.
+    pub(crate) fn by_index(s: &ffmpeg::format::stream::Stream<'_>) -> Self {
+        Self {
+            pid: s.index() as i32,
+            ..Self::of(s)
+        }
+    }
 }
 
 /// Start decoding `stream`. Returns `None` if the video thread is gone,
 /// else the stream index (if it can be decoded).
-fn start_video(
+pub(crate) fn start_video(
     stream: &ffmpeg::format::stream::Stream<'_>,
     generation: u64,
     tx: &SyncSender<Msg<decoder::Video>>,
     hw: Option<&HwDevice>,
+    from: i64,
 ) -> Option<Option<usize>> {
     match open_video(&stream.parameters(), hw) {
         Ok(decoder) => {
@@ -256,6 +282,7 @@ fn start_video(
                 generation,
                 decoder,
                 time_base: stream.time_base(),
+                from,
             };
             tx.send(msg).ok().map(|()| Some(stream.index()))
         }
@@ -268,12 +295,13 @@ fn start_video(
 
 /// Start decoding the wanted audio stream. Returns `None` if the audio thread
 /// is gone, else the chosen stream index (if any).
-fn start_audio(
+pub(crate) fn start_audio(
     streams: &[AudioStream],
     wanted: i32,
     best: Option<usize>,
     generation: u64,
     tx: &SyncSender<Msg<decoder::Audio>>,
+    from: i64,
 ) -> Option<Option<usize>> {
     let stream = match wanted {
         AudioSelection::NONE => None,
@@ -293,6 +321,7 @@ fn start_audio(
                 generation,
                 decoder,
                 time_base: stream.time_base,
+                from,
             };
             tx.send(msg).ok().map(|()| Some(stream.index))
         }

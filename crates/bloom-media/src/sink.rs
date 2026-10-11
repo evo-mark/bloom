@@ -1,10 +1,11 @@
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bloom_engine::StreamSink;
+use bloom_engine::{FileInfo, StreamSink};
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
@@ -12,6 +13,7 @@ use crate::audio::{AudioOutput, AudioQueue};
 use crate::clock::Clock;
 use crate::control::VideoControl;
 use crate::decode::{self, AudioSelection, Outputs};
+use crate::file::{self, Files, Request};
 use crate::input::{self, Chunk, Generation};
 use crate::secondary::Secondary;
 use crate::{audio_decode, video};
@@ -50,6 +52,9 @@ pub struct FfmpegSink {
     /// Secondary audio file being mixed in (decoder thread lives here).
     secondary: Option<Secondary>,
     paused: Arc<AtomicBool>,
+    /// File requests for the demux thread, and the file playing.
+    files: Arc<Files>,
+    file: Option<PathBuf>,
     threads: Vec<JoinHandle<()>>,
     /// Dropped last, after the threads feeding it have stopped.
     output: Option<AudioOutput>,
@@ -84,6 +89,7 @@ impl FfmpegSink {
         let selection = Arc::new(AudioSelection::default());
         let video_pts = Arc::new(AtomicI64::new(-1));
         let paused = Arc::new(AtomicBool::new(false));
+        let files = Arc::new(Files::default());
         let (video_tx, video_rx) = std::sync::mpsc::sync_channel(VIDEO_PACKETS);
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(AUDIO_PACKETS);
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(FRAME_QUEUE);
@@ -96,13 +102,17 @@ impl FfmpegSink {
         };
         let threads = vec![
             spawn("bloom-demux", {
-                let (latest, selection, control) =
-                    (latest.clone(), selection.clone(), control.clone());
+                let (latest, selection, control, files) = (
+                    latest.clone(),
+                    selection.clone(),
+                    control.clone(),
+                    files.clone(),
+                );
                 let out = Outputs {
                     video: video_tx,
                     audio: audio_tx,
                 };
-                Box::new(move || decode::run(inbox, latest, selection, out, control))
+                Box::new(move || decode::run(inbox, latest, selection, out, control, files))
             })?,
             spawn("bloom-video", {
                 let latest = latest.clone();
@@ -140,9 +150,26 @@ impl FfmpegSink {
             audio,
             secondary: None,
             paused,
+            files,
+            file: None,
             threads,
             output,
         })
+    }
+
+    /// Play the file at `path` from `start`, dropping what's queued.
+    fn request_file(&mut self, path: PathBuf, start: Duration) {
+        self.set_paused(false);
+        let generation = self.files.ask(Request { path, start }, &self.latest);
+        self.video_pts.store(-1, Ordering::Release);
+        if let Some(audio) = &self.audio {
+            audio.clear(generation);
+        }
+        // Wakes the demux thread if it's waiting for data (the file had
+        // ended); if the queue's full of these, one's already waiting.
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(Chunk::Flush);
+        }
     }
 }
 
@@ -228,6 +255,23 @@ impl StreamSink for FfmpegSink {
 
     fn pts(&self) -> Option<i64> {
         presentation_pts(self.audio.as_deref(), &self.video_pts)
+    }
+
+    fn open_file(&mut self, path: &Path, start: Duration) -> Result<FileInfo, String> {
+        let info = file::probe(path)?;
+        self.file = Some(path.to_path_buf());
+        self.request_file(path.to_path_buf(), start);
+        Ok(info)
+    }
+
+    fn seek_file(&mut self, to: Duration) {
+        if let Some(path) = self.file.clone() {
+            self.request_file(path, to);
+        }
+    }
+
+    fn file_ended(&self) -> bool {
+        self.files.has_ended(&self.latest)
     }
 
     fn clock(&self) -> Option<bloom_engine::PtsClock> {

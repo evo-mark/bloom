@@ -25,6 +25,8 @@ pub(crate) fn run(
     queue: Option<Arc<AudioQueue>>,
 ) {
     let mut current: Option<(u64, decoder::Audio, Rational)> = None;
+    // Audio before this (90 kHz) is discarded: see `Msg::Start`.
+    let mut from = crate::decode::NO_SKIP;
     let mut resampler = Resampler::default();
     let mut decoded = ffmpeg::frame::Audio::empty();
 
@@ -35,7 +37,9 @@ pub(crate) fn run(
                 generation,
                 decoder,
                 time_base,
+                from: skip,
             } => {
+                from = skip;
                 // New stream (segment start or track change): drop audio of
                 // the previous one.
                 queue.clear(generation);
@@ -61,6 +65,9 @@ pub(crate) fn run(
                     let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
                         continue;
                     };
+                    if to_90k(pts, *time_base) < from {
+                        continue;
+                    }
                     let samples = match resampler.run(&mut decoded, queue.format()) {
                         Ok(s) => s,
                         Err(e) => {
