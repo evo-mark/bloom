@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bloom_disc::AudioTrack;
+use bloom_disc::{AudioTrack, SubtitleTrack};
 
 /// Reads the presentation clock: the 90 kHz PTS currently on screen/heard.
 pub type PtsClock = std::sync::Arc<dyn Fn() -> Option<i64> + Send + Sync>;
@@ -96,6 +96,11 @@ pub struct FileInfo {
     /// Chapter start times.
     pub chapters: Vec<Duration>,
     pub audio: Vec<AudioTrack>,
+    /// Its subtitle streams; their `pid` is the stream's index.
+    pub subtitles: Vec<SubtitleTrack>,
+    /// The subtitle tracks marked "forced" (by number): the lines to read
+    /// when the film's in your language (signs, other languages spoken).
+    pub forced_subtitles: Vec<u32>,
     /// The stream timestamp (90 kHz) of file time 0.
     pub start_pts: i64,
 }

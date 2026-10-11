@@ -157,6 +157,12 @@ impl FfmpegSink {
         })
     }
 
+    /// Where a media file's subtitles go, as they're decoded (a little
+    /// ahead of playback). Called from the demux thread.
+    pub fn on_subtitles(&self, f: impl Fn(crate::SubtitleEvent) + Send + 'static) {
+        self.files.set_on_subtitle(Box::new(f));
+    }
+
     /// Play the file at `path` from `start`, dropping what's queued.
     fn request_file(&mut self, path: PathBuf, start: Duration) {
         self.set_paused(false);

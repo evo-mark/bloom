@@ -42,6 +42,9 @@ pub struct Film {
     pub year: Option<u32>,
     pub overview: Option<String>,
     pub poster: Option<PathBuf>,
+    /// When it was put in the folder (its modification time, seconds
+    /// since 1970).
+    pub added: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +55,8 @@ pub struct Show {
     pub year: Option<u32>,
     pub overview: Option<String>,
     pub poster: Option<PathBuf>,
+    /// When its newest episode was put in the folder (seconds since 1970).
+    pub added: i64,
     /// By number; specials (0) last.
     pub seasons: Vec<Season>,
 }
@@ -114,6 +119,17 @@ struct FoundFile {
     parsed: Parsed,
     /// A show's own folder (for its poster), if it has one.
     show_folder: Option<PathBuf>,
+    /// Its modification time (seconds since 1970).
+    added: i64,
+}
+
+/// When `path` was last changed (seconds since 1970), else 0.
+fn modified(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
 /// The video files and Blu-ray folders in `folders`, leaving out the types
@@ -140,6 +156,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, hidden: &[String], found: &mut Ve
             path: dir.to_path_buf(),
             parsed,
             show_folder: None,
+            added: modified(dir),
         });
         return;
     }
@@ -166,10 +183,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, hidden: &[String], found: &mut Ve
         let show_folder = matches!(parsed, Parsed::Episode { .. })
             .then(|| show_folder(&path, root))
             .flatten();
+        let added = modified(&path);
         found.push(FoundFile {
             path,
             parsed,
             show_folder,
+            added,
         });
     }
 }
@@ -239,6 +258,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                     year: info.as_ref().and_then(|i| i.year).or(*year),
                     overview: info.and_then(|i| i.overview),
                     poster,
+                    added: file.added,
                 });
             }
             Parsed::Episode {
@@ -253,7 +273,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                     Some(y) => format!("{}-{y}", squash(show)),
                     None => squash(show),
                 };
-                let (_, episodes) = shows.entry(key.clone()).or_insert_with(|| {
+                let (show_entry, episodes) = shows.entry(key.clone()).or_insert_with(|| {
                     let poster = file
                         .show_folder
                         .as_deref()
@@ -264,10 +284,12 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                         year: *year,
                         overview: None,
                         poster,
+                        added: 0,
                         seasons: Vec::new(),
                     };
                     (show, Vec::new())
                 });
+                show_entry.added = show_entry.added.max(file.added);
                 episodes.push((
                     *season,
                     Episode {

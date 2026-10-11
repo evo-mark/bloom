@@ -39,21 +39,52 @@ fn decode(ts: Vec<u8>, width: u32) -> Result<Option<VideoFrame>, ffmpeg::Error> 
     };
     let index = stream.index();
     let time_base = stream.time_base();
+    let mut decoder = key_frame_decoder(&stream)?;
+    first_frame(
+        &mut input,
+        &mut decoder,
+        index,
+        time_base,
+        width,
+        usize::MAX,
+    )
+}
+
+/// A decoder for one frame, as soon as possible: no frame threading (it
+/// adds a frame of delay per thread), and only key frames (they decode on
+/// their own).
+fn key_frame_decoder(
+    stream: &ffmpeg::format::stream::Stream<'_>,
+) -> Result<ffmpeg::decoder::Video, ffmpeg::Error> {
     let mut ctx = codec::Context::from_parameters(stream.parameters())?;
-    // One frame, as soon as possible: no frame threading (it adds a frame
-    // of delay per thread), and only key frames (they decode on their own).
     ctx.set_threading(threading::Config {
         kind: threading::Type::Slice,
         count: 0,
     });
     let mut decoder = ctx.decoder();
     decoder.skip_frame(Discard::NonKey);
-    let mut decoder = decoder.video()?;
+    decoder.video()
+}
 
+/// The first frame of stream `index` read from `input` (looking at no
+/// more than `most` of its packets), scaled to `width`.
+fn first_frame(
+    input: &mut ffmpeg::format::context::Input,
+    decoder: &mut ffmpeg::decoder::Video,
+    index: usize,
+    time_base: ffmpeg::Rational,
+    width: u32,
+    most: usize,
+) -> Result<Option<VideoFrame>, ffmpeg::Error> {
     let mut frame = ffmpeg::frame::Video::empty();
+    let mut seen = 0;
     for (s, packet) in input.packets() {
         if s.index() != index {
             continue;
+        }
+        seen += 1;
+        if seen > most {
+            return Ok(None);
         }
         if decoder.send_packet(&packet).is_err() {
             continue;
@@ -67,6 +98,64 @@ fn decode(ts: Vec<u8>, width: u32) -> Result<Option<VideoFrame>, ffmpeg::Error> 
         return scale(&frame, time_base, width).map(Some);
     }
     Ok(None)
+}
+
+/// Thumbnails of a media file (MKV, MP4…), read with a handle of its own.
+pub struct FileThumbnails {
+    input: ffmpeg::format::context::Input,
+    decoder: ffmpeg::decoder::Video,
+    index: usize,
+    time_base: ffmpeg::Rational,
+    /// The file's start, in microseconds.
+    start_us: i64,
+}
+
+impl FileThumbnails {
+    /// Video packets read after a seek before giving up on a position.
+    const MOST_PACKETS: usize = 300;
+
+    /// `None` if the file can't be read or has no video.
+    pub fn open(path: &std::path::Path) -> Option<Self> {
+        let input = ffmpeg::format::input(path)
+            .inspect_err(|e| tracing::debug!(error = %e, "thumbnails unavailable"))
+            .ok()?;
+        let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+        let (index, time_base) = (stream.index(), stream.time_base());
+        let decoder = key_frame_decoder(&stream).ok()?;
+        // SAFETY: a valid, open format context.
+        let start = unsafe { (*input.as_ptr()).start_time };
+        let start_us = if start == ffmpeg::ffi::AV_NOPTS_VALUE {
+            0
+        } else {
+            start.max(0)
+        };
+        Some(Self {
+            input,
+            decoder,
+            index,
+            time_base,
+            start_us,
+        })
+    }
+
+    /// The key frame at or before `time` (from the start of the file),
+    /// `width` pixels wide.
+    pub fn grab(&mut self, time: std::time::Duration, width: u32) -> Option<VideoFrame> {
+        let ts = self.start_us + i64::try_from(time.as_micros()).ok()?;
+        self.input.seek(ts, ..ts + 1).ok()?;
+        self.decoder.flush();
+        first_frame(
+            &mut self.input,
+            &mut self.decoder,
+            self.index,
+            self.time_base,
+            width,
+            Self::MOST_PACKETS,
+        )
+        .inspect_err(|e| tracing::debug!(error = %e, "thumbnail decode failed"))
+        .ok()
+        .flatten()
+    }
 }
 
 fn scale(

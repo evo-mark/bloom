@@ -18,7 +18,7 @@ use bloom_engine::{
     StartMode, StreamSink, Streams, is_media_file,
 };
 use bloom_media::{
-    AudioDevice, FfmpegSink, MusicPlayer, SongId, VideoControl, VideoFrame, waveform,
+    AudioDevice, FfmpegSink, MusicPlayer, SongId, SubtitleEvent, VideoControl, VideoFrame, waveform,
 };
 use gpui::{
     AnyElement, AnyWindowHandle, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton,
@@ -32,6 +32,7 @@ use super::app_menu::{self, RecentItem};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
+use super::file_subs::FileSubtitles;
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::framing::{self, AspectRatio, AutoCrop, Crop, CropMode};
 use super::hover::{self, HoverFilter};
@@ -40,7 +41,7 @@ use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
     SubtitlePick, language_name,
 };
-use super::music;
+use super::music::{self, SearchBox};
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
@@ -68,7 +69,7 @@ use super::{insert_prompt, play_prompt};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
-    RestartPlayback, SKIP_SECS, ScrollAction, Theme, UnlockDrive, WhilePlaying,
+    RestartPlayback, SKIP_SECS, ScrollAction, Theme, UnlockDrive, VideoSort, WhilePlaying,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
@@ -436,6 +437,10 @@ pub struct PlayerView {
     /// name, albums by title), and its focus.
     music_search: String,
     music_search_focus: FocusHandle,
+    /// The Videos page's search, and where its list is scrolled to.
+    videos_search: String,
+    videos_search_focus: FocusHandle,
+    videos_scroll: gpui::ScrollHandle,
     /// The Music tab's items in order, and what they were sorted and
     /// filtered for (view, sort, snapshot, search): worked out again only
     /// when one changes.
@@ -472,6 +477,9 @@ pub struct PlayerView {
     /// Watches for that while a disc loads.
     _load_watch: Option<Task<()>>,
     _frames: Option<Task<()>>,
+    /// Subtitles inside the playing file, as they're decoded.
+    file_subs: FileSubtitles,
+    _file_subs: Option<Task<()>>,
     /// Decoded frames around now, shown against `pts_clock`.
     frames: FrameQueue<VideoImage>,
     /// The sink's presentation clock (audio-driven).
@@ -719,6 +727,9 @@ impl PlayerView {
             library_status: LibraryStatus::default(),
             music_search: String::new(),
             music_search_focus: cx.focus_handle(),
+            videos_search: String::new(),
+            videos_search_focus: cx.focus_handle(),
+            videos_scroll: gpui::ScrollHandle::new(),
             music_order: None,
             music_nav: Default::default(),
             song: None,
@@ -736,6 +747,8 @@ impl PlayerView {
             engine_heard: Instant::now(),
             _load_watch: None,
             _frames: None,
+            file_subs: FileSubtitles::default(),
+            _file_subs: None,
             frames: FrameQueue::default(),
             pts_clock: None,
             refresh: Refresh::default(),
@@ -807,6 +820,26 @@ impl PlayerView {
         ) {
             Ok(mut sink) => {
                 sink.set_volume(self.config.audio.gain());
+                let (subs_tx, subs_rx) = async_channel::unbounded::<SubtitleEvent>();
+                sink.on_subtitles(move |event| {
+                    let _ = subs_tx.try_send(event);
+                });
+                self._file_subs = Some(cx.spawn(async move |this, cx| {
+                    while let Ok(event) = subs_rx.recv().await {
+                        let alive = this.update(cx, |view, cx| {
+                            let gone = match event {
+                                SubtitleEvent::Reset => view.file_subs.clear(),
+                                SubtitleEvent::Cue(cue) => view.file_subs.add(cue),
+                            };
+                            for image in gone {
+                                cx.drop_image(image, None);
+                            }
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                }));
                 self.pts_clock = sink.clock();
                 Box::new(sink)
             }
@@ -2920,10 +2953,13 @@ impl PlayerView {
         }];
         choices.extend(self.streams.subtitles.iter().map(|t| SubtitleChoice {
             label: language_name(&t.language).into(),
-            detail: Some(if t.text {
-                format!("#{} · {}", t.number, t!("media.text")).into()
-            } else {
-                format!("#{}", t.number).into()
+            // A file's track's own name tells same-language tracks apart.
+            detail: Some(match &t.title {
+                Some(title) => format!("#{} · {title}", t.number).into(),
+                None if t.text && !self.playing_file() => {
+                    format!("#{} · {}", t.number, t!("media.text")).into()
+                }
+                None => format!("#{}", t.number).into(),
             }),
             checked: disc_on && self.nav.pg_stream == Some(t.number),
             pick: SubtitlePick::Disc(t.number),
@@ -3238,13 +3274,15 @@ impl PlayerView {
     /// The external subtitle line for a picture `frame_h` tall, raised by
     /// `lift` (to clear the controller).
     fn external_cue(&self, frame_h: f32, lift: f32) -> Option<impl IntoElement + use<>> {
-        if !self.external_active {
-            return None;
-        }
-        let text = self
-            .external_subs
-            .as_ref()?
-            .text_at(self.playback_time()?)?;
+        let text = if self.external_active {
+            self.external_subs
+                .as_ref()?
+                .text_at(self.playback_time()?)?
+        } else {
+            self.file_subs
+                .at(self.file_subtitle_stream()?, self.playback_time()?)
+                .text?
+        };
         let size = (frame_h * 0.045).max(if frame_h < 400.0 { 10.0 } else { 14.0 });
         Some(
             div()
@@ -3272,6 +3310,50 @@ impl PlayerView {
                         ),
                 ),
         )
+    }
+
+    /// The playing file's subtitle stream that's showing (its index), if
+    /// one is.
+    fn file_subtitle_stream(&self) -> Option<usize> {
+        if self.external_active || !self.nav.pg_enabled || !self.playing_file() {
+            return None;
+        }
+        let n = self.nav.pg_stream?;
+        let track = self.streams.subtitles.iter().find(|t| t.number == n)?;
+        Some(usize::from(track.pid))
+    }
+
+    /// The playing file's picture subtitles due now, on the picture at
+    /// `place` (in the showing part's coordinates, `within` tall), raised
+    /// by `lift`.
+    fn file_subtitle_pictures(
+        &self,
+        place: framing::Rect,
+        lift: f32,
+        within: f32,
+    ) -> Vec<impl IntoElement + use<>> {
+        let Some((stream, t)) = self.file_subtitle_stream().zip(self.playback_time()) else {
+            return Vec::new();
+        };
+        let Some(((cw, ch), parts)) = self.file_subs.at(stream, t).pictures else {
+            return Vec::new();
+        };
+        let (sx, sy) = (place.w / cw.max(1.0), place.h / ch.max(1.0));
+        parts
+            .iter()
+            .map(|p| {
+                let (w, h) = (p.w * sx, p.h * sy);
+                // Kept in the part showing (a bar may be cropped away), and
+                // above the controller.
+                let y = (place.y + p.y * sy).min(within - h).max(0.0) - lift;
+                img(p.image.clone())
+                    .absolute()
+                    .left(px(place.x + p.x * sx))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+            })
+            .collect()
     }
 
     /// The seek bar's width, as last laid out.
@@ -3311,9 +3393,6 @@ impl PlayerView {
     /// Start a thumbnail worker for a newly playing playlist (or keep the
     /// current one if it's the same playlist).
     fn start_previews(&mut self, info: &PlaylistInfo, cx: &mut Context<Self>) {
-        if self.playing_file() {
-            return; // previews are read from discs
-        }
         if self
             .previews
             .as_ref()
@@ -3326,14 +3405,20 @@ impl PlayerView {
             return;
         };
         let (tx, rx) = async_channel::unbounded();
-        let Some(worker) = Thumbnailer::start(
-            &source,
-            keys::active(self.config.keydb.as_deref()),
-            info.playlist,
-            move |time, frame| {
-                let _ = tx.try_send((time, frame));
-            },
-        ) else {
+        let on_result = move |time, frame| {
+            let _ = tx.try_send((time, frame));
+        };
+        let worker = if self.playing_file() {
+            Thumbnailer::start_file(&source, info.playlist, on_result)
+        } else {
+            Thumbnailer::start(
+                &source,
+                keys::active(self.config.keydb.as_deref()),
+                info.playlist,
+                on_result,
+            )
+        };
+        let Some(worker) = worker else {
             return;
         };
         let results = cx.spawn(async move |this, cx| {
@@ -3724,12 +3809,35 @@ impl PlayerView {
         self.videos.shows.iter().find(|s| &s.key == key)
     }
 
-    fn videos_model(&self) -> VideosModel {
+    fn videos_model(&self, window: &Window) -> VideosModel {
         let show = self
             .videos_show
             .as_ref()
             .and_then(|key| self.videos.shows.iter().position(|s| &s.key == key));
+        let interface = &self.config.interface;
+        let sort = match self.videos_tab {
+            VideosTab::Films => interface.films_sort,
+            VideosTab::Tv => interface.shows_sort,
+        };
+        let search = music::Search::new(&self.videos_search);
+        let watched: videos::Watched = self
+            .recent
+            .entries()
+            .iter()
+            .map(|e| (e.source.clone(), e.last_played))
+            .collect();
+        let order = match self.videos_tab {
+            VideosTab::Films => videos::film_order(&self.videos.films, sort, &search, &watched),
+            VideosTab::Tv => videos::show_order(&self.videos.shows, sort, &search, &watched),
+        };
         VideosModel {
+            order,
+            sort,
+            sort_open: self.open_select == Some(videos::VIDEOS_SORT),
+            search: self.videos_search.clone().into(),
+            search_focus: self.videos_search_focus.clone(),
+            search_focused: self.videos_search_focus.is_focused(window),
+            scroll: self.videos_scroll.clone(),
             library: self.videos.clone(),
             tab: self.videos_tab,
             layout: self.config.interface.videos_layout,
@@ -3771,6 +3879,23 @@ impl PlayerView {
         self.videos_tab = tab;
         self.videos_show = None;
         cx.notify();
+    }
+
+    /// The Videos page's order for the films or the shows.
+    pub(super) fn set_videos_sort(
+        &mut self,
+        tab: VideosTab,
+        sort: VideoSort,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(
+            |c| match tab {
+                VideosTab::Films => c.interface.films_sort = sort,
+                VideosTab::Tv => c.interface.shows_sort = sort,
+            },
+            cx,
+        );
+        self.videos_scroll.set_offset(gpui::Point::default());
     }
 
     pub(super) fn set_videos_layout(&mut self, layout: MusicLayout, cx: &mut Context<Self>) {
@@ -4146,39 +4271,68 @@ impl PlayerView {
         order
     }
 
-    /// A key press in the Music tab's search field. Esc empties it (or,
-    /// when it's empty, leaves it); Enter leaves it.
-    pub(super) fn music_search_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let before = self.music_search.clone();
+    fn search_text(&mut self, which: SearchBox) -> &mut String {
+        match which {
+            SearchBox::Music => &mut self.music_search,
+            SearchBox::Videos => &mut self.videos_search,
+        }
+    }
+
+    /// The search changed: back to the top of what it finds.
+    fn search_changed(&mut self, which: SearchBox) {
+        match which {
+            SearchBox::Music => self.music_nav.scroll_to_top(),
+            SearchBox::Videos => self.videos_scroll.set_offset(gpui::Point::default()),
+        }
+    }
+
+    /// A key press in a page's search field. Esc empties it (or, when it's
+    /// empty, leaves it); Enter leaves it.
+    pub(super) fn search_key(
+        &mut self,
+        which: SearchBox,
+        ev: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.search_text(which).clone();
         if ev.keystroke.key == "escape" {
-            if self.music_search.is_empty() {
+            if before.is_empty() {
                 self.refocus_player = true;
             } else {
-                self.music_search.clear();
+                self.search_text(which).clear();
             }
         } else {
             let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
-            match edit_query(&mut self.music_search, ev, clipboard) {
+            match edit_query(self.search_text(which), ev, clipboard) {
                 Some(true) => self.refocus_player = true,
                 Some(false) => {}
                 None => return,
             }
         }
-        if self.music_search != before {
-            self.music_nav.scroll_to_top();
+        if *self.search_text(which) != before {
+            self.search_changed(which);
         }
         cx.stop_propagation();
         cx.notify();
     }
 
-    pub(super) fn focus_music_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.music_search_focus, cx);
+    pub(super) fn focus_search(
+        &mut self,
+        which: SearchBox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = match which {
+            SearchBox::Music => &self.music_search_focus,
+            SearchBox::Videos => &self.videos_search_focus,
+        };
+        window.focus(focus, cx);
         cx.notify();
     }
 
-    pub(super) fn clear_music_search(&mut self, cx: &mut Context<Self>) {
-        self.music_search.clear();
-        self.music_nav.scroll_to_top();
+    pub(super) fn clear_search(&mut self, which: SearchBox, cx: &mut Context<Self>) {
+        self.search_text(which).clear();
+        self.search_changed(which);
         cx.notify();
     }
 
@@ -5905,6 +6059,10 @@ impl PlayerView {
         self.secondary = None;
         self.external_subs = None;
         self.external_active = false;
+        self._file_subs = None;
+        for image in self.file_subs.clear() {
+            cx.drop_image(image, None);
+        }
         self.media_menu = None;
         self.controls.pinned = false;
         self.clock = None;
@@ -6659,6 +6817,7 @@ impl PlayerView {
             keep_within: Some(visible.h),
         };
         let layers = self.overlay_layers(menus_and_subtitles);
+        let pictures = self.file_subtitle_pictures(place, lift, visible.h);
         let cue = self.external_cue(visible.h, lift);
 
         div()
@@ -6690,7 +6849,8 @@ impl PlayerView {
                     .h(px(visible.h))
                     .overflow_hidden()
                     .children(video)
-                    .children(layers),
+                    .children(layers)
+                    .children(pictures),
             )
             .child(
                 div()
@@ -7488,7 +7648,7 @@ impl Render for PlayerView {
                                         } else if self.sidebar_item == SidebarItem::Recent {
                                             d.child(recent::page(self.recent_model(), cx))
                                         } else if self.sidebar_item == SidebarItem::Videos {
-                                            d.child(videos::page(self.videos_model(), cx))
+                                            d.child(videos::page(self.videos_model(window), cx))
                                         } else {
                                             d.child(self.empty_state(cx).into_any_element())
                                         }

@@ -11,11 +11,16 @@ use gpui::{AnyElement, Context, ObjectFit, SharedString, div, img, prelude::*, p
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::music::layout_toggle;
+use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
+use super::settings::select_sized;
 use super::theme::colors;
-use crate::config::MusicLayout;
+use crate::config::{MusicLayout, VideoSort};
 use crate::videos::{Episode, Film, Library, Show};
+
+/// Identifies the sort select's option list.
+pub(super) const VIDEOS_SORT: &str = "videos-sort";
+const SORT_W: f32 = 190.;
 
 /// Space either side of the content.
 const PAD: f32 = 24.;
@@ -57,6 +62,85 @@ pub(super) struct VideosModel {
     pub scanning: bool,
     pub no_folders: bool,
     pub progress: HashMap<PathBuf, Progress>,
+    /// The tab's films or shows to show, in order (indexes into
+    /// `library.films` or `library.shows`).
+    pub order: Vec<usize>,
+    /// The tab's order.
+    pub sort: VideoSort,
+    pub sort_open: bool,
+    pub search: SharedString,
+    pub search_focus: gpui::FocusHandle,
+    pub search_focused: bool,
+    pub scroll: gpui::ScrollHandle,
+}
+
+/// When each video was last watched (seconds since 1970), by path.
+pub(super) type Watched = HashMap<PathBuf, u64>;
+
+/// The films matching `search`, in `sort` order (indexes into `films`,
+/// which come A to Z).
+pub(super) fn film_order(
+    films: &[Film],
+    sort: VideoSort,
+    search: &Search,
+    watched: &Watched,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..films.len())
+        .filter(|&i| search.matches(&films[i].title))
+        .collect();
+    let last_watched = |f: &Film| watched.get(&f.path).copied();
+    match sort {
+        VideoSort::AToZ => {}
+        VideoSort::ZToA => order.reverse(),
+        // Stable: equals stay A to Z.
+        VideoSort::RecentlyAdded => order.sort_by_key(|&i| std::cmp::Reverse(films[i].added)),
+        VideoSort::Year => order.sort_by_key(|&i| std::cmp::Reverse(films[i].year)),
+        VideoSort::RecentlyWatched => {
+            order.sort_by_key(|&i| std::cmp::Reverse(last_watched(&films[i])))
+        }
+    }
+    order
+}
+
+/// The shows matching `search`, in `sort` order (indexes into `shows`,
+/// which come A to Z). A show was last watched when any episode was.
+pub(super) fn show_order(
+    shows: &[Show],
+    sort: VideoSort,
+    search: &Search,
+    watched: &Watched,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..shows.len())
+        .filter(|&i| search.matches(&shows[i].name))
+        .collect();
+    let last_watched = |s: &Show| {
+        s.seasons
+            .iter()
+            .flat_map(|season| &season.episodes)
+            .filter_map(|e| watched.get(&e.path).copied())
+            .max()
+    };
+    match sort {
+        VideoSort::AToZ => {}
+        VideoSort::ZToA => order.reverse(),
+        VideoSort::RecentlyAdded => order.sort_by_key(|&i| std::cmp::Reverse(shows[i].added)),
+        VideoSort::Year => order.sort_by_key(|&i| std::cmp::Reverse(shows[i].year)),
+        VideoSort::RecentlyWatched => {
+            order.sort_by_cached_key(|&i| std::cmp::Reverse(last_watched(&shows[i])))
+        }
+    }
+    order
+}
+
+fn sort_label(sort: VideoSort) -> SharedString {
+    match sort {
+        VideoSort::AToZ => t!("music.sort.a_z"),
+        VideoSort::ZToA => t!("music.sort.z_a"),
+        VideoSort::RecentlyAdded => t!("music.sort.recently_added"),
+        VideoSort::Year => t!("music.sort.year"),
+        VideoSort::RecentlyWatched => t!("videos.sort.recently_watched"),
+    }
+    .into()
 }
 
 pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
@@ -67,6 +151,20 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
         VideosTab::Films => model.library.films.len(),
         VideosTab::Tv => model.library.shows.len(),
     };
+    let placeholder = match model.tab {
+        VideosTab::Films => t!("videos.search_films"),
+        VideosTab::Tv => t!("videos.search_shows"),
+    };
+    let tab = model.tab;
+    let sort = select_sized(
+        VIDEOS_SORT,
+        SORT_W,
+        &VideoSort::ALL.map(|s| (sort_label(s), s)),
+        model.sort,
+        model.sort_open,
+        move |view, sort, cx| view.set_videos_sort(tab, sort, cx),
+        cx,
+    );
     let header = div()
         .flex_none()
         .flex()
@@ -76,6 +174,16 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
         .pt_4()
         .pb_3()
         .child(tabs(&model, cx))
+        .when(count > 0, |d| {
+            d.child(search_field(
+                SearchBox::Videos,
+                placeholder.into(),
+                &model.search,
+                &model.search_focus,
+                model.search_focused,
+                cx,
+            ))
+        })
         .child(div().flex_1())
         .when(model.scanning, |d| {
             d.child(
@@ -85,6 +193,7 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
                     .child(t!("videos.looking")),
             )
         })
+        .when(count > 0, |d| d.child(sort))
         .child(layout_toggle(
             "videos",
             model.layout,
@@ -108,23 +217,29 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
             }
         };
         empty(message, None, cx)
+    } else if model.order.is_empty() {
+        let search = model.search.to_string();
+        let message = match model.tab {
+            VideosTab::Films => t!("videos.no_matching_films", search = search),
+            VideosTab::Tv => t!("videos.no_matching_shows", search = search),
+        };
+        empty(message, None, cx)
     } else {
+        let library = &model.library;
         let items: Vec<AnyElement> = match model.tab {
             VideosTab::Films => model
-                .library
-                .films
+                .order
                 .iter()
-                .enumerate()
+                .filter_map(|&i| Some((i, library.films.get(i)?)))
                 .map(|(i, film)| {
                     let progress = model.progress.get(&film.path).copied().unwrap_or_default();
                     film_item(i, film, progress, model.layout, cx)
                 })
                 .collect(),
             VideosTab::Tv => model
-                .library
-                .shows
+                .order
                 .iter()
-                .enumerate()
+                .filter_map(|&i| Some((i, library.shows.get(i)?)))
                 .map(|(i, show)| show_item(i, show, model.layout, cx))
                 .collect(),
         };
@@ -132,6 +247,7 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
             .id("videos-items")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&model.scroll)
             .child(
                 div()
                     .px(px(PAD))
@@ -668,6 +784,93 @@ fn aired(date: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn film(title: &str, year: u32, added: i64) -> Film {
+        Film {
+            path: format!("/films/{title}.mkv").into(),
+            title: title.into(),
+            year: Some(year),
+            overview: None,
+            poster: None,
+            added,
+        }
+    }
+
+    #[test]
+    fn films_sort_and_filter() {
+        // A to Z, as the library has them.
+        let films = vec![
+            film("Amélie", 2001, 30),
+            film("Brazil", 1985, 10),
+            film("Cunk on Life", 2024, 20),
+        ];
+        let watched: Watched = [(PathBuf::from("/films/Brazil.mkv"), 500)].into();
+        let titles = |sort, search: &str| -> Vec<&str> {
+            film_order(&films, sort, &Search::new(search), &watched)
+                .into_iter()
+                .map(|i| films[i].title.as_str())
+                .collect()
+        };
+        assert_eq!(
+            titles(VideoSort::AToZ, ""),
+            ["Amélie", "Brazil", "Cunk on Life"]
+        );
+        assert_eq!(
+            titles(VideoSort::ZToA, ""),
+            ["Cunk on Life", "Brazil", "Amélie"]
+        );
+        assert_eq!(
+            titles(VideoSort::RecentlyAdded, ""),
+            ["Amélie", "Cunk on Life", "Brazil"]
+        );
+        assert_eq!(
+            titles(VideoSort::Year, ""),
+            ["Cunk on Life", "Amélie", "Brazil"]
+        );
+        assert_eq!(
+            titles(VideoSort::RecentlyWatched, ""),
+            ["Brazil", "Amélie", "Cunk on Life"],
+            "never watched: A to Z after"
+        );
+        assert_eq!(titles(VideoSort::AToZ, "AMELIE"), ["Amélie"]);
+        assert_eq!(titles(VideoSort::AToZ, "cunk on"), ["Cunk on Life"]);
+        assert!(titles(VideoSort::AToZ, "zzz").is_empty());
+    }
+
+    #[test]
+    fn shows_were_watched_when_an_episode_was() {
+        let show = |name: &str, episode: &str| Show {
+            key: name.into(),
+            name: name.into(),
+            year: None,
+            overview: None,
+            poster: None,
+            added: 0,
+            seasons: vec![crate::videos::Season {
+                number: 1,
+                episodes: vec![Episode {
+                    path: episode.into(),
+                    number: Some(1),
+                    last: None,
+                    title: None,
+                    overview: None,
+                    aired: None,
+                    still: None,
+                }],
+            }],
+        };
+        let shows = vec![show("Andor", "/tv/a.mkv"), show("Blackadder", "/tv/b.mkv")];
+        let watched: Watched = [(PathBuf::from("/tv/b.mkv"), 9)].into();
+        let order = show_order(
+            &shows,
+            VideoSort::RecentlyWatched,
+            &Search::new(""),
+            &watched,
+        );
+        assert_eq!(order, [1, 0]);
+        let order = show_order(&shows, VideoSort::AToZ, &Search::new("black"), &watched);
+        assert_eq!(order, [1]);
+    }
 
     #[test]
     fn aired_dates_read_naturally() {

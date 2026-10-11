@@ -102,6 +102,16 @@ videos.no_folders:
   en-GB: "Choose the folders where your films and TV are kept, and they'll appear here."
 videos.choose_folders:
   en-GB: "Choose video folders"
+videos.search_films:
+  en-GB: "Search films"
+videos.search_shows:
+  en-GB: "Search shows"
+videos.no_matching_films:
+  en-GB: "No films match “%{search}”."
+videos.no_matching_shows:
+  en-GB: "No shows match “%{search}”."
+videos.sort.recently_watched:
+  en-GB: "Recently watched"
 videos.no_films:
   en-GB: "No films were found in your video folders."
 videos.no_shows:

@@ -262,6 +262,8 @@ pub struct SubtitleTrack {
     pub language: String,
     /// Text subtitles (TextST) rather than bitmap (PG).
     pub text: bool,
+    /// The stream's own name, if it has one (a file's "SDH", "Forced"…).
+    pub title: Option<String>,
 }
 
 /// A playlist ("title" in libbluray's non-menu API).
@@ -433,6 +435,7 @@ impl Disc {
                 language: lang(&s.lang),
                 // 0x92: text subtitles; 0x90: bitmap (PG).
                 text: s.coding_type == 0x92,
+                title: None,
             })
             .collect()
     }

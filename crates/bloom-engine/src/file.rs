@@ -69,8 +69,12 @@ pub(crate) fn run(
     emit(EngineEvent::Streams(Streams {
         video: Vec::new(),
         audio: info.audio.clone(),
-        subtitles: Vec::new(),
+        subtitles: info.subtitles.clone(),
     }));
+    // Subtitles start off, but for forced ones in your language (signs,
+    // other languages spoken), as a disc shows them.
+    let forced = forced_subtitles(&info, &config.settings.audio_language);
+    select_subtitle(&emit, forced);
     // Film time for secondary audio files.
     sink.set_timeline(Some(-info.start_pts));
 
@@ -153,8 +157,13 @@ pub(crate) fn run(
                 | Command::MouseClick { .. }
                 | Command::TopMenu
                 | Command::PlayTitle(_)
-                | Command::SkipStill
-                | Command::SelectSubtitle(_) => {}
+                | Command::SkipStill => {}
+                // Every subtitle stream's decoded: the player shows the one
+                // chosen.
+                Command::SelectSubtitle(n) => {
+                    let n = n.filter(|n| info.subtitles.iter().any(|s| s.number == *n));
+                    select_subtitle(&emit, n);
+                }
             }
         }
 
@@ -180,6 +189,24 @@ pub(crate) fn run(
             emit_position(&emit, now);
         }
     }
+}
+
+/// Say subtitle track `n` is showing (or none is), as a disc would.
+fn select_subtitle(emit: &Emit, n: Option<u32>) {
+    if n.is_some() {
+        emit(EngineEvent::Navigation(Event::PgTextStStream(n)));
+    }
+    emit(EngineEvent::Navigation(Event::PgTextStEnabled(n.is_some())));
+}
+
+/// The forced subtitle track in `language`, if the file has one.
+fn forced_subtitles(info: &crate::FileInfo, language: &str) -> Option<u32> {
+    info.subtitles
+        .iter()
+        .find(|s| {
+            info.forced_subtitles.contains(&s.number) && s.language.eq_ignore_ascii_case(language)
+        })
+        .map(|s| s.number)
 }
 
 fn emit_position(emit: &Emit, time: Duration) {

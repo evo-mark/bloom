@@ -124,7 +124,7 @@ pub fn clear_cache() {
     }
 }
 
-fn clean(raw: &str) -> String {
+pub(crate) fn clean(raw: &str) -> String {
     let raw = raw
         .replace("\\N", "\n")
         .replace("\\n", "\n")

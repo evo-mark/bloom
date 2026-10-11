@@ -376,8 +376,13 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         .pb_3()
         .child(view_switch(config.view, cx))
         .when(!no_folders, |d| {
+            let placeholder = match config.view {
+                MusicView::Albums => t!("music.search_albums"),
+                MusicView::Artists => t!("music.search_artists"),
+            };
             d.child(search_field(
-                config.view,
+                SearchBox::Music,
+                placeholder.into(),
                 &search,
                 &search_focus,
                 search_focused,
@@ -457,17 +462,25 @@ fn fold(text: &str) -> String {
 
 const SEARCH_W: f32 = 240.;
 
-/// The search field, beside "Artists | Albums".
-fn search_field(
-    view: MusicView,
+/// Which page a search field is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchBox {
+    Music,
+    Videos,
+}
+
+/// A page's search field (`placeholder` while it's empty).
+pub(super) fn search_field(
+    which: SearchBox,
+    placeholder: SharedString,
     text: &SharedString,
     focus: &FocusHandle,
     focused: bool,
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
-    let placeholder = match view {
-        MusicView::Albums => t!("music.search_albums"),
-        MusicView::Artists => t!("music.search_artists"),
+    let (id, clear_id) = match which {
+        SearchBox::Music => ("music-search", "music-search-clear"),
+        SearchBox::Videos => ("videos-search", "videos-search-clear"),
     };
     let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
     let content = if text.is_empty() {
@@ -494,7 +507,7 @@ fn search_field(
             .when(focused, |d| d.child(caret().ml(px(1.))))
     };
     div()
-        .id("music-search")
+        .id(id)
         .key_context("TextInput")
         .track_focus(focus)
         .w(px(SEARCH_W))
@@ -515,8 +528,10 @@ fn search_field(
         .hover(|s| s.border_color(colors().highlight))
         .cursor_text()
         .text_sm()
-        .on_click(cx.listener(|view, _, window, cx| view.focus_music_search(window, cx)))
-        .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.music_search_key(ev, cx)))
+        .on_click(cx.listener(move |view, _, window, cx| view.focus_search(which, window, cx)))
+        .on_key_down(
+            cx.listener(move |view, ev: &KeyDownEvent, _, cx| view.search_key(which, ev, cx)),
+        )
         .child(
             svg()
                 .flex_none()
@@ -528,7 +543,7 @@ fn search_field(
         .when(!text.is_empty(), |d| {
             d.child(
                 div()
-                    .id("music-search-clear")
+                    .id(clear_id)
                     .flex_none()
                     .size(px(22.))
                     .flex()
@@ -546,9 +561,9 @@ fn search_field(
                             .size(px(12.))
                             .text_color(colors().muted),
                     )
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
-                        view.clear_music_search(cx)
+                        view.clear_search(which, cx)
                     })),
             )
         })

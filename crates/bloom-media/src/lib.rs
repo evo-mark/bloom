@@ -29,6 +29,7 @@ mod input;
 mod music;
 mod secondary;
 mod sink;
+mod subtitle;
 mod thumbnail;
 mod video;
 
@@ -38,7 +39,8 @@ pub use frame::VideoFrame;
 pub use hdr::{GamutMapping, HdrProcessing, ToneMapper, ToneMapping};
 pub use music::{MusicPlayer, SongId, waveform};
 pub use sink::FfmpegSink;
-pub use thumbnail::thumbnail;
+pub use subtitle::{CueContent, SubtitleBitmap, SubtitleCue, SubtitleEvent};
+pub use thumbnail::{FileThumbnails, thumbnail};
 
 /// Versions of the FFmpeg libraries loaded at runtime: `(library, version)`.
 pub fn ffmpeg_versions() -> Vec<(&'static str, String)> {

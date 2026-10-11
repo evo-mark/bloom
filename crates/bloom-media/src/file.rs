@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use bloom_engine::{AudioTrack, FileInfo};
+use bloom_engine::{AudioTrack, FileInfo, SubtitleTrack};
 use ffmpeg::format::context::Input;
 use ffmpeg::{Rational, media};
 use ffmpeg_next as ffmpeg;
@@ -15,6 +15,10 @@ use ffmpeg_next as ffmpeg;
 use crate::decode::{AudioSelection, Msg, Outputs, start_audio, start_video, to_90k};
 use crate::hw::HwDevice;
 use crate::input::Generation;
+use crate::subtitle::{SubtitleDecoder, SubtitleEvent};
+
+/// Where a file's subtitles go.
+pub(crate) type OnSubtitle = Box<dyn Fn(SubtitleEvent) + Send>;
 
 /// Where to play a file from.
 pub(crate) struct Request {
@@ -27,6 +31,7 @@ pub(crate) struct Files {
     request: Mutex<Option<Request>>,
     /// The generation whose file has been read to its end.
     ended: AtomicU64,
+    on_subtitle: Mutex<Option<OnSubtitle>>,
 }
 
 impl Default for Files {
@@ -34,6 +39,7 @@ impl Default for Files {
         Self {
             request: Mutex::new(None),
             ended: AtomicU64::new(u64::MAX),
+            on_subtitle: Mutex::new(None),
         }
     }
 }
@@ -66,6 +72,16 @@ impl Files {
     fn end(&self, generation: u64) {
         self.ended.store(generation, Ordering::Release);
     }
+
+    pub(crate) fn set_on_subtitle(&self, on_subtitle: OnSubtitle) {
+        *self.on_subtitle.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_subtitle);
+    }
+
+    fn subtitle(&self, event: SubtitleEvent) {
+        if let Some(f) = &*self.on_subtitle.lock().unwrap_or_else(|e| e.into_inner()) {
+            f(event);
+        }
+    }
 }
 
 /// What's in the file at `path`.
@@ -91,13 +107,71 @@ pub(crate) fn probe(path: &Path) -> Result<FileInfo, String> {
         .zip(1..)
         .map(|(s, number)| audio_track(&s, number))
         .collect();
+    let subtitles = input
+        .streams()
+        .filter(|s| s.parameters().medium() == media::Type::Subtitle)
+        .zip(1..)
+        .map(|(s, number)| subtitle_track(&s, number))
+        .collect();
+    let forced_subtitles = input
+        .streams()
+        .filter(|s| s.parameters().medium() == media::Type::Subtitle)
+        .zip(1..)
+        .filter(|(s, _)| {
+            s.disposition()
+                .contains(ffmpeg::format::stream::Disposition::FORCED)
+        })
+        .map(|(_, number)| number)
+        .collect();
     Ok(FileInfo {
         title,
         duration,
         chapters,
         audio,
+        subtitles,
+        forced_subtitles,
         start_pts,
     })
+}
+
+/// A file's subtitle stream as a track; its `pid` is the stream's index.
+fn subtitle_track(stream: &ffmpeg::format::stream::Stream<'_>, number: u32) -> SubtitleTrack {
+    use ffmpeg::codec::Id;
+    let metadata = stream.metadata();
+    let language = metadata
+        .get("language")
+        .filter(|l| *l != "und")
+        .unwrap_or_default()
+        .to_string();
+    let title = metadata
+        .get("title")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from);
+    let pictures = matches!(
+        stream.parameters().id(),
+        Id::HDMV_PGS_SUBTITLE | Id::DVD_SUBTITLE | Id::DVB_SUBTITLE | Id::XSUB
+    );
+    SubtitleTrack {
+        number,
+        pid: u16::try_from(stream.index()).unwrap_or(u16::MAX),
+        language,
+        text: !pictures,
+        title,
+    }
+}
+
+/// The video's size, in pixels.
+fn video_size(stream: &ffmpeg::format::stream::Stream<'_>) -> (u32, u32) {
+    // SAFETY: `as_ptr` points at the stream's live AVCodecParameters.
+    let (w, h) = unsafe {
+        let p = stream.parameters().as_ptr();
+        ((*p).width, (*p).height)
+    };
+    (
+        u32::try_from(w).unwrap_or(1920),
+        u32::try_from(h).unwrap_or(1080),
+    )
 }
 
 /// The stream time (90 kHz) of the file's start. A little before 0 (an
@@ -191,6 +265,18 @@ pub(crate) fn demux(
         }
     }
 
+    // Every subtitle stream's decoded as it comes, so switching between
+    // them shows the next cue straight away.
+    files.subtitle(SubtitleEvent::Reset);
+    let video_size = input
+        .streams()
+        .best(media::Type::Video)
+        .map_or((1920, 1080), |s| video_size(&s));
+    let mut subtitles: Vec<SubtitleDecoder> = input
+        .streams()
+        .filter_map(|s| SubtitleDecoder::new(&s, video_size))
+        .collect();
+
     let mut video_index = None;
     if let Some(stream) = input.streams().best(media::Type::Video) {
         match start_video(&stream, generation, &out.video, hw, from) {
@@ -228,6 +314,11 @@ pub(crate) fn demux(
         } else if selected.is_some_and(|(_, a)| a == Some(index)) {
             out.audio.send(Msg::Packet { generation, packet }).is_err()
         } else {
+            if let Some(decoder) = subtitles.iter_mut().find(|d| d.stream() == index)
+                && let Some(cue) = decoder.decode(&packet, start_pts)
+            {
+                files.subtitle(SubtitleEvent::Cue(cue));
+            }
             false
         };
         if gone {

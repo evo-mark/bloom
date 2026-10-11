@@ -689,6 +689,33 @@ pub struct InterfaceConfig {
     pub recent_layout: MusicLayout,
     /// The Videos page as tiles or a list.
     pub videos_layout: MusicLayout,
+    /// The order of the Videos page's films…
+    pub films_sort: VideoSort,
+    /// …and its TV shows.
+    pub shows_sort: VideoSort,
+}
+
+/// An order for the Videos page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoSort {
+    #[default]
+    AToZ,
+    ZToA,
+    RecentlyAdded,
+    /// Newest release first.
+    Year,
+    RecentlyWatched,
+}
+
+impl VideoSort {
+    pub const ALL: [Self; 5] = [
+        Self::AToZ,
+        Self::ZToA,
+        Self::RecentlyAdded,
+        Self::Year,
+        Self::RecentlyWatched,
+    ];
 }
 
 impl Default for InterfaceConfig {
@@ -707,6 +734,8 @@ impl Default for InterfaceConfig {
             pause_when_minimised: false,
             recent_layout: MusicLayout::List,
             videos_layout: MusicLayout::Grid,
+            films_sort: VideoSort::AToZ,
+            shows_sort: VideoSort::AToZ,
         }
     }
 }

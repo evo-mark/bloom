@@ -54,6 +54,41 @@ impl Thumbnailer {
         })
     }
 
+    /// Start a worker for the media file at `path` (seen as playlist
+    /// `playlist`). Results go to `on_result`, as for discs.
+    pub fn start_file(
+        path: &Path,
+        playlist: u32,
+        on_result: impl Fn(Duration, Option<VideoFrame>) + Send + 'static,
+    ) -> Option<Self> {
+        let path = path.to_path_buf();
+        let (tx, rx) = mpsc::channel::<Duration>();
+        std::thread::Builder::new()
+            .name("bloom-thumbs".into())
+            .spawn(move || {
+                let mut file = None;
+                while let Ok(mut time) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        time = newer;
+                    }
+                    if file.is_none() {
+                        file = bloom_media::FileThumbnails::open(&path);
+                    }
+                    let Some(f) = file.as_mut() else {
+                        tracing::warn!(file = %path.display(), "thumbnails unavailable");
+                        on_result(time, None);
+                        return;
+                    };
+                    on_result(time, f.grab(time, WIDTH));
+                }
+            })
+            .ok()?;
+        Some(Self {
+            playlist,
+            requests: tx,
+        })
+    }
+
     pub fn playlist(&self) -> u32 {
         self.playlist
     }
