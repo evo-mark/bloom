@@ -1,0 +1,372 @@
+//! "Edit details…" on a film's or show's right-click menu (Videos page):
+//! your own title, year, edition or TheTVDB entry for it, kept locally
+//! ([`crate::videos::overrides`]). An empty field is worked out as usual;
+//! each shows what Bloom found, faintly, while it's empty.
+
+use std::path::PathBuf;
+
+use gpui::{
+    Context, FocusHandle, KeyDownEvent, Pixels, Point, SharedString, anchored, deferred, div,
+    prelude::*, px,
+};
+use rust_i18n::t;
+
+use super::PlayerView;
+use super::overlay::{backdrop, card, close_button, text_button};
+use super::theme::colors;
+use super::video_menu::item;
+use crate::videos::overrides::Override;
+
+/// What's being corrected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A film, by its file or Blu-ray folder.
+    Film(PathBuf),
+    /// A show, by [`crate::videos::Show::override_key`].
+    Show(String),
+}
+
+/// The right-click menu of a film or show.
+pub(super) struct ItemMenu {
+    /// Its top left corner (window coordinates).
+    pub at: Point<Pixels>,
+    pub target: Target,
+    /// What it's called now (for the dialog's heading).
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    Title,
+    Year,
+    /// Films only.
+    Edition,
+    TvdbId,
+}
+
+impl Field {
+    fn numeric(self) -> bool {
+        matches!(self, Self::Year | Self::TvdbId)
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Title => t!("details.title_field"),
+            Self::Year => t!("details.year"),
+            Self::Edition => t!("details.edition"),
+            Self::TvdbId => t!("details.tvdb_id"),
+        }
+        .into()
+    }
+}
+
+pub(super) struct DetailsEditor {
+    pub target: Target,
+    pub name: String,
+    pub fields: Vec<Field>,
+    /// As typed, in `fields` order.
+    pub values: Vec<String>,
+    /// What Bloom found, shown while a field's empty.
+    pub found: Vec<String>,
+    pub focus: Vec<FocusHandle>,
+    /// There are corrections saved (so they can be reset).
+    pub saved: bool,
+    pub error: Option<SharedString>,
+}
+
+impl DetailsEditor {
+    /// The dialog for `target`, now called `name`, with `current`
+    /// corrections and what Bloom `found` for each field.
+    pub fn new(
+        target: Target,
+        name: String,
+        current: Option<&Override>,
+        found: impl Fn(Field) -> String,
+        cx: &mut Context<PlayerView>,
+    ) -> Self {
+        let fields = match target {
+            Target::Film(_) => vec![Field::Title, Field::Year, Field::Edition, Field::TvdbId],
+            Target::Show(_) => vec![Field::Title, Field::Year, Field::TvdbId],
+        };
+        let mine = current.cloned().unwrap_or_default();
+        let values = fields
+            .iter()
+            .map(|f| match f {
+                Field::Title => mine.title.clone().unwrap_or_default(),
+                Field::Year => mine.year.map(|y| y.to_string()).unwrap_or_default(),
+                Field::Edition => mine.edition.clone().unwrap_or_default(),
+                Field::TvdbId => mine.tvdb_id.map(|i| i.to_string()).unwrap_or_default(),
+            })
+            .collect();
+        Self {
+            found: fields.iter().map(|&f| found(f)).collect(),
+            focus: fields.iter().map(|_| cx.focus_handle()).collect(),
+            fields,
+            values,
+            target,
+            name,
+            saved: current.is_some_and(|o| !o.is_empty()),
+            error: None,
+        }
+    }
+
+    /// What's typed, as corrections; an error to show if it doesn't make
+    /// sense.
+    pub fn corrections(&self) -> Result<Override, SharedString> {
+        let mut out = Override::default();
+        for (field, value) in self.fields.iter().zip(&self.values) {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            match field {
+                Field::Title => out.title = Some(value.to_string()),
+                Field::Edition => out.edition = Some(value.to_string()),
+                Field::Year => match value.parse::<u32>() {
+                    Ok(y) if (1870..=2200).contains(&y) => out.year = Some(y),
+                    _ => return Err(t!("details.bad_year").into()),
+                },
+                Field::TvdbId => match value.parse::<u64>() {
+                    Ok(id) if id > 0 => out.tvdb_id = Some(id),
+                    _ => return Err(t!("details.bad_tvdb_id").into()),
+                },
+            }
+        }
+        Ok(out)
+    }
+
+    /// Typing into field `i`: only digits go into the numbers.
+    pub fn tidy(&mut self, i: usize) {
+        if self.fields[i].numeric() {
+            self.values[i].retain(|c| c.is_ascii_digit());
+        }
+    }
+}
+
+/// The right-click menu at `menu.at`.
+pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let target = menu.target.clone();
+    let name = menu.name.clone();
+    deferred(
+        anchored().position(menu.at).snap_to_window().child(
+            card("video-item-menu").w(px(220.)).flex_col().p_1().child(
+                item(
+                    "vim-edit-details",
+                    t!("details.edit").into(),
+                    SharedString::default(),
+                    true,
+                    false,
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.close_video_item_menu(cx);
+                    view.open_details_editor(target.clone(), name.clone(), window, cx);
+                })),
+            ),
+        ),
+    )
+    .with_priority(1)
+}
+
+/// The dialog; `focused` is the field with the keyboard.
+pub(super) fn dialog(
+    editor: &DetailsEditor,
+    focused: Option<usize>,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let field = |i: usize, cx: &mut Context<PlayerView>| {
+        let on = focused == Some(i);
+        let value = editor.values[i].clone();
+        let shown = if value.is_empty() {
+            div()
+                .truncate()
+                .text_color(colors().faint)
+                .child(editor.found[i].clone())
+        } else {
+            div().truncate().child(value)
+        };
+        let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+        let input = div()
+            .id(("details-field", i))
+            .key_context("TextInput")
+            .track_focus(&editor.focus[i])
+            .h(px(32.))
+            .px_2()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded_md()
+            .bg(colors().field)
+            .border_1()
+            .border_color(if on {
+                colors().highlight
+            } else {
+                colors().border
+            })
+            .cursor_text()
+            .hover(|s| s.border_color(colors().highlight))
+            .text_sm()
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.focus_details_field(i, window, cx)),
+            )
+            .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
+                view.details_key(i, ev, window, cx)
+            }))
+            // The caret before the faint suggestion, after typed text.
+            .when(on && editor.values[i].is_empty(), |d| d.child(caret()))
+            .child(shown)
+            .when(on && !editor.values[i].is_empty(), |d| {
+                d.child(caret().ml(px(1.)))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .child(editor.fields[i].label()),
+            )
+            .child(input)
+    };
+    let fields: Vec<_> = (0..editor.fields.len()).map(|i| field(i, cx)).collect();
+
+    let reset = editor.saved;
+    let buttons = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            text_button("details-reset", t!("details.reset"))
+                .py_1p5()
+                .when(!reset, |d| d.text_color(colors().disabled))
+                .when(reset, |d| {
+                    d.on_click(cx.listener(|view, _, _, cx| view.reset_details(cx)))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_sm()
+                .text_color(colors().error)
+                .children(editor.error.clone()),
+        )
+        .child(
+            text_button("details-cancel", t!("tags.cancel"))
+                .py_1p5()
+                .on_click(cx.listener(|view, _, _, cx| view.close_details_editor(cx))),
+        )
+        .child(
+            div()
+                .id("details-save")
+                .flex_none()
+                .px_4()
+                .py_1p5()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(colors().accent)
+                .text_color(colors().on_accent)
+                .hover(|s| s.bg(colors().accent_hover))
+                .child(t!("tags.save"))
+                .on_click(cx.listener(|view, _, _, cx| view.save_details(cx))),
+        );
+
+    backdrop(
+        "details-backdrop",
+        true,
+        |view, cx| view.close_details_editor(cx),
+        cx,
+    )
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(
+        card("details-card")
+            .w(px(480.))
+            .flex_col()
+            .gap_4()
+            .p_6()
+            .text_color(colors().text)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(div().text_lg().child(t!("details.heading")))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors().muted)
+                                    .truncate()
+                                    .child(editor.name.clone()),
+                            ),
+                    )
+                    .child(
+                        close_button("details-close")
+                            .on_click(cx.listener(|view, _, _, cx| view.close_details_editor(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(colors().muted)
+                    .child(t!("details.explain")),
+            )
+            .children(fields)
+            .child(buttons),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor(fields: Vec<Field>, values: &[&str]) -> DetailsEditor {
+        DetailsEditor {
+            target: Target::Show("x".into()),
+            name: String::new(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+            found: vec![String::new(); fields.len()],
+            focus: Vec::new(),
+            fields,
+            saved: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn empty_fields_stay_automatic() {
+        let e = editor(
+            vec![Field::Title, Field::Year, Field::Edition, Field::TvdbId],
+            &[" Brazil ", "", "Director's Cut", "123"],
+        );
+        assert_eq!(
+            e.corrections(),
+            Ok(Override {
+                title: Some("Brazil".into()),
+                year: None,
+                edition: Some("Director's Cut".into()),
+                tvdb_id: Some(123),
+            })
+        );
+        let e = editor(vec![Field::Title, Field::Year], &["", ""]);
+        assert!(e.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn numbers_must_make_sense() {
+        assert!(editor(vec![Field::Year], &["85"]).corrections().is_err());
+        assert!(editor(vec![Field::TvdbId], &["0"]).corrections().is_err());
+        let mut e = editor(vec![Field::Year], &["19a85"]);
+        e.tidy(0);
+        assert_eq!(e.values[0], "1985");
+    }
+}

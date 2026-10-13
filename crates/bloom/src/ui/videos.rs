@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bloom_engine::PlaybackPosition;
-use gpui::{AnyElement, Context, ObjectFit, SharedString, div, img, prelude::*, px, relative, svg};
+use gpui::{
+    AnyElement, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, div, img,
+    prelude::*, px, relative, svg,
+};
 use rust_i18n::t;
 
 use super::PlayerView;
@@ -15,6 +18,7 @@ use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
 use super::settings::select_sized;
 use super::theme::colors;
+use super::video_details::Target;
 use crate::config::{MusicLayout, VideoSort};
 use crate::videos::{Episode, Film, Library, Show};
 
@@ -487,7 +491,18 @@ fn film_item(
     let path = film.path.clone();
     let resume = progress.resume;
     let open = cx.listener(move |view, _, _, cx| view.play_video_file(path.clone(), resume, cx));
-    match layout {
+    let name = match &film.edition {
+        Some(edition) => format!("{} · {edition}", film.title),
+        None => film.title.clone(),
+    };
+    let menu = {
+        let (target, name) = (Target::Film(film.path.clone()), name.clone());
+        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
+        })
+    };
+    let item = match layout {
         MusicLayout::Grid => tile(
             ("videos-film", i),
             picture(
@@ -498,7 +513,11 @@ fn film_item(
                 progress.fraction,
             ),
             film.title.clone(),
-            year,
+            match &film.edition {
+                Some(edition) if year.is_empty() => edition.clone(),
+                Some(edition) => format!("{year} · {edition}"),
+                None => year,
+            },
         )
         .on_click(open)
         .into_any_element(),
@@ -513,14 +532,18 @@ fn film_item(
                     16.,
                     progress.fraction,
                 ),
-                film.title.clone(),
+                name,
                 overview,
                 year,
             )
             .on_click(open)
             .into_any_element()
         }
-    }
+    };
+    div()
+        .on_mouse_down(MouseButton::Right, menu)
+        .child(item)
+        .into_any_element()
 }
 
 /// "3 seasons", or "12 episodes" for a show with one season.
@@ -549,7 +572,14 @@ fn show_item(
 ) -> AnyElement {
     let key = show.key.clone();
     let open = cx.listener(move |view, _, _, cx| view.open_show(key.clone(), cx));
-    match layout {
+    let menu = {
+        let (target, name) = (Target::Show(show.override_key.clone()), show.name.clone());
+        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
+        })
+    };
+    let item = match layout {
         MusicLayout::Grid => tile(
             ("videos-show", i),
             picture(show.poster.clone(), POSTER_W, POSTER_H, 40., None),
@@ -573,7 +603,11 @@ fn show_item(
         )
         .on_click(open)
         .into_any_element(),
-    }
+    };
+    div()
+        .on_mouse_down(MouseButton::Right, menu)
+        .child(item)
+        .into_any_element()
 }
 
 fn season_name(number: u32) -> SharedString {
@@ -793,6 +827,7 @@ mod tests {
             overview: None,
             poster: None,
             added,
+            edition: None,
         }
     }
 
@@ -841,6 +876,7 @@ mod tests {
     fn shows_were_watched_when_an_episode_was() {
         let show = |name: &str, episode: &str| Show {
             key: name.into(),
+            override_key: name.into(),
             name: name.into(),
             year: None,
             overview: None,

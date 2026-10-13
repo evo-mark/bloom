@@ -62,6 +62,9 @@ use super::tag_editor::{self, Status as TagStatus, TagEditor};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
+use super::video_details::{
+    self, DetailsEditor, Field as DetailsField, ItemMenu, Target as DetailsTarget,
+};
 use super::video_menu::{self, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
 use super::*;
@@ -93,6 +96,7 @@ use crate::subtitles::ExternalSubtitles;
 use crate::tags::{self, Field, TagError, Tags};
 use crate::thumbnails::Thumbnailer;
 use crate::tray::{Tray, TrayIcon, TrayState};
+use crate::videos::overrides::{Override, Overrides};
 use crate::{bdplus, keys};
 
 /// Blu-ray graphics planes are always addressed in 1920x1080 coordinates.
@@ -441,6 +445,11 @@ pub struct PlayerView {
     videos_search: String,
     videos_search_focus: FocusHandle,
     videos_scroll: gpui::ScrollHandle,
+    /// Your corrections to the Videos page, as last read.
+    video_overrides: Overrides,
+    /// A film's or show's right-click menu, and its "Edit details…".
+    video_item_menu: Option<ItemMenu>,
+    details_editor: Option<DetailsEditor>,
     /// The Music tab's items in order, and what they were sorted and
     /// filtered for (view, sort, snapshot, search): worked out again only
     /// when one changes.
@@ -730,6 +739,9 @@ impl PlayerView {
             videos_search: String::new(),
             videos_search_focus: cx.focus_handle(),
             videos_scroll: gpui::ScrollHandle::new(),
+            video_overrides: Overrides::default(),
+            video_item_menu: None,
+            details_editor: None,
             music_order: None,
             music_nav: Default::default(),
             song: None,
@@ -1150,8 +1162,9 @@ impl PlayerView {
             album: song.album.clone(),
             cover: song.cover.clone(),
         };
+        let commands = self.media_tx.clone();
         self.notifier
-            .get_or_insert_with(Notifier::start)
+            .get_or_insert_with(|| Notifier::start(commands))
             .show(notice);
     }
 
@@ -3779,10 +3792,14 @@ impl PlayerView {
             .then(|| self.config.thetvdb.api_key())
             .flatten()
             .map(crate::videos::tvdb::Client::new);
+        self.video_overrides = Overrides::default_path()
+            .map(|p| Overrides::load(&p))
+            .unwrap_or_default();
         let updates = crate::videos::start(
             video.folders.clone(),
             video.hidden_extensions.clone(),
             client,
+            self.video_overrides.clone(),
         );
         self.videos_scanning = true;
         self._videos_scan = Some(cx.spawn(async move |this, cx| {
@@ -3879,6 +3896,177 @@ impl PlayerView {
         self.videos_tab = tab;
         self.videos_show = None;
         cx.notify();
+    }
+
+    /// A film or show was right-clicked: its menu, at `at`.
+    pub(super) fn open_video_item_menu(
+        &mut self,
+        target: DetailsTarget,
+        name: String,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.video_item_menu = Some(ItemMenu { at, target, name });
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_video_item_menu(&mut self, cx: &mut Context<Self>) {
+        self.video_item_menu = None;
+        cx.notify();
+    }
+
+    /// "Edit details…" for `target` (called `name`).
+    pub(super) fn open_details_editor(
+        &mut self,
+        target: DetailsTarget,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.videos.clone();
+        let current = match &target {
+            DetailsTarget::Film(path) => self.video_overrides.film(path),
+            DetailsTarget::Show(key) => self.video_overrides.show(key),
+        }
+        .cloned();
+        let year = |y: Option<u32>| y.map(|y| y.to_string()).unwrap_or_default();
+        let found: Box<dyn Fn(DetailsField) -> String> = match &target {
+            DetailsTarget::Film(path) => {
+                let film = library.films.iter().find(|f| &f.path == path).cloned();
+                Box::new(move |field| match (field, &film) {
+                    (DetailsField::Title, Some(f)) => f.title.clone(),
+                    (DetailsField::Year, Some(f)) => year(f.year),
+                    (DetailsField::Edition, Some(f)) => f.edition.clone().unwrap_or_default(),
+                    (DetailsField::TvdbId, _) => t!("details.automatic").into_owned(),
+                    _ => String::new(),
+                })
+            }
+            DetailsTarget::Show(key) => {
+                let show = library
+                    .shows
+                    .iter()
+                    .find(|s| &s.override_key == key)
+                    .cloned();
+                Box::new(move |field| match (field, &show) {
+                    (DetailsField::Title, Some(s)) => s.name.clone(),
+                    (DetailsField::Year, Some(s)) => year(s.year),
+                    (DetailsField::TvdbId, _) => t!("details.automatic").into_owned(),
+                    _ => String::new(),
+                })
+            }
+        };
+        let editor = DetailsEditor::new(target, name, current.as_ref(), found, cx);
+        if let Some(first) = editor.focus.first() {
+            window.focus(first, cx);
+        }
+        self.details_editor = Some(editor);
+        cx.notify();
+    }
+
+    pub(super) fn close_details_editor(&mut self, cx: &mut Context<Self>) {
+        self.details_editor = None;
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn focus_details_field(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &self.details_editor {
+            window.focus(&editor.focus[i], cx);
+            cx.notify();
+        }
+    }
+
+    /// A key in field `i`: typing edits it, Tab moves between the fields,
+    /// Enter saves (Esc, not handled here, closes the dialog).
+    pub(super) fn details_key(
+        &mut self,
+        i: usize,
+        ev: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(editor) = &mut self.details_editor else {
+            return;
+        };
+        if ev.keystroke.key == "tab" {
+            let n = editor.fields.len();
+            let next = if ev.keystroke.modifiers.shift {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            };
+            window.focus(&editor.focus[next], cx);
+        } else {
+            match edit_query(&mut editor.values[i], ev, clipboard) {
+                Some(true) => {
+                    self.save_details(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => {
+                    editor.tidy(i);
+                    editor.error = None;
+                }
+                None => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Keep the dialog's corrections and look through the folders again
+    /// with them.
+    pub(super) fn save_details(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.details_editor else {
+            return;
+        };
+        let corrections = match editor.corrections() {
+            Ok(c) => c,
+            Err(e) => {
+                editor.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let target = editor.target.clone();
+        self.store_details(&target, corrections, cx);
+    }
+
+    /// Forget the corrections to the dialog's film or show.
+    pub(super) fn reset_details(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.details_editor.as_ref().map(|e| e.target.clone()) {
+            self.store_details(&target, Override::default(), cx);
+        }
+    }
+
+    fn store_details(&mut self, target: &DetailsTarget, value: Override, cx: &mut Context<Self>) {
+        let Some(path) = Overrides::default_path() else {
+            return;
+        };
+        // From the file, in case it was edited by hand meanwhile.
+        let mut overrides = Overrides::load(&path);
+        match target {
+            DetailsTarget::Film(film) => overrides.set_film(film, value),
+            DetailsTarget::Show(key) => overrides.set_show(key, value),
+        }
+        if let Err(e) = overrides.save(&path) {
+            tracing::warn!(error = %e, "can't save video details");
+            if let Some(editor) = &mut self.details_editor {
+                editor.error = Some(t!("details.cant_save", error = e).into());
+            }
+            cx.notify();
+            return;
+        }
+        self.close_details_editor(cx);
+        self.scan_videos(cx);
     }
 
     /// The Videos page's order for the films or the shows.
@@ -4797,6 +4985,8 @@ impl PlayerView {
         self.os_search.is_some()
             || self.song_menu.is_some()
             || self.tag_editor.is_some()
+            || self.video_item_menu.is_some()
+            || self.details_editor.is_some()
             || self.shortcut_editor.is_some()
             || self.media_menu.is_some()
             || self.settings.is_some()
@@ -4822,6 +5012,10 @@ impl PlayerView {
             self.close_opensubtitles(cx);
         } else if self.tag_editor.is_some() {
             self.close_tag_editor(cx);
+        } else if self.details_editor.is_some() {
+            self.close_details_editor(cx);
+        } else if self.video_item_menu.is_some() {
+            self.close_video_item_menu(cx);
         } else if self.song_menu.is_some() {
             self.close_song_menu(cx);
         } else if self.media_menu.is_some() {
@@ -7843,6 +8037,28 @@ impl Render for PlayerView {
             .when_some(self.tag_editor.as_ref(), |d, editor| {
                 let focused = editor.focus.iter().position(|f| f.is_focused(window));
                 d.child(tag_editor::dialog(editor, focused, cx))
+            })
+            .when_some(self.video_item_menu.as_ref(), |d, menu| {
+                d.child(
+                    overlay::backdrop(
+                        "video-item-menu-backdrop",
+                        false,
+                        |view, cx| view.close_video_item_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_video_item_menu(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(video_details::menu(menu, cx))
+            })
+            .when_some(self.details_editor.as_ref(), |d, editor| {
+                let focused = editor.focus.iter().position(|f| f.is_focused(window));
+                d.child(video_details::dialog(editor, focused, cx))
             })
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))

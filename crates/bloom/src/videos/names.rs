@@ -45,7 +45,13 @@ static SEASON_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// `Disc 1`, `DISC_2` and the like, in a disc's folder name.
 static DISC_MARK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])dis[ck] ?\d{1,2}(?:[^0-9]|$)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])dis[ck] ?(\d{1,2})(?:[^0-9]|$)").unwrap());
+
+/// The disc number in a name (`INTERSTELLAR_DISC_2_BONUS`), if it has one.
+pub fn disc_number(name: &str) -> Option<u32> {
+    let spaced = name.replace(['_', '.'], " ");
+    DISC_MARK.captures(&spaced)?.get(1)?.as_str().parse().ok()
+}
 
 /// `text` up to a disc number (`INTERSTELLAR DISC 1 HDCLUB`), if that
 /// leaves anything.

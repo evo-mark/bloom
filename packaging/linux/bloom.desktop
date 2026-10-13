@@ -13,3 +13,10 @@ MimeType=inode/directory;application/x-iso9660-image;
 # Must match the window's app ID (WindowOptions::app_id) for the desktop to
 # associate running windows with this entry and its icon.
 StartupWMClass=bloom
+# Shown when right-clicking Bloom in the dock or launcher: quits outright,
+# even when closing the window only hides it in the tray.
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit Bloom
+Exec=bloom --quit

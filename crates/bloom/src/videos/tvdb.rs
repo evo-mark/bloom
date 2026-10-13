@@ -217,6 +217,34 @@ impl Client {
         series.ok_or_else(|| Error::Unreadable("no series".into()))
     }
 
+    /// The film with this id (its English title and overview, when
+    /// TheTVDB has them).
+    pub fn movie(&self, id: u64) -> Result<Found, Error> {
+        let answer = self.get(
+            &format!("movies/{id}/extended"),
+            &[("meta", "translations".into()), ("short", "true".into())],
+        )?;
+        let data = answer
+            .get("data")
+            .ok_or_else(|| Error::Unreadable("no data".into()))?;
+        let english = |list: &str, field: &str| {
+            data.pointer(&format!("/translations/{list}"))
+                .and_then(Value::as_array)?
+                .iter()
+                .find(|t| t.get("language").and_then(Value::as_str) == Some("eng"))
+                .and_then(|t| text(t, field))
+        };
+        Ok(Found {
+            id,
+            name: english("nameTranslations", "name")
+                .or_else(|| text(data, "name"))
+                .unwrap_or_default(),
+            year: number(data, "year"),
+            overview: english("overviewTranslations", "overview"),
+            image: text(data, "image").map(|i| artwork(&i)),
+        })
+    }
+
     /// Download an image the API pointed to.
     pub fn download(&self, url: &str) -> Result<Vec<u8>, Error> {
         if !url.starts_with("https://") {

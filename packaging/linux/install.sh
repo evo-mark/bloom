@@ -42,7 +42,7 @@ install -m 644 "$repo/logo.svg" "$icons/bloom.svg"
 # (panels recolour symbolic icons to suit themselves).
 sed 's/#0f9b8e/#2e3436/' "$repo/logo.svg" > "$icons/bloom-symbolic.svg"
 chmod 644 "$icons/bloom-symbolic.svg"
-sed "s|^Exec=.*|Exec=\"$bindir/bloom\" %f|" "$repo/packaging/linux/bloom.desktop" > "$apps/bloom.desktop"
+sed "s|^Exec=bloom|Exec=\"$bindir/bloom\"|" "$repo/packaging/linux/bloom.desktop" > "$apps/bloom.desktop"
 chmod 644 "$apps/bloom.desktop"
 refresh
 

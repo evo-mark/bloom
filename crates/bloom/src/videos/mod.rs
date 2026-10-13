@@ -4,15 +4,17 @@
 
 pub mod info;
 pub mod names;
+pub mod overrides;
 pub mod tvdb;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use names::{Parsed, squash};
 
-use self::info::InfoCache;
+use self::info::{InfoCache, Pin};
+use self::overrides::Overrides;
 use self::tvdb::{Client, Kind};
 
 /// How deep into a folder's subfolders to look.
@@ -45,12 +47,18 @@ pub struct Film {
     /// When it was put in the folder (its modification time, seconds
     /// since 1970).
     pub added: i64,
+    /// Tells it from others of the same title ("Bonus Disc", "Disc 2"), or
+    /// your own ("Director's Cut").
+    pub edition: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Show {
     /// Tells shows apart (its name squashed, and year).
     pub key: String,
+    /// What your corrections to it are kept under: its key as its files'
+    /// names give it, before any correction.
+    pub override_key: String,
     pub name: String,
     pub year: Option<u32>,
     pub overview: Option<String>,
@@ -92,7 +100,10 @@ impl Library {
     /// ("Buffy the Vampire Slayer · S1 E5 · Never Kill a Boy…").
     pub fn title_of(&self, path: &Path) -> Option<String> {
         if let Some(film) = self.films.iter().find(|f| f.path == path) {
-            return Some(film.title.clone());
+            return Some(match &film.edition {
+                Some(edition) => format!("{} · {edition}", film.title),
+                None => film.title.clone(),
+            });
         }
         self.shows.iter().find_map(|show| {
             show.seasons.iter().find_map(|season| {
@@ -121,6 +132,190 @@ struct FoundFile {
     show_folder: Option<PathBuf>,
     /// Its modification time (seconds since 1970).
     added: i64,
+    /// What corrections to it are kept under: a film's path, an episode's
+    /// show's key (as the names give them).
+    override_key: String,
+    /// A Blu-ray folder's own title, from its disc library metadata.
+    disc_name: Option<String>,
+}
+
+/// A show's key: its name squashed, and year.
+fn show_key(name: &str, year: Option<u32>) -> String {
+    match year {
+        Some(y) => format!("{}-{y}", squash(name)),
+        None => squash(name),
+    }
+}
+
+/// What corrections to `path`, named as `parsed` says, are kept under.
+fn override_key(path: &Path, parsed: &Parsed) -> String {
+    match parsed {
+        Parsed::Film { .. } => path.to_string_lossy().into_owned(),
+        Parsed::Episode { show, year, .. } => show_key(show, *year),
+    }
+}
+
+/// A Blu-ray folder's title from its disc library metadata
+/// (`BDMV/META/DL/bdmt_eng.xml`, else another language's).
+fn disc_name(dir: &Path) -> Option<String> {
+    let meta = dir.join("BDMV").join("META").join("DL");
+    let english = meta.join("bdmt_eng.xml");
+    let file = if english.is_file() {
+        english
+    } else {
+        std::fs::read_dir(&meta)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("bdmt_"))
+            })?
+    };
+    title_in_bdmt(&std::fs::read_to_string(file).ok()?)
+}
+
+/// The `<di:title><di:name>` of a disc library metadata file.
+fn title_in_bdmt(xml: &str) -> Option<String> {
+    let title = &xml[xml.find("<di:title>")?..];
+    let start = title.find("<di:name>")? + "<di:name>".len();
+    let end = title[start..].find("</di:name>")? + start;
+    let name = title[start..end]
+        .replace("&amp;", "&")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Apply your corrections to the names the files gave, and say which
+/// shows and films you've pinned to TheTVDB entries.
+fn apply_overrides(files: &mut [FoundFile], overrides: &Overrides) -> Vec<Pin> {
+    let mut pins = Vec::new();
+    for file in files {
+        match &mut file.parsed {
+            Parsed::Film { title, year } => {
+                let Some(o) = overrides.film(&file.path) else {
+                    continue;
+                };
+                if let Some(t) = o.title.clone().filter(|t| !t.trim().is_empty()) {
+                    *title = t;
+                }
+                if o.year.is_some() {
+                    *year = o.year;
+                }
+                if let Some(id) = o.tvdb_id {
+                    pins.push(Pin {
+                        kind: Kind::Movie,
+                        name: title.clone(),
+                        year: *year,
+                        id,
+                    });
+                }
+            }
+            Parsed::Episode { show, year, .. } => {
+                let Some(o) = overrides.show(&file.override_key) else {
+                    continue;
+                };
+                if let Some(t) = o.title.clone().filter(|t| !t.trim().is_empty()) {
+                    *show = t;
+                }
+                if o.year.is_some() {
+                    *year = o.year;
+                }
+                if let Some(id) = o.tvdb_id {
+                    let pin = Pin {
+                        kind: Kind::Series,
+                        name: show.clone(),
+                        year: *year,
+                        id,
+                    };
+                    if !pins.contains(&pin) {
+                        pins.push(pin);
+                    }
+                }
+            }
+        }
+    }
+    pins
+}
+
+/// Tell films of the same title (and year) apart: by what a disc's own
+/// title adds ("Interstellar Bonus Disc"), else a disc number, else the
+/// file's name. Your own edition is always shown.
+fn label_editions(films: &mut [Film], files: &[FoundFile], overrides: &Overrides) {
+    let mut groups: HashMap<(String, Option<u32>), Vec<usize>> = HashMap::new();
+    for (i, film) in films.iter().enumerate() {
+        groups
+            .entry((squash(&film.title), film.year))
+            .or_default()
+            .push(i);
+    }
+    for group in groups.into_values().filter(|g| g.len() > 1) {
+        let mut labels: Vec<Option<String>> = group
+            .iter()
+            .map(|&i| {
+                let film = &films[i];
+                let file = files.iter().find(|f| f.path == film.path);
+                auto_edition(film, file.and_then(|f| f.disc_name.as_deref()))
+            })
+            .collect();
+        // Still alike: their names, then.
+        for (k, &i) in group.iter().enumerate() {
+            let alike = labels
+                .iter()
+                .enumerate()
+                .any(|(j, l)| j != k && *l == labels[k]);
+            if labels[k].is_none() || alike {
+                labels[k] = Some(file_label(&films[i].path));
+            }
+        }
+        for (&i, label) in group.iter().zip(labels) {
+            films[i].edition = label;
+        }
+    }
+    for film in films.iter_mut() {
+        if let Some(edition) = overrides
+            .film(&film.path)
+            .and_then(|o| o.edition.clone())
+            .filter(|e| !e.trim().is_empty())
+        {
+            film.edition = Some(edition);
+        }
+    }
+}
+
+/// What tells `film` from others of its title, if anything does: what
+/// its disc's title (`disc_name`) adds to it, else its disc number.
+fn auto_edition(film: &Film, disc_name: Option<&str>) -> Option<String> {
+    if let Some(name) = disc_name.filter(|n| squash(n) != squash(&film.title)) {
+        // "Interstellar Bonus Disc" → "Bonus Disc".
+        let rest = name
+            .get(..film.title.len())
+            .filter(|start| start.eq_ignore_ascii_case(&film.title))
+            .map(|_| {
+                name[film.title.len()..].trim_start_matches([' ', ':', '-', '–', '—', '·', ','])
+            })
+            .filter(|rest| !rest.trim().is_empty());
+        return Some(rest.unwrap_or(name).trim().to_string());
+    }
+    let name = film.path.file_name()?.to_string_lossy().into_owned();
+    names::disc_number(&name).map(|n| rust_i18n::t!("videos.disc_n", n = n).into_owned())
+}
+
+/// A file's or folder's name, to tell it by.
+fn file_label(path: &Path) -> String {
+    let name = if path.is_dir() {
+        path.file_name()
+    } else {
+        path.file_stem()
+    };
+    name.map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// When `path` was last changed (seconds since 1970), else 0.
@@ -153,10 +348,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, hidden: &[String], found: &mut Ve
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let parsed = names::parse(&dir.join(name.unwrap_or_default()), dir);
         found.push(FoundFile {
+            override_key: override_key(dir, &parsed),
             path: dir.to_path_buf(),
             parsed,
             show_folder: None,
             added: modified(dir),
+            disc_name: disc_name(dir),
         });
         return;
     }
@@ -185,10 +382,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, hidden: &[String], found: &mut Ve
             .flatten();
         let added = modified(&path);
         found.push(FoundFile {
+            override_key: override_key(&path, &parsed),
             path,
             parsed,
             show_folder,
             added,
+            disc_name: None,
         });
     }
 }
@@ -237,7 +436,7 @@ fn film_poster(path: &Path, title: &str) -> Option<PathBuf> {
 }
 
 /// Put the files together as films and shows, with what's known of them.
-fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
+fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) -> Library {
     let mut library = Library::default();
     // Shows by key, with their episodes as found.
     let mut shows: BTreeMap<String, (Show, Vec<(u32, Episode)>)> = BTreeMap::new();
@@ -250,15 +449,26 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                     let url = info.as_ref()?.image.as_deref()?;
                     cache?.art(url)
                 });
-                library.films.push(Film {
-                    path: file.path.clone(),
-                    title: info
+                // Your title and year win over TheTVDB's.
+                let mine = overrides.film(&file.path);
+                let title = match mine.and_then(|o| o.title.as_ref()) {
+                    Some(_) => title.clone(),
+                    None => info
                         .as_ref()
                         .map_or_else(|| title.clone(), |i| i.name.clone()),
-                    year: info.as_ref().and_then(|i| i.year).or(*year),
+                };
+                let year = match mine.and_then(|o| o.year) {
+                    Some(y) => Some(y),
+                    None => info.as_ref().and_then(|i| i.year).or(*year),
+                };
+                library.films.push(Film {
+                    path: file.path.clone(),
+                    title,
+                    year,
                     overview: info.and_then(|i| i.overview),
                     poster,
                     added: file.added,
+                    edition: None,
                 });
             }
             Parsed::Episode {
@@ -269,10 +479,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                 last,
                 title,
             } => {
-                let key = match year {
-                    Some(y) => format!("{}-{y}", squash(show)),
-                    None => squash(show),
-                };
+                let key = show_key(show, *year);
                 let (show_entry, episodes) = shows.entry(key.clone()).or_insert_with(|| {
                     let poster = file
                         .show_folder
@@ -280,6 +487,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
                         .and_then(|f| POSTER_NAMES.iter().find_map(|n| image_named(f, n)));
                     let show = Show {
                         key,
+                        override_key: file.override_key.clone(),
                         name: show.clone(),
                         year: *year,
                         overview: None,
@@ -331,7 +539,11 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
         }
         if let Some(info) = &info {
             library.from_tvdb = true;
-            show.name = info.name.clone();
+            // Your name for it wins over TheTVDB's.
+            let mine = overrides.show(&show.override_key);
+            if mine.and_then(|o| o.title.as_ref()).is_none() {
+                show.name = info.name.clone();
+            }
             show.year = show.year.or(info.year);
             show.overview = info.overview.clone();
             if show.poster.is_none() {
@@ -359,6 +571,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>) -> Library {
         library.shows.push(show);
     }
 
+    label_editions(&mut library.films, files, overrides);
     let sort_name = |name: &str| crate::theaudiodb::normalise(name);
     library
         .films
@@ -377,21 +590,26 @@ pub fn start(
     folders: Vec<PathBuf>,
     hidden: Vec<String>,
     client: Option<Client>,
+    overrides: Overrides,
 ) -> async_channel::Receiver<Arc<Library>> {
     let (tx, rx) = async_channel::bounded(1);
     let spawned = std::thread::Builder::new()
         .name("video-library".into())
         .spawn(move || {
-            let files = scan(&folders, &hidden);
+            let mut files = scan(&folders, &hidden);
+            let pins = apply_overrides(&mut files, &overrides);
             let mut cache = InfoCache::open();
+            if let Some(cache) = cache.as_mut() {
+                cache.set_pins(&pins);
+            }
             if tx
-                .send_blocking(Arc::new(build(&files, cache.as_ref())))
+                .send_blocking(Arc::new(build(&files, cache.as_ref(), &overrides)))
                 .is_err()
             {
                 return;
             }
             if let (Some(client), Some(cache)) = (client, cache.as_mut()) {
-                fill_in(&files, cache, &client, &tx);
+                fill_in(&files, cache, &client, &tx, &overrides);
             }
         });
     if let Err(e) = spawned {
@@ -410,6 +628,7 @@ fn fill_in(
     cache: &mut InfoCache,
     client: &Client,
     tx: &async_channel::Sender<Arc<Library>>,
+    overrides: &Overrides,
 ) {
     // Each show and film once, with the episodes there are files of.
     let mut shows: BTreeMap<NameAndYear, Vec<(u32, u32)>> = BTreeMap::new();
@@ -435,7 +654,7 @@ fn fill_in(
     films.dedup();
 
     let send = |cache: &InfoCache| {
-        tx.send_blocking(Arc::new(build(files, Some(cache))))
+        tx.send_blocking(Arc::new(build(files, Some(cache), overrides)))
             .is_ok()
     };
     for ((name, year), episodes) in shows {
@@ -525,7 +744,7 @@ mod tests {
         std::fs::write(dir.join("Heat (1995)/BDMV/index.bdmv"), b"").unwrap();
 
         let files = scan(std::slice::from_ref(&dir), &["webm".to_string()]);
-        let library = build(&files, None);
+        let library = build(&files, None, &Overrides::default());
         let films: Vec<_> = library
             .films
             .iter()
@@ -567,6 +786,130 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn same_titles_are_told_apart() {
+        let dir = std::env::temp_dir().join(format!("bloom-videos-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disc = |name: &str, title: Option<&str>| {
+            let meta = dir.join("SET").join(name).join("BDMV/META/DL");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(
+                meta.parent().unwrap().parent().unwrap().join("index.bdmv"),
+                b"",
+            )
+            .unwrap();
+            if let Some(t) = title {
+                let xml = format!(
+                    "<disclib><di:discinfo><di:title><di:name>{t}</di:name></di:title>\
+                     <di:name>Blu-ray</di:name></di:discinfo></disclib>"
+                );
+                std::fs::write(meta.join("bdmt_eng.xml"), xml).unwrap();
+            }
+        };
+        disc("INTERSTELLAR_DISC_1_HDCLUB", Some("Interstellar"));
+        disc(
+            "INTERSTELLAR_DISC_2_BONUS_HDCLUB",
+            Some("Interstellar Bonus Disc"),
+        );
+        disc("ALIEN_DISC_1", None);
+        disc("ALIEN_DISC_2", None);
+        for f in ["Heat (1995).mkv", "Heat (1995) Remastered.mkv"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let files = scan(std::slice::from_ref(&dir), &[]);
+        let library = build(&files, None, &Overrides::default());
+        let films: Vec<_> = library
+            .films
+            .iter()
+            .map(|f| (f.title.as_str(), f.edition.as_deref()))
+            .collect();
+        assert_eq!(
+            films,
+            [
+                ("ALIEN", Some("Disc 1")),
+                ("ALIEN", Some("Disc 2")),
+                ("Heat", Some("Heat (1995) Remastered")),
+                ("Heat", Some("Heat (1995)")),
+                ("INTERSTELLAR", Some("Disc 1")),
+                ("INTERSTELLAR", Some("Bonus Disc")),
+            ]
+        );
+        assert_eq!(
+            library
+                .title_of(&dir.join("SET/INTERSTELLAR_DISC_2_BONUS_HDCLUB"))
+                .as_deref(),
+            Some("INTERSTELLAR · Bonus Disc")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn your_corrections_win() {
+        let dir = std::env::temp_dir().join(format!("bloom-videos-mine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Buffy")).unwrap();
+        for f in [
+            "Brasil.1985.mkv",
+            "Buffy/Buffy S01E01.mkv",
+            "Buffy/Buffy S01E02.mkv",
+        ] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let mut files = scan(std::slice::from_ref(&dir), &[]);
+        let mut overrides = Overrides::default();
+        overrides.set_film(
+            &dir.join("Brasil.1985.mkv"),
+            overrides::Override {
+                title: Some("Brazil".into()),
+                edition: Some("Director's Cut".into()),
+                tvdb_id: Some(42),
+                ..Default::default()
+            },
+        );
+        overrides.set_show(
+            "buffy",
+            overrides::Override {
+                title: Some("Buffy the Vampire Slayer".into()),
+                year: Some(1997),
+                tvdb_id: Some(70327),
+                ..Default::default()
+            },
+        );
+        let pins = apply_overrides(&mut files, &overrides);
+        assert_eq!(
+            pins,
+            [
+                Pin {
+                    kind: Kind::Movie,
+                    name: "Brazil".into(),
+                    year: Some(1985),
+                    id: 42
+                },
+                Pin {
+                    kind: Kind::Series,
+                    name: "Buffy the Vampire Slayer".into(),
+                    year: Some(1997),
+                    id: 70327
+                },
+            ],
+            "pinned under the corrected names, each show once"
+        );
+        let library = build(&files, None, &overrides);
+        let film = &library.films[0];
+        assert_eq!(
+            (film.title.as_str(), film.year, film.edition.as_deref()),
+            ("Brazil", Some(1985), Some("Director's Cut"))
+        );
+        let show = &library.shows[0];
+        assert_eq!(
+            (show.name.as_str(), show.year, show.override_key.as_str()),
+            ("Buffy the Vampire Slayer", Some(1997), "buffy"),
+            "still kept under the name its files give"
+        );
+        assert_eq!(show.episode_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Scans and asks the real API (and uses the real cache):
     /// `BLOOM_THETVDB_API_KEY=… cargo test -- --ignored fills_in_from_thetvdb`
     #[test]
@@ -583,7 +926,12 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"").unwrap();
         }
-        let updates = start(vec![dir.clone()], Vec::new(), Some(Client::new(key)));
+        let updates = start(
+            vec![dir.clone()],
+            Vec::new(),
+            Some(Client::new(key)),
+            Overrides::default(),
+        );
         let mut last = None;
         while let Ok(library) = updates.recv_blocking() {
             last = Some(library);

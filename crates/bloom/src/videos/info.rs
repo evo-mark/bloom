@@ -28,6 +28,18 @@ struct Lookup {
     id: Option<u64>,
     /// Seconds since 1970.
     at: u64,
+    /// Chosen by you ("Edit details…"), not found by searching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+}
+
+/// A show or film you've said is a particular TheTVDB entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub kind: Kind,
+    pub name: String,
+    pub year: Option<u32>,
+    pub id: u64,
 }
 
 pub struct InfoCache {
@@ -81,6 +93,40 @@ impl InfoCache {
         read_json(&self.details_path(Kind::Movie, id))
     }
 
+    /// Make `pins` the answers for their names, and go back to searching
+    /// for names no longer pinned.
+    pub fn set_pins(&mut self, pins: &[Pin]) {
+        let wanted: HashMap<String, u64> = pins
+            .iter()
+            .map(|p| (Self::key(p.kind, &p.name, p.year), p.id))
+            .collect();
+        let before = self.lookups.len();
+        let mut changed = false;
+        self.lookups
+            .retain(|key, l| !l.pinned || wanted.contains_key(key));
+        changed |= self.lookups.len() != before;
+        for (key, id) in wanted {
+            let pinned = self
+                .lookups
+                .get(&key)
+                .is_some_and(|l| l.pinned && l.id == Some(id));
+            if !pinned {
+                self.lookups.insert(
+                    key,
+                    Lookup {
+                        id: Some(id),
+                        at: now(),
+                        pinned: true,
+                    },
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            write_json(&self.dir.join("lookups.json"), &self.lookups);
+        }
+    }
+
     fn id(&self, kind: Kind, name: &str, year: Option<u32>) -> Option<u64> {
         self.lookups.get(&Self::key(kind, name, year))?.id
     }
@@ -90,7 +136,7 @@ impl InfoCache {
     pub fn wants(&self, kind: Kind, name: &str, year: Option<u32>) -> bool {
         match self.lookups.get(&Self::key(kind, name, year)) {
             None => true,
-            Some(Lookup { id: None, at }) => older_than(*at, RETRY_AFTER),
+            Some(Lookup { id: None, at, .. }) => older_than(*at, RETRY_AFTER),
             Some(Lookup { id: Some(id), .. }) => {
                 let path = self.details_path(kind, *id);
                 modified_age(&path).is_none_or(|age| age > REFRESH_AFTER)
@@ -126,7 +172,15 @@ impl InfoCache {
         year: Option<u32>,
     ) -> Result<Option<Found>, super::tvdb::Error> {
         let key = Self::key(Kind::Movie, name, year);
-        let found = client.find(name, year, Kind::Movie)?;
+        let found = match self
+            .lookups
+            .get(&key)
+            .filter(|l| l.pinned)
+            .and_then(|l| l.id)
+        {
+            Some(id) => Some(client.movie(id)?),
+            None => client.find(name, year, Kind::Movie)?,
+        };
         if let Some(f) = &found {
             write_json(&self.details_path(Kind::Movie, f.id), f);
         }
@@ -135,7 +189,15 @@ impl InfoCache {
     }
 
     fn remember(&mut self, key: String, id: Option<u64>) {
-        self.lookups.insert(key, Lookup { id, at: now() });
+        let pinned = self.lookups.get(&key).is_some_and(|l| l.pinned);
+        self.lookups.insert(
+            key,
+            Lookup {
+                id,
+                at: now(),
+                pinned,
+            },
+        );
         write_json(&self.dir.join("lookups.json"), &self.lookups);
     }
 
@@ -257,6 +319,36 @@ mod tests {
         assert!(
             cache.wants(Kind::Movie, "Nothing", None),
             "another year's another film"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pins_replace_searching_until_unpinned() {
+        let dir = std::env::temp_dir().join(format!("bloom-video-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cache = InfoCache::in_dir(dir.clone());
+        cache.remember(InfoCache::key(Kind::Series, "Buffy", None), Some(1));
+        let pin = Pin {
+            kind: Kind::Series,
+            name: "Buffy".into(),
+            year: None,
+            id: 70327,
+        };
+        cache.set_pins(std::slice::from_ref(&pin));
+        assert_eq!(cache.id(Kind::Series, "buffy", None), Some(70327));
+        assert!(
+            cache.wants(Kind::Series, "Buffy", None),
+            "its details aren't read yet"
+        );
+        let cache2 = InfoCache::in_dir(dir.clone());
+        assert_eq!(cache2.id(Kind::Series, "Buffy", None), Some(70327), "kept");
+
+        cache.set_pins(&[]);
+        assert_eq!(
+            cache.id(Kind::Series, "Buffy", None),
+            None,
+            "searched for again"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

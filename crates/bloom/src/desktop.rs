@@ -167,6 +167,34 @@ fn run(rx: mpsc::Receiver<Request>, commands: async_channel::Sender<MediaCommand
     }
 }
 
+/// Ask every running Bloom to quit (`bloom --quit`, the launcher's "Quit
+/// Bloom"), through MPRIS: Bloom's own name and those of second copies.
+/// Returns how many were asked.
+pub fn quit_running() -> zbus::Result<usize> {
+    let conn = Connection::session()?;
+    let bus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+    let mut asked = 0;
+    for name in bus.list_names()? {
+        let name = name.as_str();
+        let ours = name == BUS_NAME
+            || name
+                .strip_prefix(BUS_NAME)
+                .is_some_and(|rest| rest.starts_with(".instance"));
+        if !ours {
+            continue;
+        }
+        conn.call_method(
+            Some(name),
+            OBJECT_PATH,
+            Some("org.mpris.MediaPlayer2"),
+            "Quit",
+            &(),
+        )?;
+        asked += 1;
+    }
+    Ok(asked)
+}
+
 /// Put Bloom on the bus as an MPRIS player.
 fn serve(commands: async_channel::Sender<MediaCommand>) -> zbus::Result<Connection> {
     let conn = zbus::blocking::connection::Builder::session()?

@@ -6,13 +6,27 @@
 //! A thread of its own talks to the bus and reads the cover, so the UI
 //! thread never waits. Each song's notification takes the place of the
 //! last one, so skipping through songs doesn't pile them up.
+//!
+//! Its Skip and Pause buttons come back as [`MediaCommand`]s, the same as
+//! the desktop's media keys.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
+use rust_i18n::t;
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
+
+use crate::desktop::MediaCommand;
+
+const SERVICE: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+/// The buttons' names, as the service hands them back.
+const SKIP: &str = "skip";
+const PAUSE: &str = "pause";
 
 /// Match the installed icon and desktop file (`packaging/linux/install.sh`).
 const APP_ICON: &str = "bloom";
@@ -34,12 +48,15 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    pub fn start() -> Self {
+    /// Button presses go to `commands`.
+    pub fn start(commands: async_channel::Sender<MediaCommand>) -> Self {
         let (tx, rx) = mpsc::channel::<SongNotice>();
+        // The notification showing, so only its buttons count.
+        let shown = Arc::new(AtomicU32::new(0));
         let _ = std::thread::Builder::new()
             .name("notifications".into())
             .spawn(move || {
-                let mut conn = None;
+                let mut conn: Option<Connection> = None;
                 let mut last_id = 0;
                 while let Ok(mut notice) = rx.recv() {
                     // Only the latest of songs skipped through quickly.
@@ -52,10 +69,16 @@ impl Notifier {
                                 |e| tracing::warn!(error = %e, "no session bus for notifications"),
                             )
                             .ok();
+                        if let Some(c) = &conn {
+                            listen(c.clone(), shown.clone(), commands.clone());
+                        }
                     }
                     let Some(c) = &conn else { continue };
                     match notify(c, &notice, last_id) {
-                        Ok(id) => last_id = id,
+                        Ok(id) => {
+                            last_id = id;
+                            shown.store(id, Ordering::Release);
+                        }
                         Err(e) => tracing::warn!(error = %e, "can't show a notification"),
                     }
                 }
@@ -68,6 +91,44 @@ impl Notifier {
     }
 }
 
+/// Hear the buttons pressed on the notification `shown`, on a thread of
+/// its own (it waits on the bus).
+fn listen(conn: Connection, shown: Arc<AtomicU32>, commands: async_channel::Sender<MediaCommand>) {
+    let _ = std::thread::Builder::new()
+        .name("notification-buttons".into())
+        .spawn(move || {
+            let signals = zbus::blocking::Proxy::new(&conn, SERVICE, PATH, SERVICE)
+                .and_then(|p| p.receive_signal("ActionInvoked"));
+            let signals = match signals {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "can't hear notification buttons");
+                    return;
+                }
+            };
+            for message in signals {
+                let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else {
+                    continue;
+                };
+                if id != shown.load(Ordering::Acquire) {
+                    continue; // another app's, or an old one of ours
+                }
+                if let Some(command) = command_for(&action) {
+                    let _ = commands.try_send(command);
+                }
+            }
+        });
+}
+
+/// What pressing the button called `action` does.
+fn command_for(action: &str) -> Option<MediaCommand> {
+    match action {
+        SKIP => Some(MediaCommand::Next),
+        PAUSE => Some(MediaCommand::PlayPause),
+        _ => None,
+    }
+}
+
 fn notify(conn: &Connection, notice: &SongNotice, replaces: u32) -> zbus::Result<u32> {
     let mut hints: HashMap<&str, Value> = HashMap::new();
     hints.insert("desktop-entry", Value::from(DESKTOP_ENTRY));
@@ -77,10 +138,13 @@ fn notify(conn: &Connection, notice: &SongNotice, replaces: u32) -> zbus::Result
     if let Some(image) = notice.cover.as_ref().and_then(|p| cover_data(p)) {
         hints.insert("image-data", image);
     }
+    // Button names and labels, in pairs.
+    let (pause, skip) = (t!("notify.pause"), t!("notify.skip"));
+    let actions = [PAUSE, pause.as_ref(), SKIP, skip.as_ref()];
     let reply = conn.call_method(
-        Some("org.freedesktop.Notifications"),
-        "/org/freedesktop/Notifications",
-        Some("org.freedesktop.Notifications"),
+        Some(SERVICE),
+        PATH,
+        Some(SERVICE),
         "Notify",
         &(
             "Bloom",
@@ -88,7 +152,7 @@ fn notify(conn: &Connection, notice: &SongNotice, replaces: u32) -> zbus::Result
             APP_ICON,
             notice.title.as_str(),
             body(notice),
-            Vec::<&str>::new(),
+            actions.as_slice(),
             hints,
             -1i32,
         ),
@@ -137,6 +201,17 @@ fn cover_data(path: &std::path::Path) -> Option<Value<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_are_media_commands() {
+        assert_eq!(command_for(SKIP), Some(MediaCommand::Next));
+        assert_eq!(command_for(PAUSE), Some(MediaCommand::PlayPause));
+        assert_eq!(
+            command_for("default"),
+            None,
+            "clicking the notification itself"
+        );
+    }
 
     #[test]
     fn body_is_artist_then_album_as_plain_text() {

@@ -33,6 +33,7 @@ mod tag_editor;
 mod theme;
 mod title_bar;
 mod unlock;
+mod video_details;
 mod video_menu;
 mod videos;
 

@@ -151,11 +151,23 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
         .child(table(t!("about.rust_crates"), crates.collect()))
         .child(table(
             t!("about.online_services"),
-            vec![(
-                "TheAudioDB".into(),
-                "theaudiodb.com".into(),
-                t!("about.service.theaudiodb").into(),
-            )],
+            vec![
+                (
+                    "TheAudioDB".into(),
+                    "theaudiodb.com".into(),
+                    t!("about.service.theaudiodb").into(),
+                ),
+                (
+                    "TheTVDB".into(),
+                    "thetvdb.com".into(),
+                    t!("about.service.thetvdb").into(),
+                ),
+                (
+                    "OpenSubtitles".into(),
+                    "opensubtitles.com".into(),
+                    t!("about.service.opensubtitles").into(),
+                ),
+            ],
         ));
 
     let dialog = card("about-card")

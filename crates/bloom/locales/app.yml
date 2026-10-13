@@ -112,6 +112,32 @@ videos.no_matching_shows:
   en-GB: "No shows match “%{search}”."
 videos.sort.recently_watched:
   en-GB: "Recently watched"
+details.edit:
+  en-GB: "Edit details…"
+details.heading:
+  en-GB: "Edit details"
+details.explain:
+  en-GB: "Leave a field empty to use what Bloom finds. Your changes are kept on this computer and win over file names and TheTVDB."
+details.title_field:
+  en-GB: "Title"
+details.year:
+  en-GB: "Year"
+details.edition:
+  en-GB: "Edition"
+details.tvdb_id:
+  en-GB: "TheTVDB ID"
+details.automatic:
+  en-GB: "Found automatically"
+details.reset:
+  en-GB: "Reset"
+details.bad_year:
+  en-GB: "The year should be four digits, like 1985."
+details.bad_tvdb_id:
+  en-GB: "The TheTVDB ID should be a number: it's listed on the film's or show's page on thetvdb.com."
+details.cant_save:
+  en-GB: "Couldn't save: %{error}"
+videos.disc_n:
+  en-GB: "Disc %{n}"
 videos.no_films:
   en-GB: "No films were found in your video folders."
 videos.no_shows:
@@ -1235,6 +1261,14 @@ about.online_services:
   en-GB: "Online services"
 about.service.theaudiodb:
   en-GB: "Album covers and artist pictures for the Music tab, made by its community. Only used when Download missing artwork is on."
+about.service.thetvdb:
+  en-GB: "Film and TV posters, episode names and descriptions for the Videos page, made by its community. Only used when Download film and TV information is on."
+about.service.opensubtitles:
+  en-GB: "Subtitles to download for what's playing, made by its community. Only used when you choose Search OpenSubtitles…"
+notify.pause:
+  en-GB: "Pause"
+notify.skip:
+  en-GB: "Skip"
 toast.minutes:
   en-GB: "%{n} min"
 toast.paused:

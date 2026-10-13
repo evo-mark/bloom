@@ -237,7 +237,10 @@ fn real_subtitles() {
     });
     let info = sink.open_file(&film, Duration::from_secs(600)).unwrap();
     for s in &info.subtitles {
-        println!("track {} {} {:?} text={}", s.number, s.language, s.title, s.text);
+        println!(
+            "track {} {} {:?} text={}",
+            s.number, s.language, s.title, s.text
+        );
     }
     std::thread::sleep(Duration::from_secs(8));
     let events = events.lock().unwrap();

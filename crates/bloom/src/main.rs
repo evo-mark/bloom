@@ -62,6 +62,10 @@ pub struct Cli {
     /// Start with "Open Disc": the discs in this computer's drives.
     #[arg(long, conflicts_with = "source")]
     pub open_disc: bool,
+
+    /// Quit Bloom if it's running (in the tray too), then exit.
+    #[arg(long, conflicts_with_all = ["source", "open_disc"])]
+    pub quit: bool,
 }
 
 fn main() -> Result<()> {
@@ -77,6 +81,14 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    if cli.quit {
+        match desktop::quit_running() {
+            Ok(0) => tracing::info!("Bloom isn't running"),
+            Ok(n) => tracing::info!(n, "asked Bloom to quit"),
+            Err(e) => anyhow::bail!("can't reach Bloom: {e}"),
+        }
+        return Ok(());
+    }
     let mut config = Config::load(cli.config.as_deref())?;
     if cli.keydb.is_some() {
         config.keydb = cli.keydb.clone();
