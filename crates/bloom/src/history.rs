@@ -77,6 +77,9 @@ pub struct RecentEntry {
     /// the same drive (and whether it's in the drive now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+    /// Video → Aspect Ratio and Crop chosen for it, when not the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<SavedFraming>,
     /// The title [`Self::position`] is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watched: Option<Watched>,
@@ -106,6 +109,13 @@ pub struct SavedSecondary {
     pub path: PathBuf,
     pub gain: f32,
     pub offset_ms: i64,
+}
+
+/// Video → Aspect Ratio and Crop, by their stable names ("16:9", "auto").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedFraming {
+    pub aspect: String,
+    pub crop: String,
 }
 
 /// A remembered subtitle choice.
@@ -212,6 +222,7 @@ impl Recent {
                 audio: None,
                 secondary: None,
                 volume: None,
+                framing: None,
                 watched: None,
             },
         };
@@ -258,6 +269,14 @@ impl Recent {
             .find(|e| e.source == source)?
             .subtitles
             .as_ref()
+    }
+
+    /// Remember (or forget, with `None`) Video → Aspect Ratio and Crop for
+    /// `source`.
+    pub fn set_framing(&mut self, source: &Path, framing: Option<SavedFraming>) {
+        if let Some(e) = self.find(source) {
+            e.framing = framing;
+        }
     }
 
     /// Remember the disc audio track for `source`.

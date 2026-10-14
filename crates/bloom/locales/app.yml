@@ -105,7 +105,7 @@ videos.choose_folders:
 videos.search_films:
   en-GB: "Search films"
 videos.search_shows:
-  en-GB: "Search shows"
+  en-GB: "Search shows and episodes"
 videos.no_matching_films:
   en-GB: "No films match “%{search}”."
 videos.no_matching_shows:
@@ -128,6 +128,16 @@ details.tvdb_id:
   en-GB: "TheTVDB ID"
 details.automatic:
   en-GB: "Found automatically"
+details.poster:
+  en-GB: "Poster"
+details.choose_poster:
+  en-GB: "Choose…"
+details.poster_automatic:
+  en-GB: "Automatic"
+details.choose_poster_prompt:
+  en-GB: "Choose a poster"
+details.not_a_picture:
+  en-GB: "That isn't a picture Bloom can show (JPEG, PNG or WebP)."
 details.reset:
   en-GB: "Reset"
 details.bad_year:
@@ -136,6 +146,8 @@ details.bad_tvdb_id:
   en-GB: "The TheTVDB ID should be a number: it's listed on the film's or show's page on thetvdb.com."
 details.cant_save:
   en-GB: "Couldn't save: %{error}"
+videos.and_more:
+  en-GB: "%{what}, and %{n} more"
 videos.disc_n:
   en-GB: "Disc %{n}"
 videos.no_films:

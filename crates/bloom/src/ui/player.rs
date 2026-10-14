@@ -78,7 +78,8 @@ use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
 use crate::drives::{self, DriveMedia, InsertWatch};
 use crate::history::{
-    Recent, RecentSongs, SavedAudio, SavedSecondary, SavedSubtitles, SourceKind, Watched,
+    Recent, RecentSongs, SavedAudio, SavedFraming, SavedSecondary, SavedSubtitles, SourceKind,
+    Watched,
 };
 use crate::library::{
     AlbumEntry, ArtistEntry, Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus,
@@ -922,6 +923,7 @@ impl PlayerView {
             self.restore_subtitles(&source, cx);
             self.restore_audio(&source);
         }
+        self.restore_framing(&source);
         self.drive = drive;
         self.removed = None;
         self.source = Some(source);
@@ -3843,12 +3845,16 @@ impl PlayerView {
             .iter()
             .map(|e| (e.source.clone(), e.last_played))
             .collect();
-        let order = match self.videos_tab {
-            VideosTab::Films => videos::film_order(&self.videos.films, sort, &search, &watched),
+        let (order, hits) = match self.videos_tab {
+            VideosTab::Films => (
+                videos::film_order(&self.videos.films, sort, &search, &watched),
+                HashMap::new(),
+            ),
             VideosTab::Tv => videos::show_order(&self.videos.shows, sort, &search, &watched),
         };
         VideosModel {
             order,
+            hits,
             sort,
             sort_open: self.open_select == Some(videos::VIDEOS_SORT),
             search: self.videos_search.clone().into(),
@@ -3957,7 +3963,19 @@ impl PlayerView {
                 })
             }
         };
-        let editor = DetailsEditor::new(target, name, current.as_ref(), found, cx);
+        let found_poster = match &target {
+            DetailsTarget::Film(path) => library
+                .films
+                .iter()
+                .find(|f| &f.path == path)
+                .and_then(|f| f.poster.clone()),
+            DetailsTarget::Show(key) => library
+                .shows
+                .iter()
+                .find(|s| &s.override_key == key)
+                .and_then(|s| s.poster.clone()),
+        };
+        let editor = DetailsEditor::new(target, name, current.as_ref(), found, found_poster, cx);
         if let Some(first) = editor.focus.first() {
             window.focus(first, cx);
         }
@@ -4020,6 +4038,45 @@ impl PlayerView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// "Choose…" beside the poster: pick a picture for it.
+    pub(super) fn choose_details_poster(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("details.choose_poster_prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                let Some(editor) = &mut view.details_editor else {
+                    return;
+                };
+                if crate::videos::is_poster_image(&path) {
+                    editor.poster = Some(path);
+                    editor.error = None;
+                } else {
+                    editor.error = Some(t!("details.not_a_picture").into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Automatic" beside the poster: the poster Bloom finds, not yours.
+    pub(super) fn clear_details_poster(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.details_editor {
+            editor.poster = None;
+            cx.notify();
+        }
     }
 
     /// Keep the dialog's corrections and look through the folders again
@@ -4096,6 +4153,17 @@ impl PlayerView {
         self.videos_show = Some(key);
         self.videos_season = None;
         cx.notify();
+    }
+
+    /// Open a show at `season` (else its first).
+    pub(super) fn open_show_at(
+        &mut self,
+        key: String,
+        season: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_show(key, cx);
+        self.videos_season = season;
     }
 
     pub(super) fn close_show(&mut self, cx: &mut Context<Self>) {
@@ -4864,6 +4932,7 @@ impl PlayerView {
         self.aspect_ratio = aspect;
         // Bars are measured at the shape the picture's shown at.
         self.auto_crop = AutoCrop::default();
+        self.remember_framing();
         cx.notify();
     }
 
@@ -4873,7 +4942,35 @@ impl PlayerView {
         if crop == CropMode::Auto {
             self.auto_crop = AutoCrop::default();
         }
+        self.remember_framing();
         cx.notify();
+    }
+
+    /// Keep Video → Aspect Ratio and Crop with the playing film in the
+    /// history, for the next time it's played (forgotten when they're back
+    /// to the defaults).
+    fn remember_framing(&mut self) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        let defaults =
+            self.aspect_ratio == AspectRatio::default() && self.crop_mode == CropMode::default();
+        let framing = (!defaults).then(|| SavedFraming {
+            aspect: self.aspect_ratio.id().to_string(),
+            crop: self.crop_mode.id().to_string(),
+        });
+        self.recent.set_framing(&source, framing);
+        self.save_session();
+    }
+
+    /// Put back the Aspect Ratio and Crop last chosen for `source`.
+    fn restore_framing(&mut self, source: &Path) {
+        let Some(saved) = self.recent.entry(source).and_then(|e| e.framing.clone()) else {
+            return;
+        };
+        tracing::info!(?saved, "restoring aspect ratio and crop");
+        self.aspect_ratio = AspectRatio::from_id(&saved.aspect).unwrap_or_default();
+        self.crop_mode = CropMode::from_id(&saved.crop).unwrap_or_default();
     }
 
     pub(super) fn toggle_quick_menu(&mut self, cx: &mut Context<Self>) {

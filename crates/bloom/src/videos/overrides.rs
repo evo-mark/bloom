@@ -35,6 +35,16 @@ pub struct Override {
     /// The TheTVDB entry it is, instead of the one searching finds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tvdb_id: Option<u64>,
+    /// A picture of your choosing for its poster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster: Option<PathBuf>,
+}
+
+impl Override {
+    /// The poster chosen, if it's still there.
+    pub fn poster(&self) -> Option<PathBuf> {
+        self.poster.clone().filter(|p| p.is_file())
+    }
 }
 
 impl Override {

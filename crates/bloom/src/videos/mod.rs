@@ -407,6 +407,14 @@ fn show_folder(episode: &Path, root: &Path) -> Option<PathBuf> {
     (folder != root && folder.starts_with(root)).then(|| folder.to_path_buf())
 }
 
+/// `path` is a picture that can be a poster (by its type).
+pub fn is_poster_image(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 /// A poster image named `stem` (any image type) in `dir`.
 fn image_named(dir: &Path, stem: &str) -> Option<PathBuf> {
     IMAGE_EXTENSIONS
@@ -445,10 +453,14 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
             Parsed::Film { title, year } => {
                 let info = cache.and_then(|c| c.movie(title, *year));
                 library.from_tvdb |= info.is_some();
-                let poster = film_poster(&file.path, title).or_else(|| {
-                    let url = info.as_ref()?.image.as_deref()?;
-                    cache?.art(url)
-                });
+                let poster = overrides
+                    .film(&file.path)
+                    .and_then(overrides::Override::poster)
+                    .or_else(|| film_poster(&file.path, title))
+                    .or_else(|| {
+                        let url = info.as_ref()?.image.as_deref()?;
+                        cache?.art(url)
+                    });
                 // Your title and year win over TheTVDB's.
                 let mine = overrides.film(&file.path);
                 let title = match mine.and_then(|o| o.title.as_ref()) {
@@ -481,10 +493,13 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
             } => {
                 let key = show_key(show, *year);
                 let (show_entry, episodes) = shows.entry(key.clone()).or_insert_with(|| {
-                    let poster = file
-                        .show_folder
-                        .as_deref()
-                        .and_then(|f| POSTER_NAMES.iter().find_map(|n| image_named(f, n)));
+                    let poster = overrides
+                        .show(&file.override_key)
+                        .and_then(overrides::Override::poster)
+                        .or_else(|| {
+                            let folder = file.show_folder.as_deref()?;
+                            POSTER_NAMES.iter().find_map(|n| image_named(folder, n))
+                        });
                     let show = Show {
                         key,
                         override_key: file.override_key.clone(),

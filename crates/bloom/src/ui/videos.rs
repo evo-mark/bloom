@@ -69,6 +69,8 @@ pub(super) struct VideosModel {
     /// The tab's films or shows to show, in order (indexes into
     /// `library.films` or `library.shows`).
     pub order: Vec<usize>,
+    /// Shows found by an episode's title (by index into `library.shows`).
+    pub hits: HashMap<usize, EpisodeHit>,
     /// The tab's order.
     pub sort: VideoSort,
     pub sort_open: bool,
@@ -106,16 +108,62 @@ pub(super) fn film_order(
     order
 }
 
-/// The shows matching `search`, in `sort` order (indexes into `shows`,
-/// which come A to Z). A show was last watched when any episode was.
+/// An episode whose title matched the search, for a show whose name
+/// didn't.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct EpisodeHit {
+    pub season: u32,
+    /// "S2 E3 · Title", and how many more matched.
+    pub label: String,
+}
+
+/// The first of `show`'s episodes whose title matches `search`, if its
+/// name doesn't.
+fn episode_hit(show: &Show, search: &Search) -> Option<EpisodeHit> {
+    if search.is_empty() || search.matches(&show.name) {
+        return None;
+    }
+    let mut hits = show.seasons.iter().flat_map(|season| {
+        season
+            .episodes
+            .iter()
+            .filter(|e| e.title.as_deref().is_some_and(|t| search.matches(t)))
+            .map(move |e| (season.number, e))
+    });
+    let (season, first) = hits.next()?;
+    let more = hits.count();
+    let mut label = match (season, first.number) {
+        (0, Some(n)) => t!("videos.special_n", n = n).into_owned(),
+        (s, Some(n)) => t!("videos.episode_code", season = s, n = n).into_owned(),
+        _ => String::new(),
+    };
+    if let Some(title) = &first.title {
+        if !label.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(title);
+    }
+    if more > 0 {
+        label = t!("videos.and_more", what = label, n = more).into_owned();
+    }
+    Some(EpisodeHit { season, label })
+}
+
+/// The shows matching `search` by name, or by an episode's title (with
+/// that episode, by the show's index), in `sort` order (indexes into
+/// `shows`, which come A to Z). A show was last watched when any episode
+/// was.
 pub(super) fn show_order(
     shows: &[Show],
     sort: VideoSort,
     search: &Search,
     watched: &Watched,
-) -> Vec<usize> {
+) -> (Vec<usize>, HashMap<usize, EpisodeHit>) {
+    let hits: HashMap<usize, EpisodeHit> = (0..shows.len())
+        .filter_map(|i| Some((i, episode_hit(&shows[i], search)?)))
+        .collect();
     let mut order: Vec<usize> = (0..shows.len())
-        .filter(|&i| search.matches(&shows[i].name))
+        .filter(|&i| search.matches(&shows[i].name) || hits.contains_key(&i))
         .collect();
     let last_watched = |s: &Show| {
         s.seasons
@@ -133,7 +181,7 @@ pub(super) fn show_order(
             order.sort_by_cached_key(|&i| std::cmp::Reverse(last_watched(&shows[i])))
         }
     }
-    order
+    (order, hits)
 }
 
 fn sort_label(sort: VideoSort) -> SharedString {
@@ -244,7 +292,7 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
                 .order
                 .iter()
                 .filter_map(|&i| Some((i, library.shows.get(i)?)))
-                .map(|(i, show)| show_item(i, show, model.layout, cx))
+                .map(|(i, show)| show_item(i, show, model.hits.get(&i), model.layout, cx))
                 .collect(),
         };
         div()
@@ -567,11 +615,16 @@ fn episodes(n: usize) -> String {
 fn show_item(
     i: usize,
     show: &Show,
+    hit: Option<&EpisodeHit>,
     layout: MusicLayout,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let key = show.key.clone();
-    let open = cx.listener(move |view, _, _, cx| view.open_show(key.clone(), cx));
+    // Found by an episode: open at its season.
+    let season = hit.map(|h| h.season);
+    let open = cx.listener(move |view, _, _, cx| view.open_show_at(key.clone(), season, cx));
+    // The episode found, in place of the season count.
+    let detail = hit.map_or_else(|| show_detail(show), |h| h.label.clone());
     let menu = {
         let (target, name) = (Target::Show(show.override_key.clone()), show.name.clone());
         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
@@ -584,7 +637,7 @@ fn show_item(
             ("videos-show", i),
             picture(show.poster.clone(), POSTER_W, POSTER_H, 40., None),
             show.name.clone(),
-            show_detail(show),
+            detail.clone(),
         )
         .on_click(open)
         .into_any_element(),
@@ -598,7 +651,10 @@ fn show_item(
                 None,
             ),
             show.name.clone(),
-            show.year.map(|y| y.to_string()).unwrap_or_default(),
+            match hit {
+                Some(h) => h.label.clone(),
+                None => show.year.map(|y| y.to_string()).unwrap_or_default(),
+            },
             show_detail(show),
         )
         .on_click(open)
@@ -897,15 +953,72 @@ mod tests {
         };
         let shows = vec![show("Andor", "/tv/a.mkv"), show("Blackadder", "/tv/b.mkv")];
         let watched: Watched = [(PathBuf::from("/tv/b.mkv"), 9)].into();
-        let order = show_order(
+        let (order, _) = show_order(
             &shows,
             VideoSort::RecentlyWatched,
             &Search::new(""),
             &watched,
         );
         assert_eq!(order, [1, 0]);
-        let order = show_order(&shows, VideoSort::AToZ, &Search::new("black"), &watched);
+        let (order, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("black"), &watched);
         assert_eq!(order, [1]);
+        assert!(hits.is_empty(), "found by name: no episode shown");
+    }
+
+    #[test]
+    fn shows_are_found_by_their_episodes() {
+        let episode = |n: u32, title: &str| Episode {
+            path: format!("/tv/{title}.mkv").into(),
+            number: Some(n),
+            last: None,
+            title: Some(title.into()),
+            overview: None,
+            aired: None,
+            still: None,
+        };
+        let shows = vec![Show {
+            key: "andor".into(),
+            override_key: "andor".into(),
+            name: "Andor".into(),
+            year: None,
+            overview: None,
+            poster: None,
+            added: 0,
+            seasons: vec![
+                crate::videos::Season {
+                    number: 1,
+                    episodes: vec![episode(1, "Kassa"), episode(2, "That Would Be Me")],
+                },
+                crate::videos::Season {
+                    number: 2,
+                    episodes: vec![episode(3, "Harvest"), episode(4, "Messenger")],
+                },
+            ],
+        }];
+        let none = Watched::new();
+        let (order, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("harvest"), &none);
+        assert_eq!(order, [0]);
+        assert_eq!(
+            hits.get(&0),
+            Some(&EpisodeHit {
+                season: 2,
+                label: "S2 E3 · Harvest".into()
+            })
+        );
+        let (_, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("an"), &none);
+        assert_eq!(
+            hits.get(&0).map(|h| h.label.as_str()),
+            None,
+            "“an” is in the name"
+        );
+        let (_, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("ss"), &none);
+        assert_eq!(
+            hits.get(&0).map(|h| h.label.as_str()),
+            Some("S1 E1 · Kassa, and 1 more"),
+            "Kassa and Messenger"
+        );
+        let (order, _) = show_order(&shows, VideoSort::AToZ, &Search::new("zzz"), &none);
+        assert!(order.is_empty());
     }
 
     #[test]

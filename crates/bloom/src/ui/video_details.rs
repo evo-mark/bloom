@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, Pixels, Point, SharedString, anchored, deferred, div,
-    prelude::*, px,
+    Context, FocusHandle, KeyDownEvent, ObjectFit, Pixels, Point, SharedString, anchored, deferred,
+    div, img, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -72,6 +72,10 @@ pub(super) struct DetailsEditor {
     /// There are corrections saved (so they can be reset).
     pub saved: bool,
     pub error: Option<SharedString>,
+    /// The picture you've chosen for its poster.
+    pub poster: Option<PathBuf>,
+    /// The poster it has now (what's shown while you haven't chosen one).
+    pub found_poster: Option<PathBuf>,
 }
 
 impl DetailsEditor {
@@ -82,6 +86,7 @@ impl DetailsEditor {
         name: String,
         current: Option<&Override>,
         found: impl Fn(Field) -> String,
+        found_poster: Option<PathBuf>,
         cx: &mut Context<PlayerView>,
     ) -> Self {
         let fields = match target {
@@ -107,13 +112,18 @@ impl DetailsEditor {
             name,
             saved: current.is_some_and(|o| !o.is_empty()),
             error: None,
+            poster: mine.poster.clone(),
+            found_poster,
         }
     }
 
     /// What's typed, as corrections; an error to show if it doesn't make
     /// sense.
     pub fn corrections(&self) -> Result<Override, SharedString> {
-        let mut out = Override::default();
+        let mut out = Override {
+            poster: self.poster.clone(),
+            ..Override::default()
+        };
         for (field, value) in self.fields.iter().zip(&self.values) {
             let value = value.trim();
             if value.is_empty() {
@@ -232,6 +242,68 @@ pub(super) fn dialog(
     };
     let fields: Vec<_> = (0..editor.fields.len()).map(|i| field(i, cx)).collect();
 
+    // The poster: yours, else the one it has.
+    let shown = editor
+        .poster
+        .clone()
+        .or_else(|| editor.found_poster.clone());
+    let poster_name: SharedString = match &editor.poster {
+        Some(p) => p
+            .file_name()
+            .map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+            .into(),
+        None => t!("details.automatic").into(),
+    };
+    let poster = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_none()
+                .w(px(40.))
+                .h(px(60.))
+                .rounded_sm()
+                .overflow_hidden()
+                .bg(colors().field)
+                .children(shown.map(|p| img(p).size_full().object_fit(ObjectFit::Cover))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(colors().muted)
+                        .child(t!("details.poster")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .truncate()
+                        .when(editor.poster.is_none(), |d| d.text_color(colors().faint))
+                        .child(poster_name),
+                ),
+        )
+        .when(editor.poster.is_some(), |d| {
+            d.child(
+                text_button("details-poster-auto", t!("details.poster_automatic"))
+                    .py_1p5()
+                    .on_click(cx.listener(|view, _, _, cx| view.clear_details_poster(cx))),
+            )
+        })
+        .child(
+            text_button("details-poster-choose", t!("details.choose_poster"))
+                .py_1p5()
+                .on_click(cx.listener(|view, _, _, cx| view.choose_details_poster(cx))),
+        );
+
     let reset = editor.saved;
     let buttons = div()
         .flex()
@@ -321,6 +393,7 @@ pub(super) fn dialog(
                     .child(t!("details.explain")),
             )
             .children(fields)
+            .child(poster)
             .child(buttons),
     )
 }
@@ -339,6 +412,8 @@ mod tests {
             fields,
             saved: false,
             error: None,
+            poster: None,
+            found_poster: None,
         }
     }
 
@@ -355,6 +430,7 @@ mod tests {
                 year: None,
                 edition: Some("Director's Cut".into()),
                 tvdb_id: Some(123),
+                poster: None,
             })
         );
         let e = editor(vec![Field::Title, Field::Year], &["", ""]);

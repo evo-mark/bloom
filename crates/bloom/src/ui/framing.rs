@@ -38,6 +38,25 @@ impl AspectRatio {
         Self::R5x4,
     ];
 
+    /// What the history calls it (stable: not translated).
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::R16x9 => "16:9",
+            Self::R4x3 => "4:3",
+            Self::R1x1 => "1:1",
+            Self::R16x10 => "16:10",
+            Self::R221 => "2.21:1",
+            Self::R235 => "2.35:1",
+            Self::R239 => "2.39:1",
+            Self::R5x4 => "5:4",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+
     /// Width ÷ height, or `None` for the video's own.
     pub(super) fn value(self) -> Option<f32> {
         Some(match self {
@@ -103,6 +122,28 @@ impl CropMode {
         Self::R5x4,
         Self::R1x1,
     ];
+
+    /// What the history calls it (stable: not translated).
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::R16x10 => "16:10",
+            Self::R16x9 => "16:9",
+            Self::R4x3 => "4:3",
+            Self::R185 => "1.85:1",
+            Self::R221 => "2.21:1",
+            Self::R235 => "2.35:1",
+            Self::R239 => "2.39:1",
+            Self::R5x3 => "5:3",
+            Self::R5x4 => "5:4",
+            Self::R1x1 => "1:1",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.id() == id)
+    }
 
     /// The shape to cut the picture to (width ÷ height), if a fixed one.
     fn ratio(self) -> Option<f32> {
@@ -434,6 +475,17 @@ impl AutoCrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_keep_their_names() {
+        for a in AspectRatio::ALL {
+            assert_eq!(AspectRatio::from_id(a.id()), Some(a));
+        }
+        for c in CropMode::ALL {
+            assert_eq!(CropMode::from_id(c.id()), Some(c));
+        }
+        assert_eq!(CropMode::from_id("nonsense"), None);
+    }
 
     fn close(a: Rect, b: Rect) -> bool {
         [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
