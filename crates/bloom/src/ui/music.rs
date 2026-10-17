@@ -1,4 +1,4 @@
-//! The Music tab: the albums and artists in the audio folders, as a grid
+//! The Music tab: the albums, artists and songs in the audio folders, as a grid
 //! of covers or a list, sorted as chosen, with the background indexing's
 //! progress at the top; and an artist's page, with a section for each of
 //! their albums. Opening an artist flies their picture from the grid or
@@ -25,7 +25,7 @@ use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
 use super::settings::select_sized;
 use super::theme::colors;
-use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView};
+use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView, SongSort};
 use crate::library::{AlbumEntry, ArtistEntry, Snapshot, Status, TrackEntry};
 use crate::play_stats::{ArtistPlays, PlayStats};
 
@@ -247,9 +247,14 @@ fn probe(record: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {
 pub(super) struct MusicModel {
     pub config: MusicConfig,
     pub snapshot: Arc<Snapshot>,
-    /// The shown items (indexes into the snapshot's albums or artists), in
-    /// order.
+    /// The shown items (indexes into the snapshot's albums or artists, or
+    /// into `songs`), in order.
     pub order: Arc<[usize]>,
+    /// Every song ([`all_songs`]), for the Songs view.
+    pub songs: Arc<[SongRef]>,
+    /// The song playing, and the one whose menu is open.
+    pub playing: Option<PathBuf>,
+    pub menu_for: Option<PathBuf>,
     pub status: Status,
     /// No audio folders chosen yet.
     pub no_folders: bool,
@@ -352,11 +357,117 @@ pub(super) fn artist_order(
     order
 }
 
+/// A song in the library: its album's index in the snapshot, and its
+/// index in that album's tracks.
+pub(super) type SongRef = (usize, usize);
+
+/// Every song in the library, album by album.
+pub(super) fn all_songs(snapshot: &Snapshot) -> Vec<SongRef> {
+    snapshot
+        .albums
+        .iter()
+        .enumerate()
+        .flat_map(|(a, album)| (0..album.track_list.len()).map(move |t| (a, t)))
+        .collect()
+}
+
+/// Who a song's by, as shown: its own artist tag, else its album's.
+fn song_artist<'a>(album: &'a AlbumEntry, track: &'a TrackEntry) -> &'a str {
+    track.artist.as_deref().unwrap_or(&album.artist)
+}
+
+/// Whether `search` finds the song: by its title, artist or album.
+pub(super) fn song_matches(search: &Search, album: &AlbumEntry, track: &TrackEntry) -> bool {
+    search.matches(&track.title)
+        || search.matches(song_artist(album, track))
+        || search.matches(&album.title)
+}
+
+/// `songs` (indexes into it) in `sort` order.
+pub(super) fn song_order(
+    snapshot: &Snapshot,
+    songs: &[SongRef],
+    sort: SongSort,
+    stats: &PlayStats,
+) -> Vec<usize> {
+    use std::cmp::Ordering;
+    let song = |i: usize| {
+        let (a, t) = songs[i];
+        let album = &snapshot.albums[a];
+        (album, &album.track_list[t])
+    };
+    // Sort keys worked out once per song, not per comparison.
+    let titles: Vec<String> = (0..songs.len()).map(|i| fold(&song(i).1.title)).collect();
+    let artists: Vec<String> = match sort {
+        SongSort::Artist => (0..songs.len())
+            .map(|i| {
+                let (album, track) = song(i);
+                fold(song_artist(album, track))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let plays: Vec<Option<crate::play_stats::PlayRecord>> = match sort {
+        SongSort::MostPlayed | SongSort::RecentlyPlayed => (0..songs.len())
+            .map(|i| {
+                let (album, track) = song(i);
+                stats.get(&album.artist, &album.title, &track.title)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let by_title = |i: usize, j: usize| titles[i].cmp(&titles[j]);
+    // An album's songs in its order: by disc, then track number.
+    let in_album = |i: usize, j: usize| {
+        let ((a, ta), (b, tb)) = (song(i), song(j));
+        a.title_sort
+            .cmp(&b.title_sort)
+            .then_with(|| a.key.cmp(&b.key))
+            .then_with(|| (ta.disc, ta.number).cmp(&(tb.disc, tb.number)))
+            .then_with(|| songs[i].1.cmp(&songs[j].1))
+    };
+    let mut order: Vec<usize> = (0..songs.len()).collect();
+    order.sort_by(|&i, &j| -> Ordering {
+        match sort {
+            SongSort::AToZ => by_title(i, j).then_with(|| in_album(i, j)),
+            SongSort::ZToA => by_title(j, i).then_with(|| in_album(i, j)),
+            SongSort::Artist => artists[i]
+                .cmp(&artists[j])
+                .then_with(|| song(i).0.year.cmp(&song(j).0.year))
+                .then_with(|| in_album(i, j)),
+            SongSort::Album => in_album(i, j),
+            SongSort::RecentlyAdded => song(j)
+                .0
+                .added
+                .cmp(&song(i).0.added)
+                .then_with(|| in_album(i, j)),
+            SongSort::MostPlayed => {
+                let count = |p: &Option<crate::play_stats::PlayRecord>| {
+                    p.map_or((0, 0), |p| (p.count, p.last_played))
+                };
+                count(&plays[j])
+                    .cmp(&count(&plays[i]))
+                    .then_with(|| by_title(i, j))
+            }
+            SongSort::RecentlyPlayed => {
+                let last = |p: &Option<crate::play_stats::PlayRecord>| p.map(|p| p.last_played);
+                last(&plays[j])
+                    .cmp(&last(&plays[i]))
+                    .then_with(|| by_title(i, j))
+            }
+        }
+    });
+    order
+}
+
 pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView>) -> AnyElement {
     let MusicModel {
         config,
         snapshot,
         order,
+        songs,
+        playing,
+        menu_for,
         status,
         no_folders,
         sort_open,
@@ -379,6 +490,7 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
             let placeholder = match config.view {
                 MusicView::Albums => t!("music.search_albums"),
                 MusicView::Artists => t!("music.search_artists"),
+                MusicView::Songs => t!("music.search_songs"),
             };
             d.child(search_field(
                 SearchBox::Music,
@@ -392,12 +504,19 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         .child(activity(status))
         .child(div().flex_1())
         .child(sort_select(&config, sort_open, cx))
-        .child(layout_toggle(
-            "music",
-            config.layout,
-            |view, layout, cx| view.set_music_layout(layout, cx),
-            cx,
-        ));
+        .map(|d| {
+            // Songs are a list; what's there can be played, or shuffled.
+            if config.view == MusicView::Songs {
+                d.when(!order.is_empty(), |d| d.child(play_buttons(cx)))
+            } else {
+                d.child(layout_toggle(
+                    "music",
+                    config.layout,
+                    |view, layout, cx| view.set_music_layout(layout, cx),
+                    cx,
+                ))
+            }
+        });
 
     let body = if no_folders {
         empty(
@@ -409,6 +528,7 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         let message = match config.view {
             MusicView::Albums => t!("music.no_matching_albums", search = search),
             MusicView::Artists => t!("music.no_matching_artists", search = search),
+            MusicView::Songs => t!("music.no_matching_songs", search = search),
         };
         empty(message, None, cx)
     } else if order.is_empty() {
@@ -418,9 +538,12 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
             match config.view {
                 MusicView::Albums => t!("music.no_albums"),
                 MusicView::Artists => t!("music.no_artists"),
+                MusicView::Songs => t!("music.no_songs"),
             }
         };
         empty(message, None, cx)
+    } else if config.view == MusicView::Songs {
+        song_list(snapshot, songs, order, playing, menu_for, nav, cx)
     } else {
         items(&config, snapshot, order, width, nav, cx)
     };
@@ -611,6 +734,54 @@ fn view_switch(current: MusicView, cx: &mut Context<PlayerView>) -> impl IntoEle
             "music-albums",
             t!("music.albums").into(),
         ))
+        .child(option(
+            MusicView::Songs,
+            "music-songs",
+            t!("music.songs").into(),
+        ))
+}
+
+/// "Play" and "Shuffle", for the songs shown.
+fn play_buttons(cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let button = |id: &'static str, icon: &'static str, label: SharedString, tip: SharedString| {
+        div()
+            .id(id)
+            .h(px(30.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(colors().border)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(colors().hover))
+            .tooltip(super::overlay::tooltip(tip))
+            .child(svg().path(icon).size(px(14.)).text_color(colors().text))
+            .child(label)
+    };
+    div()
+        .flex()
+        .gap_1()
+        .child(
+            button(
+                "music-play-all",
+                "icons/play.svg",
+                t!("music.play_all").into(),
+                t!("music.play_all_tip").into(),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.play_shown_songs(false, cx))),
+        )
+        .child(
+            button(
+                "music-shuffle",
+                "icons/shuffle.svg",
+                t!("music.shuffle").into(),
+                t!("music.shuffle_tip").into(),
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.play_shown_songs(true, cx))),
+        )
 }
 
 /// What's happening in the background: a spinning icon and a word.
@@ -713,7 +884,29 @@ fn sort_select(config: &MusicConfig, open: bool, cx: &mut Context<PlayerView>) -
             |view, sort, cx| view.set_artist_sort(sort, cx),
             cx,
         ),
+        MusicView::Songs => select_sized(
+            MUSIC_SORT,
+            SORT_W,
+            &SongSort::ALL.map(|s| (song_sort_label(s), s)),
+            config.song_sort,
+            open,
+            |view, sort, cx| view.set_song_sort(sort, cx),
+            cx,
+        ),
     }
+}
+
+fn song_sort_label(sort: SongSort) -> SharedString {
+    match sort {
+        SongSort::AToZ => t!("music.sort.a_z"),
+        SongSort::ZToA => t!("music.sort.z_a"),
+        SongSort::Artist => t!("music.sort.artist"),
+        SongSort::Album => t!("music.sort.album"),
+        SongSort::RecentlyAdded => t!("music.sort.recently_added"),
+        SongSort::MostPlayed => t!("music.sort.most_played"),
+        SongSort::RecentlyPlayed => t!("music.sort.recently_played"),
+    }
+    .into()
 }
 
 fn album_sort_label(sort: AlbumSort) -> SharedString {
@@ -895,6 +1088,8 @@ fn items(
                         };
                         clickable_artist(item, i, artist, player.clone())
                     }
+                    // Shown by `song_list`.
+                    (MusicView::Songs, _) => div().into_any_element(),
                 });
                 div()
                     .w_full()
@@ -917,6 +1112,106 @@ fn items(
         cx.listener(|view, _, _, _| view.stop_music_fling()),
     )
     .into_any_element()
+}
+
+/// Every song (`order`: indexes into `songs`), one a row: only the rows on
+/// screen are made.
+fn song_list(
+    snapshot: Arc<Snapshot>,
+    songs: Arc<[SongRef]>,
+    order: Arc<[usize]>,
+    playing: Option<PathBuf>,
+    menu_for: Option<PathBuf>,
+    nav: ItemsNav,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let player = cx.entity().downgrade();
+    uniform_list(
+        "music-songs",
+        order.len(),
+        move |range: Range<usize>, _, _| {
+            range
+                .map(|n| {
+                    let (a, t) = songs[order[n]];
+                    let album = &snapshot.albums[a];
+                    let track = &album.track_list[t];
+                    let on = playing.as_deref() == Some(track.path.as_path());
+                    let menu_open = menu_for.as_deref() == Some(track.path.as_path());
+                    div()
+                        .w_full()
+                        .h(px(LIST_ROW_H))
+                        .px(px(PAD))
+                        .flex()
+                        .child(song_row(n, album, track, on, menu_open, player.clone()))
+                })
+                .collect()
+        },
+    )
+    .track_scroll(&nav.list_scroll)
+    .size_full()
+    .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.music_scrolled(ev, cx)))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|view, _, _, _| view.stop_music_fling()),
+    )
+    .into_any_element()
+}
+
+/// A song in the Songs view: its cover, title, who it's by and its album,
+/// and its length. Click to play it, right-click for its menu; the one
+/// playing is highlighted.
+fn song_row(
+    n: usize,
+    album: &AlbumEntry,
+    track: &TrackEntry,
+    on: bool,
+    menu_open: bool,
+    player: WeakEntity<PlayerView>,
+) -> AnyElement {
+    let choice = song_choice(album, track);
+    let for_menu = choice.clone();
+    let play = player.clone();
+    let detail = format!("{} · {}", song_artist(album, track), album.title);
+    let length = if track.duration_ms > 0 {
+        duration(track.duration_ms)
+    } else {
+        String::new()
+    };
+    let cover = art(album.cover.as_deref(), LIST_ART, false, "icons/music.svg").when(on, |d| {
+        d.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(colors().video_scrim)
+                .child(
+                    svg()
+                        .path("icons/volume.svg")
+                        .size(px(16.))
+                        .text_color(colors().highlight),
+                ),
+        )
+    });
+    row(cover, track.title.clone(), detail, length)
+        .id(ElementId::NamedInteger("music-song".into(), n as u64))
+        .px_2()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|s| s.bg(colors().hover))
+        .when(menu_open, |d| d.bg(colors().hover))
+        .when(on, |d| d.text_color(colors().highlight))
+        .on_click(move |_, _, cx| {
+            let choice = choice.clone();
+            let _ = play.update(cx, |view, cx| view.choose_song(choice, cx));
+        })
+        .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let (song, at) = (for_menu.clone(), ev.position);
+            let _ = player.update(cx, |view, cx| view.open_song_menu(song, at, cx));
+        })
+        .into_any_element()
 }
 
 /// An artist's picture in the grid or list, recording where it's drawn.
@@ -1590,6 +1885,88 @@ mod tests {
             added,
             picture: None,
         }
+    }
+
+    fn with_songs(mut album: AlbumEntry, songs: &[(&str, Option<&str>)]) -> AlbumEntry {
+        album.track_list = songs
+            .iter()
+            .enumerate()
+            .map(|(n, (title, artist))| TrackEntry {
+                path: format!("/m/{}/{title}", album.title).into(),
+                title: (*title).into(),
+                number: Some(n as u32 + 1),
+                disc: None,
+                duration_ms: 1000,
+                artist: artist.map(Into::into),
+            })
+            .collect();
+        album
+    }
+
+    #[test]
+    fn lists_and_sorts_every_song() {
+        let snapshot = Snapshot {
+            albums: vec![
+                with_songs(
+                    album("Britpop", "Various Artists", 1996, 50),
+                    &[
+                        ("Common People", Some("Pulp")),
+                        ("Alright", Some("Supergrass")),
+                    ],
+                ),
+                with_songs(
+                    album("Parklife", "Blur", 1994, 10),
+                    &[("Girls & Boys", None), ("Tracy Jacks", None)],
+                ),
+            ],
+            ..Snapshot::default()
+        };
+        let songs = all_songs(&snapshot);
+        assert_eq!(songs.len(), 4);
+        let mut stats = PlayStats::default();
+        stats.record("Blur", "Parklife", "Tracy Jacks", Vec::new());
+        let titles = |sort| -> Vec<&str> {
+            song_order(&snapshot, &songs, sort, &stats)
+                .into_iter()
+                .map(|i| {
+                    let (a, t) = songs[i];
+                    snapshot.albums[a].track_list[t].title.as_str()
+                })
+                .collect()
+        };
+        assert_eq!(
+            titles(SongSort::AToZ),
+            ["Alright", "Common People", "Girls & Boys", "Tracy Jacks"]
+        );
+        assert_eq!(titles(SongSort::ZToA)[0], "Tracy Jacks");
+        // By who they're by: Blur, Pulp, Supergrass (not "Various Artists").
+        assert_eq!(
+            titles(SongSort::Artist),
+            ["Girls & Boys", "Tracy Jacks", "Common People", "Alright"]
+        );
+        // Albums in their own order.
+        assert_eq!(
+            titles(SongSort::Album),
+            ["Common People", "Alright", "Girls & Boys", "Tracy Jacks"]
+        );
+        assert_eq!(titles(SongSort::RecentlyAdded)[0], "Common People");
+        assert_eq!(titles(SongSort::MostPlayed)[0], "Tracy Jacks");
+        assert_eq!(titles(SongSort::RecentlyPlayed)[0], "Tracy Jacks");
+
+        // Found by title, artist or album.
+        let found = |text: &str| {
+            let search = Search::new(text);
+            songs
+                .iter()
+                .filter(|&&(a, t)| {
+                    let album = &snapshot.albums[a];
+                    song_matches(&search, album, &album.track_list[t])
+                })
+                .count()
+        };
+        assert_eq!(found("pulp"), 1);
+        assert_eq!(found("parklife"), 2);
+        assert_eq!(found("girls"), 1);
     }
 
     #[test]

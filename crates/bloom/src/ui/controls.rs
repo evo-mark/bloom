@@ -272,14 +272,12 @@ pub(super) fn controller(
                     d.on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx)))
                 }),
         )
-        // Music: stop (and empty the queue).
-        .when(music, |d| {
-            d.child(
-                icon_button("stop", "icons/stop.svg", 18.)
-                    .tooltip(super::overlay::tooltip(t!("playback.stop")))
-                    .on_click(cx.listener(|view, _, _, cx| view.stop_by_user(cx))),
-            )
-        });
+        // Stop (and empty the queue: songs, or the videos to follow).
+        .child(
+            icon_button("stop", "icons/stop.svg", 18.)
+                .tooltip(super::overlay::tooltip(t!("playback.stop")))
+                .on_click(cx.listener(|view, _, _, cx| view.stop_by_user(cx))),
+        );
 
     let timeline = div()
         .flex_1()

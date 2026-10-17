@@ -330,6 +330,7 @@ pub struct MusicConfig {
     pub layout: MusicLayout,
     pub album_sort: AlbumSort,
     pub artist_sort: ArtistSort,
+    pub song_sort: SongSort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -338,6 +339,8 @@ pub enum MusicView {
     Artists,
     #[default]
     Albums,
+    /// Every song, not grouped by artist or album.
+    Songs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -394,6 +397,35 @@ impl ArtistSort {
         Self::RecentlyAdded,
         Self::MostAlbums,
         Self::MostPlayed,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SongSort {
+    /// By title, A to Z.
+    #[default]
+    AToZ,
+    ZToA,
+    /// By artist, then album, then track number.
+    Artist,
+    /// By album, then track number.
+    Album,
+    RecentlyAdded,
+    MostPlayed,
+    /// The last played first.
+    RecentlyPlayed,
+}
+
+impl SongSort {
+    pub const ALL: [Self; 7] = [
+        Self::AToZ,
+        Self::ZToA,
+        Self::Artist,
+        Self::Album,
+        Self::RecentlyAdded,
+        Self::MostPlayed,
+        Self::RecentlyPlayed,
     ];
 }
 

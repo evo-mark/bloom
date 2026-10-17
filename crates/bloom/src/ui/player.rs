@@ -72,7 +72,8 @@ use super::{insert_prompt, play_prompt};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
-    RestartPlayback, SKIP_SECS, ScrollAction, Theme, UnlockDrive, VideoSort, WhilePlaying,
+    RestartPlayback, SKIP_SECS, ScrollAction, SongSort, Theme, UnlockDrive, VideoSort,
+    WhilePlaying,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
@@ -455,6 +456,9 @@ pub struct PlayerView {
     /// filtered for (view, sort, snapshot, search): worked out again only
     /// when one changes.
     music_order: Option<(MusicOrderKey, Arc<[usize]>)>,
+    /// Every song in the library (for the Songs view), and the snapshot
+    /// it's of.
+    music_songs: Option<(usize, Arc<[music::SongRef]>)>,
     /// The artist page open, and the picture flying to or from it.
     music_nav: music::MusicNav,
     /// The song playing (never alongside a film), and what keeps its time
@@ -744,6 +748,7 @@ impl PlayerView {
             video_item_menu: None,
             details_editor: None,
             music_order: None,
+            music_songs: None,
             music_nav: Default::default(),
             song: None,
             song_queue: Default::default(),
@@ -1873,6 +1878,17 @@ impl PlayerView {
     }
 
     /// Queue panel → Clear.
+    /// The queue panel's "Shuffle": the songs up next in a random order.
+    pub(super) fn shuffle_queue(&mut self, cx: &mut Context<Self>) {
+        fastrand::shuffle(self.song_queue.make_contiguous());
+        // Shuffled in, the rest of an album is no longer the rest of it.
+        for song in &mut self.song_queue {
+            song.from_album = false;
+        }
+        self.queues_changed(cx);
+        cx.notify();
+    }
+
     pub(super) fn clear_queue(&mut self, cx: &mut Context<Self>) {
         match self.queue_kind() {
             Some(QueueKind::Music) => self.song_queue.clear(),
@@ -4533,11 +4549,16 @@ impl PlayerView {
         let sort = match music.view {
             MusicView::Albums => music.album_sort as u8,
             MusicView::Artists => music.artist_sort as u8,
+            MusicView::Songs => music.song_sort as u8,
         };
         // Sorts by plays sort again as the counts change.
         let by_plays = match music.view {
             MusicView::Albums => music.album_sort == AlbumSort::MostPlayed,
             MusicView::Artists => music.artist_sort == ArtistSort::MostPlayed,
+            MusicView::Songs => matches!(
+                music.song_sort,
+                SongSort::MostPlayed | SongSort::RecentlyPlayed
+            ),
         };
         let key = (
             music.view,
@@ -4552,7 +4573,21 @@ impl PlayerView {
             }
         }
         let search = music::Search::new(&self.music_search);
+        let songs = (music.view == MusicView::Songs).then(|| self.music_songs());
+        let music = &self.config.music;
         let order: Arc<[usize]> = match music.view {
+            MusicView::Songs => {
+                let songs = songs.unwrap_or_default();
+                let snapshot = &self.music;
+                music::song_order(snapshot, &songs, music.song_sort, &self.play_stats)
+                    .into_iter()
+                    .filter(|&i| {
+                        let (a, t) = songs[i];
+                        let album = &snapshot.albums[a];
+                        music::song_matches(&search, album, &album.track_list[t])
+                    })
+                    .collect()
+            }
             MusicView::Albums => {
                 music::album_order(&self.music.albums, music.album_sort, &self.play_stats)
                     .into_iter()
@@ -4568,6 +4603,45 @@ impl PlayerView {
         };
         self.music_order = Some((key, order.clone()));
         order
+    }
+
+    /// Every song in the library, worked out again when it changes.
+    fn music_songs(&mut self) -> Arc<[music::SongRef]> {
+        let at = Arc::as_ptr(&self.music) as usize;
+        if let Some((of, songs)) = &self.music_songs
+            && *of == at
+        {
+            return songs.clone();
+        }
+        let songs: Arc<[music::SongRef]> = music::all_songs(&self.music).into();
+        self.music_songs = Some((at, songs.clone()));
+        songs
+    }
+
+    /// The Songs view's "Play" and "Shuffle": play the songs it shows (all
+    /// of them, or those the search finds), in order or shuffled, in place
+    /// of what's queued.
+    pub(super) fn play_shown_songs(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        let (songs, order) = (self.music_songs(), self.music_order());
+        let mut choices: Vec<SongChoice> = order
+            .iter()
+            .map(|&i| {
+                let (a, t) = songs[i];
+                let album = &self.music.albums[a];
+                SongChoice {
+                    track: album.track_list[t].clone(),
+                    artist: album.artist.clone(),
+                    album: album.title.clone(),
+                    cover: album.cover.clone(),
+                    album_key: Some(album.key.clone()),
+                    from_album: false,
+                }
+            })
+            .collect();
+        if shuffle {
+            fastrand::shuffle(&mut choices);
+        }
+        self.play_now(choices, cx);
     }
 
     fn search_text(&mut self, which: SearchBox) -> &mut String {
@@ -4752,6 +4826,7 @@ impl PlayerView {
         let view = match self.config.music.view {
             MusicView::Albums => t!("music.albums"),
             MusicView::Artists => t!("music.artists"),
+            MusicView::Songs => t!("music.songs"),
         };
         let artist = self
             .music_nav
@@ -4782,6 +4857,10 @@ impl PlayerView {
 
     pub(super) fn set_artist_sort(&mut self, sort: ArtistSort, cx: &mut Context<Self>) {
         self.update_config(|c| c.music.artist_sort = sort, cx);
+    }
+
+    pub(super) fn set_song_sort(&mut self, sort: SongSort, cx: &mut Context<Self>) {
+        self.update_config(|c| c.music.song_sort = sort, cx);
     }
 
     /// Open Settings at the Library page (where the music folders are).
@@ -7776,6 +7855,9 @@ impl Render for PlayerView {
             config: self.config.music.clone(),
             snapshot: self.music.clone(),
             order: self.music_order(),
+            songs: self.music_songs(),
+            playing: self.song_path().map(Path::to_path_buf),
+            menu_for: self.song_menu_path().map(Path::to_path_buf),
             status: self.library_status,
             no_folders: self.config.audio.folders.is_empty(),
             sort_open: self.open_select == Some(music::MUSIC_SORT),

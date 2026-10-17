@@ -629,6 +629,10 @@ queue.videos:
   en-GB: "Video queue"
 queue.clear:
   en-GB: "Clear"
+queue.shuffle:
+  en-GB: "Shuffle"
+queue.shuffle_tip:
+  en-GB: "Put the songs up next in a random order"
 queue.now_playing:
   en-GB: "Now playing"
 queue.up_next:
@@ -1323,6 +1327,26 @@ music.artists:
   en-GB: "Artists"
 music.albums:
   en-GB: "Albums"
+music.songs:
+  en-GB: "Songs"
+music.search_songs:
+  en-GB: "Search songs, artists, albums"
+music.no_songs:
+  en-GB: "No songs found."
+music.no_matching_songs:
+  en-GB: "No songs match “%{search}”."
+music.play_all:
+  en-GB: "Play"
+music.play_all_tip:
+  en-GB: "Play these songs in order"
+music.shuffle:
+  en-GB: "Shuffle"
+music.shuffle_tip:
+  en-GB: "Play these songs in a random order"
+music.sort.album:
+  en-GB: "Album"
+music.sort.recently_played:
+  en-GB: "Recently played"
 music.grid:
   en-GB: "Grid"
 music.list:

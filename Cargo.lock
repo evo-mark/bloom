@@ -843,6 +843,7 @@ dependencies = [
  "bloom-media",
  "clap",
  "directories",
+ "fastrand",
  "gpui",
  "gpui_platform",
  "image 0.25.10",

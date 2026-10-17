@@ -66,6 +66,36 @@ pub(super) fn popover(
             QueueKind::Music => t!("queue.music"),
             QueueKind::Videos => t!("queue.videos"),
         }))
+        .when(
+            model.kind == QueueKind::Music && model.items.len() > 1,
+            |d| {
+                d.child(
+                    div()
+                        .id("queue-shuffle")
+                        .px_2()
+                        .py_0p5()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors().hover).text_color(colors().text))
+                        .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                            "queue.shuffle_tip"
+                        ))))
+                        .child(
+                            svg()
+                                .path("icons/shuffle.svg")
+                                .size(px(13.))
+                                .text_color(colors().muted),
+                        )
+                        .child(t!("queue.shuffle"))
+                        .on_click(cx.listener(|view, _, _, cx| view.shuffle_queue(cx))),
+                )
+            },
+        )
         .when(!model.items.is_empty(), |d| {
             d.child(
                 div()
