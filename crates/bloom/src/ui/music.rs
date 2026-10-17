@@ -1658,9 +1658,14 @@ mod tests {
     fn sorts_by_plays() {
         let mut stats = PlayStats::default();
         for song in ["Main Offender", "Hate to Say I Told You So"] {
-            stats.record("The Hives", "Veni Vidi Vicious", song);
+            stats.record("The Hives", "Veni Vidi Vicious", song, Vec::new());
         }
-        stats.record("Refused", "The Shape of Punk to Come", "New Noise");
+        stats.record(
+            "Refused",
+            "The Shape of Punk to Come",
+            "New Noise",
+            Vec::new(),
+        );
         let albums = vec![
             album("Is This It", "The Strokes", 2001, 3),
             album("The Shape of Punk to Come", "Refused", 1998, 1),

@@ -67,6 +67,11 @@ impl ArtistPlays {
 pub struct PlayStats {
     #[serde(default)]
     songs: HashMap<String, PlayRecord>,
+    /// Who each song's plays count for (as [`normalise`]d, by song): its
+    /// album's artist, its own artist and anyone featured. A song without
+    /// counts for its album's artist alone.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    credits: HashMap<String, Vec<String>>,
     /// Totals by artist (as [`normalise`]d), kept up to date.
     #[serde(skip)]
     artists: HashMap<String, ArtistPlays>,
@@ -108,10 +113,12 @@ impl PlayStats {
         self.artists.clear();
         self.albums.clear();
         for (key, song) in &self.songs {
-            self.artists
-                .entry(artist_of(key).to_string())
-                .or_default()
-                .add(song);
+            for artist in credited_in(&self.credits, key) {
+                self.artists
+                    .entry(artist.to_string())
+                    .or_default()
+                    .add(song);
+            }
             self.albums
                 .entry(album_of(key).to_string())
                 .or_default()
@@ -128,13 +135,31 @@ impl PlayStats {
         self.songs.get(&key(artist, album, title)).copied()
     }
 
-    /// One more play, now.
-    pub fn record(&mut self, artist: &str, album: &str, title: &str) -> PlayRecord {
-        self.record_at(artist, album, title, now())
+    /// One more play, now, counting for the artists `credits` (see
+    /// [`credited`]; empty: the album's artist).
+    pub fn record(
+        &mut self,
+        artist: &str,
+        album: &str,
+        title: &str,
+        credits: Vec<String>,
+    ) -> PlayRecord {
+        self.record_at(artist, album, title, credits, now())
     }
 
-    fn record_at(&mut self, artist: &str, album: &str, title: &str, at: i64) -> PlayRecord {
-        let entry = self.songs.entry(key(artist, album, title)).or_default();
+    fn record_at(
+        &mut self,
+        artist: &str,
+        album: &str,
+        title: &str,
+        credits: Vec<String>,
+        at: i64,
+    ) -> PlayRecord {
+        let song_key = key(artist, album, title);
+        if !credits.is_empty() {
+            self.credits.insert(song_key.clone(), credits);
+        }
+        let entry = self.songs.entry(song_key.clone()).or_default();
         if entry.count == 0 || at < entry.first_played {
             entry.first_played = at;
         }
@@ -146,7 +171,12 @@ impl PlayStats {
             first_played: at,
             last_played: at,
         };
-        self.artists.entry(normalise(artist)).or_default().add(&one);
+        let credited: Vec<String> = credited_in(&self.credits, &song_key)
+            .map(str::to_string)
+            .collect();
+        for artist in credited {
+            self.artists.entry(artist).or_default().add(&one);
+        }
         self.albums
             .entry(album_key(artist, album))
             .or_default()
@@ -165,6 +195,27 @@ impl PlayStats {
         self.albums.get(&album_key(artist, album)).copied()
     }
 
+    /// Who songs count for, worked out afresh from the library (by
+    /// [`song_key`]). Songs not in `credits` keep what they had. Returns
+    /// whether anything changed (so it's worth saving).
+    pub fn set_credits(&mut self, credits: &HashMap<String, Vec<String>>) -> bool {
+        let mut changed = false;
+        for key in self.songs.keys() {
+            let Some(new) = credits.get(key) else {
+                continue;
+            };
+            if self.credits.get(key) != Some(new) {
+                self.credits.insert(key.clone(), new.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.total_up();
+            self.version += 1;
+        }
+        changed
+    }
+
     /// Goes up with every change to the counts.
     pub fn version(&self) -> u64 {
         self.version
@@ -180,15 +231,18 @@ impl PlayStats {
     /// Forget one song's plays (its artist's totals are worked out again
     /// from their other songs).
     pub fn forget(&mut self, artist: &str, album: &str, title: &str) {
-        if self.songs.remove(&key(artist, album, title)).is_none() {
+        let song_key = key(artist, album, title);
+        if self.songs.remove(&song_key).is_none() {
             return;
         }
+        self.credits.remove(&song_key);
         self.total_up();
         self.version += 1;
     }
 
     pub fn clear(&mut self) {
         self.songs.clear();
+        self.credits.clear();
         self.artists.clear();
         self.albums.clear();
         self.version += 1;
@@ -210,6 +264,99 @@ fn key(artist: &str, album: &str, title: &str) -> String {
         normalise(album),
         normalise(title)
     )
+}
+
+/// What a song's plays are kept under: its album's artist, its album and
+/// its title, compared loosely.
+pub fn song_key(artist: &str, album: &str, title: &str) -> String {
+    key(artist, album, title)
+}
+
+/// Who a song's plays count for (song [`key`]): its credits, else its
+/// album's artist.
+fn credited_in<'a>(
+    credits: &'a HashMap<String, Vec<String>>,
+    key: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    let listed = credits.get(key).filter(|c| !c.is_empty());
+    let fallback = listed.is_none().then(|| artist_of(key));
+    listed
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(fallback)
+}
+
+/// Album artists that stand for "lots of people" (compilations): plays
+/// don't count for them.
+const VARIOUS: &[&str] = &["various artists", "various", "va", "multiple artists"];
+
+/// Words before a featured artist ("Song (feat. X)", "A ft. B").
+const FEATURING: &[&str] = &["featuring", "feat.", "feat", "ft.", "ft"];
+
+/// Who a song counts for (each [`normalise`]d, once): its album's artist
+/// (unless the album's a compilation), its own artist, and anyone
+/// featured, in its artist or its title.
+pub fn credited(album_artist: &str, track_artist: Option<&str>, title: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: &str| {
+        let name = normalise(name.trim());
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    let various = normalise(album_artist);
+    if !VARIOUS.iter().any(|v| normalise(v) == various) {
+        add(album_artist);
+    }
+    if let Some(artist) = track_artist {
+        let (main, featured) = split_featuring(artist);
+        add(main);
+        featured.iter().for_each(|f| add(f));
+    }
+    // "Song (feat. X & Y)".
+    for part in title.split(['(', '[']).skip(1) {
+        let inside = part.split([')', ']']).next().unwrap_or_default();
+        let (before, featured) = split_featuring(inside);
+        if before.trim().is_empty() {
+            featured.iter().for_each(|f| add(f));
+        }
+    }
+    names
+}
+
+/// `A feat. B & C` → (`A`, [`B`, `C`]); without a "feat.", the whole name
+/// (`Simon & Garfunkel` is one artist).
+fn split_featuring(artist: &str) -> (&str, Vec<&str>) {
+    let lower = artist.to_lowercase();
+    let found = FEATURING.iter().find_map(|word| {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(word).map(|i| i + from) {
+            let end = i + word.len();
+            // A word of its own: "ft" not in "Daft".
+            let starts = i == 0 || !lower[..i].ends_with(char::is_alphanumeric);
+            let ends = !lower[end..].starts_with(char::is_alphanumeric);
+            if starts && ends {
+                return Some((i, end));
+            }
+            from = end;
+        }
+        None
+    });
+    let Some((start, end)) = found else {
+        return (artist, Vec::new());
+    };
+    // `to_lowercase` can change lengths; only trust same-length text.
+    if lower.len() != artist.len() {
+        return (artist, Vec::new());
+    }
+    let featured = artist[end..]
+        .split(['&', ','])
+        .flat_map(|s| s.split(" and "))
+        .map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '.'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    (&artist[..start], featured)
 }
 
 /// `artist` and `album`, as [`key`] starts.
@@ -321,12 +468,14 @@ mod tests {
             "The Hives",
             "Veni Vidi Vicious",
             "Hate to Say I Told You So",
+            Vec::new(),
             100,
         );
         let r = stats.record_at(
             "Hives, The",
             "Veni Vidi Vicious",
             "Hate To Say I Told You So",
+            Vec::new(),
             200,
         );
         assert_eq!(
@@ -356,11 +505,23 @@ mod tests {
     fn totals_and_ranks_artists() {
         let mut stats = PlayStats::default();
         for at in [300, 100, 200] {
-            stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", at);
+            stats.record_at(
+                "The Hives",
+                "Veni Vidi Vicious",
+                "Main Offender",
+                Vec::new(),
+                at,
+            );
         }
-        stats.record_at("Hives, The", "Tyrannosaurus Hives", "Walk Idiot Walk", 400);
-        stats.record_at("Blur", "Parklife", "Parklife", 50);
-        stats.record_at("Pulp", "Different Class", "Disco 2000", 60);
+        stats.record_at(
+            "Hives, The",
+            "Tyrannosaurus Hives",
+            "Walk Idiot Walk",
+            Vec::new(),
+            400,
+        );
+        stats.record_at("Blur", "Parklife", "Parklife", Vec::new(), 50);
+        stats.record_at("Pulp", "Different Class", "Disco 2000", Vec::new(), 60);
         let hives = ArtistPlays {
             count: 4,
             first_played: 100,
@@ -390,12 +551,106 @@ mod tests {
     }
 
     #[test]
+    fn credits_featured_and_compilation_artists() {
+        let names = |album: &str, artist: Option<&str>, title: &str| credited(album, artist, title);
+        assert_eq!(names("Blur", Some("Blur"), "Parklife"), ["blur"]);
+        assert_eq!(
+            names("Gorillaz", Some("Gorillaz feat. Shaun Ryder"), "Dare"),
+            ["gorillaz", "shaunryder"]
+        );
+        assert_eq!(
+            names("Various Artists", Some("Pulp"), "Common People"),
+            ["pulp"],
+            "not the compilation's “artist”"
+        );
+        assert_eq!(
+            names(
+                "Mark Ronson",
+                Some("Mark Ronson"),
+                "Uptown Funk (feat. Bruno Mars)"
+            ),
+            ["markronson", "brunomars"]
+        );
+        assert_eq!(
+            names("X", Some("A ft. B, C & D"), "Song"),
+            ["x", "a", "b", "c", "d"]
+        );
+        assert_eq!(
+            names(
+                "Simon & Garfunkel",
+                Some("Simon & Garfunkel"),
+                "Mrs. Robinson (Remastered)"
+            ),
+            [normalise("Simon & Garfunkel")],
+            "one artist with an ampersand; a remaster isn't anyone"
+        );
+        assert_eq!(
+            names("Daft Punk", None, "Aftermath"),
+            ["daftpunk"],
+            "“ft” in words"
+        );
+    }
+
+    #[test]
+    fn plays_count_for_everyone_credited() {
+        let mut stats = PlayStats::default();
+        let dare = credited("Gorillaz", Some("Gorillaz feat. Shaun Ryder"), "Dare");
+        stats.record_at("Gorillaz", "Demon Days", "Dare", dare, 100);
+        stats.record_at(
+            "Various Artists",
+            "Britpop",
+            "Common People",
+            Vec::new(),
+            200,
+        );
+        assert_eq!(stats.artist("Shaun Ryder").map(|a| a.count), Some(1));
+        assert_eq!(stats.artist("Gorillaz").map(|a| a.count), Some(1));
+        assert_eq!(
+            stats.album("Gorillaz", "Demon Days").map(|a| a.count),
+            Some(1)
+        );
+
+        // The library says who the compilation's song is by.
+        let credits = HashMap::from([(
+            song_key("Various Artists", "Britpop", "Common People"),
+            credited("Various Artists", Some("Pulp"), "Common People"),
+        )]);
+        assert!(stats.set_credits(&credits));
+        assert!(!stats.set_credits(&credits), "nothing new the second time");
+        assert_eq!(stats.artist("Pulp").map(|a| a.count), Some(1));
+        assert_eq!(stats.artist("Various Artists"), None);
+
+        // Kept between runs.
+        let back = PlayStats::from_text(&stats.to_text()).unwrap();
+        assert_eq!(back.artist("Pulp").map(|a| a.count), Some(1));
+        assert_eq!(back.artist("Shaun Ryder").map(|a| a.count), Some(1));
+    }
+
+    #[test]
     fn forgets_one_song() {
         let mut stats = PlayStats::default();
-        stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", 100);
-        stats.record_at("The Hives", "Veni Vidi Vicious", "Main Offender", 300);
-        stats.record_at("The Hives", "Veni Vidi Vicious", "Find Another Girl", 200);
-        stats.record_at("Blur", "Parklife", "Parklife", 50);
+        stats.record_at(
+            "The Hives",
+            "Veni Vidi Vicious",
+            "Main Offender",
+            Vec::new(),
+            100,
+        );
+        stats.record_at(
+            "The Hives",
+            "Veni Vidi Vicious",
+            "Main Offender",
+            Vec::new(),
+            300,
+        );
+        stats.record_at(
+            "The Hives",
+            "Veni Vidi Vicious",
+            "Find Another Girl",
+            Vec::new(),
+            200,
+        );
+        stats.record_at("Blur", "Parklife", "Parklife", Vec::new(), 50);
 
         stats.forget("Hives, The", "Veni Vidi Vicious", "main offender");
         assert_eq!(

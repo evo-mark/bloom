@@ -216,7 +216,7 @@ pub struct PlayerView {
     videos_scanning: bool,
     _videos_scan: Option<Task<()>>,
     videos_tab: VideosTab,
-    /// The show open on the Videos page (its key), and its season showing.
+    /// The show open on the Videos page (its [`Show::override_key`](crate::videos::Show)), and its season showing.
     videos_show: Option<String>,
     videos_season: Option<u32>,
     /// Blu-rays in the drives (from the drive watch), to tell which
@@ -2347,8 +2347,19 @@ impl PlayerView {
         if !self.config.privacy.save_recent {
             return;
         }
+        // Everyone the song's by: its own artist tag may differ from the
+        // album's (a compilation, a "feat.").
+        let track_artist = self
+            .music
+            .albums
+            .iter()
+            .find(|a| Some(&a.key) == song.album_key.as_ref())
+            .and_then(|a| a.track_list.iter().find(|t| t.path == song.track.path))
+            .and_then(|t| t.artist.clone());
+        let credits =
+            play_stats::credited(&song.artist, track_artist.as_deref(), &song.track.title);
         self.play_stats
-            .record(&song.artist, &song.album, &song.track.title);
+            .record(&song.artist, &song.album, &song.track.title, credits);
         if !self
             .config
             .privacy
@@ -3825,14 +3836,16 @@ impl PlayerView {
     /// The show open on the Videos page, if it's still in the library.
     fn shown_show(&self) -> Option<&crate::videos::Show> {
         let key = self.videos_show.as_ref()?;
-        self.videos.shows.iter().find(|s| &s.key == key)
+        self.videos.shows.iter().find(|s| &s.override_key == key)
     }
 
     fn videos_model(&self, window: &Window) -> VideosModel {
-        let show = self
-            .videos_show
-            .as_ref()
-            .and_then(|key| self.videos.shows.iter().position(|s| &s.key == key));
+        let show = self.videos_show.as_ref().and_then(|key| {
+            self.videos
+                .shows
+                .iter()
+                .position(|s| &s.override_key == key)
+        });
         let interface = &self.config.interface;
         let sort = match self.videos_tab {
             VideosTab::Films => interface.films_sort,
@@ -4150,7 +4163,14 @@ impl PlayerView {
     /// Open a show on the Videos page, at its first season.
     pub(super) fn open_show(&mut self, key: String, cx: &mut Context<Self>) {
         self.videos_tab = VideosTab::Tv;
-        self.videos_show = Some(key);
+        // Kept by what its files call it, which "Edit details…" doesn't
+        // change: renamed, it's still the show open.
+        self.videos_show = self
+            .videos
+            .shows
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| s.override_key.clone());
         self.videos_season = None;
         cx.notify();
     }
@@ -4476,11 +4496,34 @@ impl PlayerView {
     ) {
         if let Some(snapshot) = snapshot {
             self.music = snapshot;
+            self.credit_plays(cx);
         }
         if let Some(status) = status {
             self.library_status = status;
         }
         cx.notify();
+    }
+
+    /// Credit the songs played so far to everyone the library says they're
+    /// by, so a compilation's plays count for its songs' artists (plays from
+    /// before the library knew, or before Bloom kept track, included).
+    fn credit_plays(&mut self, cx: &mut Context<Self>) {
+        let credits: HashMap<String, Vec<String>> = self
+            .music
+            .albums
+            .iter()
+            .flat_map(|album| {
+                album.track_list.iter().map(move |track| {
+                    (
+                        play_stats::song_key(&album.artist, &album.title, &track.title),
+                        play_stats::credited(&album.artist, track.artist.as_deref(), &track.title),
+                    )
+                })
+            })
+            .collect();
+        if self.play_stats.set_credits(&credits) {
+            self.save_play_stats(cx);
+        }
     }
 
     /// The Music tab's items in order: sorted again only when the view, its
@@ -7608,6 +7651,7 @@ impl SongChoice {
                 number: saved.number,
                 disc: saved.disc,
                 duration_ms: saved.duration_ms,
+                artist: None,
             },
             artist: saved.artist,
             album: saved.album,
@@ -8283,6 +8327,7 @@ mod tests {
             number: None,
             disc: None,
             duration_ms: 0,
+            artist: None,
         }
     }
 

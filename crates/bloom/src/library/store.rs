@@ -243,6 +243,7 @@ impl Store {
                 number: track.track,
                 disc: track.disc,
                 duration_ms: track.duration_ms,
+                artist: track.artist.clone(),
             });
             entry.tracks += 1;
             entry.added = entry.added.min(track.added);
@@ -336,6 +337,8 @@ pub struct TrackEntry {
     pub number: Option<u32>,
     pub disc: Option<u32>,
     pub duration_ms: u64,
+    /// Its own artist tag (which may name others: "A feat. B"), if any.
+    pub artist: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
