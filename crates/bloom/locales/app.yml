@@ -41,6 +41,54 @@ sidebar.recent:
 header.no_jvm:
   en-GB: "BD-J (no JVM)"
 
+home.morning:
+  en-GB: "Good morning"
+home.afternoon:
+  en-GB: "Good afternoon"
+home.evening:
+  en-GB: "Good evening"
+home.shuffle_all:
+  en-GB: "Shuffle All"
+home.continue_watching:
+  en-GB: "Continue watching"
+home.recently_played:
+  en-GB: "Recently played"
+home.see_all:
+  en-GB: "See all"
+home.library:
+  en-GB: "Your library"
+home.music:
+  en-GB: "Music"
+home.videos:
+  en-GB: "Videos"
+home.listening:
+  en-GB: "Listening"
+home.hours:
+  en-GB: "Hours"
+home.films:
+  en-GB: "Films"
+home.shows:
+  en-GB: "TV shows"
+home.episodes:
+  en-GB: "Episodes"
+home.plays:
+  en-GB: "Plays"
+home.songs_played:
+  en-GB: "Songs played"
+home.top_artist:
+  en-GB: "Most played artist"
+home.plays_count:
+  en-GB: "%{count} plays"
+home.get_started:
+  en-GB: "Get started"
+home.get_started_text:
+  en-GB: "Choose the folders your music and videos are in, and Bloom will put together your library."
+home.choose_folders:
+  en-GB: "Choose Folders…"
+home.no_music_folders:
+  en-GB: "Choose the folders your music is in to see your albums, artists and songs."
+home.no_video_folders:
+  en-GB: "Choose the folders your films and TV shows are in to see them here."
 start.subtitle:
   en-GB: "Your Media at your Fingertips"
 start.tagline:

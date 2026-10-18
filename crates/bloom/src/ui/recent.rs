@@ -21,8 +21,8 @@ use crate::queues::SavedSong;
 
 /// Space either side of the content.
 const PAD: f32 = 24.;
-const VIDEO_TILE_W: f32 = 224.;
-const SONG_TILE: f32 = 168.;
+pub(super) const VIDEO_TILE_W: f32 = 224.;
+pub(super) const SONG_TILE: f32 = 168.;
 const TILE_GAP: f32 = 24.;
 const LIST_ART_H: f32 = 44.;
 
@@ -344,7 +344,7 @@ fn song_cover(song: &SavedSong, size: f32, icon: f32) -> impl IntoElement + use<
         })
 }
 
-fn video_tile(i: usize, item: VideoItem, cx: &mut Context<PlayerView>) -> AnyElement {
+pub(super) fn video_tile(i: usize, item: VideoItem, cx: &mut Context<PlayerView>) -> AnyElement {
     let picture = video_picture(&item, VIDEO_TILE_W, VIDEO_TILE_W * 9. / 16., 40.);
     let VideoItem {
         source,
@@ -407,7 +407,7 @@ fn video_row(i: usize, item: VideoItem, cx: &mut Context<PlayerView>) -> AnyElem
     .into_any_element()
 }
 
-fn song_tile(i: usize, item: SongItem, cx: &mut Context<PlayerView>) -> AnyElement {
+pub(super) fn song_tile(i: usize, item: SongItem, cx: &mut Context<PlayerView>) -> AnyElement {
     let cover = song_cover(&item.song, SONG_TILE, 40.);
     let SongItem { song, when } = item;
     let (title, artist) = (song.title.clone(), song.artist.clone());

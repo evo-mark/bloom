@@ -216,6 +216,16 @@ impl PlayStats {
         changed
     }
 
+    /// Every play counted, of every song.
+    pub fn total_plays(&self) -> u64 {
+        self.songs.values().map(|s| u64::from(s.count)).sum()
+    }
+
+    /// How many different songs have been played.
+    pub fn songs_played(&self) -> usize {
+        self.songs.len()
+    }
+
     /// Goes up with every change to the counts.
     pub fn version(&self) -> u64 {
         self.version

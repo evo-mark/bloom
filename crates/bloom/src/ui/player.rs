@@ -21,10 +21,10 @@ use bloom_media::{
     AudioDevice, FfmpegSink, MusicPlayer, SongId, SubtitleEvent, VideoControl, VideoFrame, waveform,
 };
 use gpui::{
-    AnyElement, AnyWindowHandle, BoxShadow, Context, Div, FocusHandle, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit, PathPromptOptions, Pixels,
-    Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task,
-    Window, WindowHandle, div, img, point, prelude::*, px, svg,
+    AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
+    MouseMoveEvent, NavigationDirection, ObjectFit, PathPromptOptions, Pixels, Point, RenderImage,
+    ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, Window, WindowHandle, div,
+    img, prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
@@ -35,6 +35,7 @@ use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::file_subs::FileSubtitles;
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::framing::{self, AspectRatio, AutoCrop, Crop, CropMode};
+use super::home::{self, HomeModel};
 use super::hover::{self, HoverFilter};
 use super::key_toast::{self, KeyToast};
 use super::media_menu::{
@@ -3714,12 +3715,24 @@ impl PlayerView {
     /// The recent videos that can be played now (a disc only while it's in
     /// its drive, a file while it's there), and when the latest was.
     fn recent_videos(&self) -> (Vec<VideoItem>, Option<u64>) {
+        self.recent_video_items(|_| true, usize::MAX)
+    }
+
+    /// Up to `limit` of the recent videos that can be played now and that
+    /// `keep` keeps (checked before the files are), and when the latest of
+    /// those was.
+    fn recent_video_items(
+        &self,
+        keep: impl Fn(&crate::history::RecentEntry) -> bool,
+        limit: usize,
+    ) -> (Vec<VideoItem>, Option<u64>) {
         let privacy = &self.config.privacy;
         let entries: Vec<_> = self
             .recent
             .entries()
             .iter()
             .filter(|e| !privacy.excludes(&e.source, e.name.as_deref()))
+            .filter(|e| keep(e))
             .filter_map(|e| {
                 let kind = SourceKind::of(&e.source);
                 let disc = match kind {
@@ -3735,6 +3748,7 @@ impl PlayerView {
                 };
                 Some((e, kind, disc))
             })
+            .take(limit)
             .collect();
         let latest = entries.iter().map(|(e, ..)| e.last_played).max();
         let items = entries
@@ -3798,6 +3812,11 @@ impl PlayerView {
     /// The songs played lately that are still there, and when the latest
     /// was.
     fn recent_song_items(&self) -> (Vec<SongItem>, Option<u64>) {
+        self.recent_song_items_up_to(usize::MAX)
+    }
+
+    /// Up to `limit` of the songs played lately that are still there.
+    fn recent_song_items_up_to(&self, limit: usize) -> (Vec<SongItem>, Option<u64>) {
         let privacy = &self.config.privacy;
         let songs: Vec<_> = self
             .recent_songs
@@ -3805,6 +3824,7 @@ impl PlayerView {
             .iter()
             .filter(|s| !privacy.excludes(&s.song.path, Some(&s.song.title)))
             .filter(|s| s.song.path.exists())
+            .take(limit)
             .collect();
         let latest = songs.iter().map(|s| s.played).max();
         let items = songs
@@ -3822,6 +3842,123 @@ impl PlayerView {
         (items, latest)
     }
 
+    /// What the home page shows.
+    fn home_model(&self, window: &Window) -> HomeModel {
+        let keys = |id: &str| {
+            shortcuts::SHORTCUTS
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| shortcuts::key_caps(s.keys(&self.config.controls.shortcuts)))
+                .filter(|caps| caps.iter().any(|k| !k.is_empty()))
+                .unwrap_or_default()
+        };
+        let greeting = match jiff::ZonedDateTime::now().hour() {
+            5..12 => t!("home.morning"),
+            12..18 => t!("home.afternoon"),
+            _ => t!("home.evening"),
+        };
+        let saving = self.config.privacy.save_recent;
+        // Stopped part-way through (and not near the end).
+        let watching = if saving && self.config.privacy.remember_position {
+            self.recent_video_items(
+                |e| {
+                    let Some(at) = e.position else {
+                        return false;
+                    };
+                    e.watched
+                        .is_none_or(|w| w.length <= 0. || at.seconds / w.length < 0.95)
+                },
+                HOME_ITEMS,
+            )
+            .0
+        } else {
+            Vec::new()
+        };
+        let songs = if saving {
+            self.recent_song_items_up_to(HOME_ITEMS).0
+        } else {
+            Vec::new()
+        };
+        let music = (!self.config.audio.folders.is_empty()).then(|| {
+            let albums = &self.music.albums;
+            home::MusicSummary {
+                albums: albums.len(),
+                artists: self.music.artists.len(),
+                songs: albums.iter().map(|a| a.track_list.len()).sum(),
+                length_ms: albums
+                    .iter()
+                    .flat_map(|a| &a.track_list)
+                    .map(|t| t.duration_ms)
+                    .sum(),
+                busy: self.library_status.busy(),
+            }
+        });
+        let videos = (!self.config.video.folders.is_empty()).then(|| home::VideoSummary {
+            films: self.videos.films.len(),
+            shows: self.videos.shows.len(),
+            episodes: self.videos.shows.iter().map(|s| s.episode_count()).sum(),
+            busy: self.videos_scanning,
+        });
+        let plays = self.play_stats.total_plays();
+        let listening = (plays > 0).then(|| {
+            let artists = &self.music.artists;
+            // One pass (it's redrawn often while a song plays).
+            let top_artist = artists
+                .iter()
+                .filter_map(|a| Some((self.play_stats.artist(&a.name)?, a)))
+                .max_by_key(|(p, _)| (p.count, p.last_played))
+                .map(|(p, a)| home::TopArtist {
+                    key: a.key.clone(),
+                    name: a.name.clone(),
+                    picture: a.picture.clone(),
+                    plays: p.count,
+                });
+            home::ListeningSummary {
+                plays,
+                songs_played: self.play_stats.songs_played(),
+                top_artist,
+            }
+        });
+        HomeModel {
+            greeting: greeting.into(),
+            open_disc_keys: keys("open_disc"),
+            open_folder_keys: keys("open_folder"),
+            watching,
+            songs,
+            music,
+            videos,
+            listening,
+            width: f32::from(window.viewport_size().width) - self.rail_space,
+        }
+    }
+
+    /// Home → "Shuffle All": every song in the library, in a random order.
+    pub(super) fn shuffle_all_songs(&mut self, cx: &mut Context<Self>) {
+        let songs = self.music_songs();
+        let mut choices = self.song_choices(songs.iter().copied());
+        fastrand::shuffle(&mut choices);
+        self.play_now(choices, cx);
+    }
+
+    /// Home → the most played artist: their page.
+    pub(super) fn open_artist_from_home(
+        &mut self,
+        key: String,
+        picture: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_sidebar(SidebarItem::Music, cx);
+        // Nothing on screen to fly from.
+        self.music_nav.open(key, picture, None, false);
+        cx.notify();
+    }
+
+    /// Home → "See all": the Recent page, at `tab`.
+    pub(super) fn open_recent_tab(&mut self, tab: RecentTab, cx: &mut Context<Self>) {
+        self.select_sidebar(SidebarItem::Recent, cx);
+        self.set_recent_tab(tab, cx);
+    }
+
     pub(super) fn set_recent_tab(&mut self, tab: RecentTab, cx: &mut Context<Self>) {
         self.recent_tab = Some(tab);
         self.recent_confirm = false;
@@ -3831,7 +3968,7 @@ impl PlayerView {
     /// Look through the video folders again (and at TheTVDB, for what
     /// isn't known yet, if that's turned on). What's found replaces the
     /// Videos page's library as it comes.
-    fn scan_videos(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_videos(&mut self, cx: &mut Context<Self>) {
         let video = &self.config.video;
         if video.folders.is_empty() {
             self.videos = Arc::default();
@@ -4646,10 +4783,17 @@ impl PlayerView {
     /// of what's queued.
     pub(super) fn play_shown_songs(&mut self, shuffle: bool, cx: &mut Context<Self>) {
         let (songs, order) = (self.music_songs(), self.music_order());
-        let mut choices: Vec<SongChoice> = order
-            .iter()
-            .map(|&i| {
-                let (a, t) = songs[i];
+        let mut choices = self.song_choices(order.iter().map(|&i| songs[i]));
+        if shuffle {
+            fastrand::shuffle(&mut choices);
+        }
+        self.play_now(choices, cx);
+    }
+
+    /// `songs` of the library, to play.
+    fn song_choices(&self, songs: impl Iterator<Item = music::SongRef>) -> Vec<SongChoice> {
+        songs
+            .map(|(a, t)| {
                 let album = &self.music.albums[a];
                 SongChoice {
                     track: album.track_list[t].clone(),
@@ -4660,11 +4804,7 @@ impl PlayerView {
                     from_album: false,
                 }
             })
-            .collect();
-        if shuffle {
-            fastrand::shuffle(&mut choices);
-        }
-        self.play_now(choices, cx);
+            .collect()
     }
 
     fn search_text(&mut self, which: SearchBox) -> &mut String {
@@ -6979,146 +7119,6 @@ impl PlayerView {
             )
     }
 
-    /// The home page: what shows when nothing is playing.
-    fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        const LOGO: f32 = 160.0;
-        const GLOW: f32 = 48.0;
-        let shortcut = |id: &str| {
-            shortcuts::SHORTCUTS
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| shortcuts::key_caps(s.keys(&self.config.controls.shortcuts)))
-                .filter(|caps| caps.iter().any(|k| !k.is_empty()))
-                .unwrap_or_default()
-        };
-        // Two soft teal glows, offset either way, behind the logo.
-        let glow = |color: Rgba, toward: f32| BoxShadow {
-            color: color.into(),
-            offset: point(px(toward), px(toward)),
-            blur_radius: px(GLOW),
-            spread_radius: px(-GLOW / 4.),
-            inset: false,
-        };
-        let logo = div()
-            .relative()
-            .size(px(LOGO))
-            .child(div().absolute().inset_0().rounded_full().shadow(vec![
-                glow(colors().glow, -GLOW / 2.),
-                glow(colors().glow_alt, GLOW / 2.),
-            ]))
-            .child(
-                svg()
-                    .path("logo.svg")
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .text_color(colors().logo),
-            );
-        let button = |id: &'static str, icon: &'static str, label, keys: Vec<String>, primary| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_5()
-                .py_2p5()
-                .rounded_full()
-                .cursor_pointer()
-                .map(|d| {
-                    if primary {
-                        d.bg(colors().accent)
-                            .text_color(colors().on_accent)
-                            .hover(|s| s.bg(colors().accent_hover))
-                    } else {
-                        d.bg(colors().control)
-                            .text_color(colors().text)
-                            .hover(|s| s.bg(colors().hover))
-                    }
-                })
-                .child(svg().path(icon).size(px(16.)).text_color(if primary {
-                    colors().on_accent
-                } else {
-                    colors().text
-                }))
-                .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                .when(!keys.is_empty(), |d| {
-                    d.child(div().ml_1().opacity(0.75).child(key_toast::key_caps(
-                        &keys,
-                        if primary {
-                            colors().on_accent
-                        } else {
-                            colors().muted
-                        },
-                    )))
-                })
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .p_8()
-            .child(logo)
-            .child(
-                div()
-                    .mt_8()
-                    .text_size(px(44.))
-                    .line_height(px(52.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors().highlight)
-                    .child("Bloom"),
-            )
-            .child(
-                div()
-                    .mt_1()
-                    .text_xl()
-                    .text_color(colors().text)
-                    .child(t!("start.subtitle")),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .text_color(colors().muted)
-                    .child(t!("start.tagline")),
-            )
-            .child(
-                div()
-                    .mt_8()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_3()
-                    .child(
-                        button(
-                            "open-disc",
-                            "icons/disc.svg",
-                            t!("start.open_disc"),
-                            shortcut("open_disc"),
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_disc_picker(cx))),
-                    )
-                    .child(
-                        button(
-                            "open-folder",
-                            "icons/folder.svg",
-                            t!("start.open_folder"),
-                            shortcut("open_folder"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .mt_4()
-                    .text_sm()
-                    .text_color(colors().faint)
-                    .child(t!("start.prompt")),
-            )
-    }
-
     fn disc_chooser(&self, choice: &DiscChoice, cx: &mut Context<Self>) -> impl IntoElement {
         let heading = t!(
             "start.many_discs",
@@ -7858,6 +7858,9 @@ const WAVEFORM_SLICES: usize = 600;
 /// A video stopped this close to its end was finished: it starts again.
 const VIDEO_FINISHED: Duration = Duration::from_secs(60);
 
+/// Most videos or songs a home page row shows (fewer as fit).
+const HOME_ITEMS: usize = 8;
+
 /// How often the controller's time moves while a song plays, at slowest.
 const SONG_TICK: Duration = Duration::from_millis(250);
 /// The fastest it moves: about one display frame.
@@ -8105,7 +8108,7 @@ impl Render for PlayerView {
                                         } else if self.sidebar_item == SidebarItem::Videos {
                                             d.child(videos::page(self.videos_model(window), cx))
                                         } else {
-                                            d.child(self.empty_state(cx).into_any_element())
+                                            d.child(home::page(self.home_model(window), cx))
                                         }
                                     }),
                             )

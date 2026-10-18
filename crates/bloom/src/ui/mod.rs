@@ -8,6 +8,7 @@ mod disc_picker;
 mod file_subs;
 mod frames;
 mod framing;
+mod home;
 mod hover;
 mod inertia;
 mod insert_prompt;
@@ -195,6 +196,8 @@ pub fn run(config: Config, cli: Cli) {
                             Launch::Idle => {}
                         }
                         view.restore_queues(film, restored_film, cx);
+                        // The home page counts the films and shows.
+                        view.scan_videos(cx);
                         if open_disc {
                             view.open_disc_picker(cx);
                         }
