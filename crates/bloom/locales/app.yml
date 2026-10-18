@@ -629,6 +629,10 @@ queue.videos:
   en-GB: "Video queue"
 queue.clear:
   en-GB: "Clear"
+queue.length_hours:
+  en-GB: "%{hours} h %{minutes} min"
+queue.length_minutes:
+  en-GB: "%{minutes} min"
 queue.shuffle:
   en-GB: "Shuffle"
 queue.shuffle_tip:

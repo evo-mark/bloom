@@ -2,15 +2,19 @@
 //! then what's queued after it (songs while music plays, discs and folders
 //! while a film does), each of which can be played now, moved or removed.
 
+use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, ElementId, ObjectFit, SharedString, Stateful, anchored,
-    deferred, div, img, point, prelude::*, px, svg,
+    Anchor, AnyElement, Context, Div, ElementId, ObjectFit, ScrollEvent, SharedString, Stateful,
+    UniformListScrollHandle, WeakEntity, anchored, deferred, div, img, point, prelude::*, px, svg,
+    uniform_list,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::inertia::{Inertia, clamp_offset};
 use super::overlay::card;
 use super::theme::colors;
 
@@ -33,7 +37,48 @@ pub(super) struct QueueEntry {
 pub(super) struct QueueModel {
     pub kind: QueueKind,
     pub now: Option<QueueEntry>,
-    pub items: Vec<QueueEntry>,
+    /// How many are queued (their entries are made as they're scrolled
+    /// to: [`PlayerView::queue_entries`]).
+    pub count: usize,
+    /// How long the songs queued last, altogether (music only).
+    pub length_ms: Option<u64>,
+    pub scroll: UniformListScrollHandle,
+}
+
+/// Where the "Up next" list is scrolled, and a touchpad scroll carrying on
+/// after the fingers lift (Settings → Controls → Mouse → "Inertial
+/// scrolling").
+#[derive(Default)]
+pub(super) struct QueueScroll {
+    pub handle: UniformListScrollHandle,
+    inertia: Inertia,
+}
+
+impl QueueScroll {
+    /// A scroll over the list. True if it set off a fling.
+    pub(super) fn scrolled(&mut self, ev: &ScrollEvent) -> bool {
+        self.inertia.scroll(ev, Instant::now())
+    }
+
+    pub(super) fn stop_fling(&mut self) {
+        self.inertia.stop();
+    }
+
+    /// Move a fling on to `now`. True while it's still going.
+    pub(super) fn fling(&mut self, now: Instant) -> bool {
+        let Some(by) = self.inertia.step(now) else {
+            return false;
+        };
+        let handle = self.handle.0.borrow().base_handle.clone();
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        let to = clamp_offset(offset, by, max);
+        handle.set_offset(to);
+        // Up against the end: nowhere further to go.
+        if to == offset {
+            self.inertia.stop();
+        }
+        self.inertia.flinging()
+    }
 }
 
 /// Width of the panel.
@@ -42,6 +87,8 @@ const WIDTH: f32 = 360.;
 const ART: f32 = 36.;
 /// Tallest the "Up next" list grows before it scrolls.
 const LIST_MAX_H: f32 = 320.;
+/// A queued row: its artwork and padding.
+const ROW_H: f32 = ART + 12.;
 
 /// The panel, over the queue button (`button_width` wide).
 pub(super) fn popover(
@@ -66,37 +113,34 @@ pub(super) fn popover(
             QueueKind::Music => t!("queue.music"),
             QueueKind::Videos => t!("queue.videos"),
         }))
-        .when(
-            model.kind == QueueKind::Music && model.items.len() > 1,
-            |d| {
-                d.child(
-                    div()
-                        .id("queue-shuffle")
-                        .px_2()
-                        .py_0p5()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .rounded_md()
-                        .text_sm()
-                        .text_color(colors().muted)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors().hover).text_color(colors().text))
-                        .tooltip(super::overlay::tooltip(SharedString::from(t!(
-                            "queue.shuffle_tip"
-                        ))))
-                        .child(
-                            svg()
-                                .path("icons/shuffle.svg")
-                                .size(px(13.))
-                                .text_color(colors().muted),
-                        )
-                        .child(t!("queue.shuffle"))
-                        .on_click(cx.listener(|view, _, _, cx| view.shuffle_queue(cx))),
-                )
-            },
-        )
-        .when(!model.items.is_empty(), |d| {
+        .when(model.kind == QueueKind::Music && model.count > 1, |d| {
+            d.child(
+                div()
+                    .id("queue-shuffle")
+                    .px_2()
+                    .py_0p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(colors().muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors().hover).text_color(colors().text))
+                    .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                        "queue.shuffle_tip"
+                    ))))
+                    .child(
+                        svg()
+                            .path("icons/shuffle.svg")
+                            .size(px(13.))
+                            .text_color(colors().muted),
+                    )
+                    .child(t!("queue.shuffle"))
+                    .on_click(cx.listener(|view, _, _, cx| view.shuffle_queue(cx))),
+            )
+        })
+        .when(model.count > 0, |d| {
             d.child(
                 div()
                     .id("queue-clear")
@@ -123,7 +167,7 @@ pub(super) fn popover(
             .child(entry_row(&entry, icon, true))
     });
 
-    let count = model.items.len();
+    let count = model.count;
     let up_next: AnyElement = if count == 0 {
         div()
             .px_4()
@@ -136,20 +180,28 @@ pub(super) fn popover(
             })
             .into_any_element()
     } else {
-        div()
-            .id("queue-list")
-            .max_h(px(LIST_MAX_H))
-            .overflow_y_scroll()
-            .px_2()
-            .pb_2()
-            .children(
-                model
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, entry)| queued_row(i, count, entry, icon, cx)),
-            )
-            .into_any_element()
+        // Only the rows on screen are made: a shuffled library is a long
+        // queue.
+        let player = cx.entity().downgrade();
+        let list = uniform_list("queue-list", count, move |range: Range<usize>, _, cx| {
+            let Some(view) = player.upgrade() else {
+                return Vec::new();
+            };
+            let entries = view.read(cx).queue_entries(range.clone());
+            range
+                .zip(entries)
+                .map(|(i, entry)| queued_row(i, count, &entry, icon, &player))
+                .collect()
+        })
+        .track_scroll(&model.scroll)
+        .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.queue_scrolled(ev, cx)))
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|view, _, _, _| view.stop_queue_fling()),
+        )
+        .w_full()
+        .h(px((count as f32 * ROW_H).min(LIST_MAX_H)));
+        div().px_2().pb_2().child(list).into_any_element()
     };
 
     deferred(
@@ -166,16 +218,49 @@ pub(super) fn popover(
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header)
                     .children(now)
-                    .child(div().px_4().pt_3().pb_1().child(label(if count == 0 {
-                        t!("queue.up_next").into()
-                    } else {
-                        t!("queue.up_next_count", count = count).into()
-                    })))
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_3()
+                            .pb_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(label(if count == 0 {
+                                t!("queue.up_next").into()
+                            } else {
+                                t!("queue.up_next_count", count = count).into()
+                            }))
+                            .children(
+                                model
+                                    .length_ms
+                                    .filter(|&ms| count > 0 && ms > 0)
+                                    .map(|ms| label(length(ms).into())),
+                            ),
+                    )
                     .child(up_next),
             ),
     )
     .with_priority(1)
     .into_any_element()
+}
+
+/// How long the queue lasts: "1 h 23 min", "23 min" (to the nearest
+/// minute, and at least one).
+fn length(ms: u64) -> String {
+    let minutes = ms.div_ceil(30_000) / 2;
+    let minutes = minutes.max(1);
+    if minutes >= 60 {
+        t!(
+            "queue.length_hours",
+            hours = minutes / 60,
+            minutes = minutes % 60
+        )
+        .into_owned()
+    } else {
+        t!("queue.length_minutes", minutes = minutes).into_owned()
+    }
 }
 
 fn label(text: SharedString) -> Div {
@@ -239,8 +324,9 @@ fn queued_row(
     count: usize,
     entry: &QueueEntry,
     icon: &'static str,
-    cx: &mut Context<PlayerView>,
+    player: &WeakEntity<PlayerView>,
 ) -> Stateful<Div> {
+    // Made outside the view's render: clicks reach it by handle.
     let actions = div()
         .flex_none()
         .flex()
@@ -252,7 +338,7 @@ fn queued_row(
                 t!("queue.play_now").into(),
                 true,
             )
-            .on_click(cx.listener(move |view, _, _, cx| view.play_from_queue(i, cx))),
+            .on_click(with(player, move |view, cx| view.play_from_queue(i, cx))),
         )
         .child(
             action(
@@ -262,7 +348,7 @@ fn queued_row(
                 i > 0,
             )
             .when(i > 0, |d| {
-                d.on_click(cx.listener(move |view, _, _, cx| view.move_in_queue(i, -1, cx)))
+                d.on_click(with(player, move |view, cx| view.move_in_queue(i, -1, cx)))
             }),
         )
         .child(
@@ -273,7 +359,7 @@ fn queued_row(
                 i + 1 < count,
             )
             .when(i + 1 < count, |d| {
-                d.on_click(cx.listener(move |view, _, _, cx| view.move_in_queue(i, 1, cx)))
+                d.on_click(with(player, move |view, cx| view.move_in_queue(i, 1, cx)))
             }),
         )
         .child(
@@ -283,24 +369,39 @@ fn queued_row(
                 t!("queue.remove").into(),
                 true,
             )
-            .on_click(cx.listener(move |view, _, _, cx| view.remove_from_queue(i, cx))),
+            .on_click(with(player, move |view, cx| view.remove_from_queue(i, cx))),
         );
     div()
         .id(ElementId::NamedInteger("queue-row".into(), i as u64))
+        // The panel's width (a list's rows are otherwise as wide as their
+        // text), the title cut short so the buttons stay at the right.
+        .w_full()
+        .h(px(ROW_H))
         .flex()
         .items_center()
         .gap_1()
         .px_2()
-        .py_1p5()
         .rounded_md()
         .hover(|s| s.bg(colors().hover))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_hidden()
                 .child(entry_row(entry, icon, false)),
         )
         .child(actions)
+}
+
+/// A click handler running `f` on the player.
+fn with(
+    player: &WeakEntity<PlayerView>,
+    f: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let player = player.clone();
+    move |_, _, cx| {
+        let _ = player.update(cx, |view, cx| f(view, cx));
+    }
 }
 
 /// A small icon button in a queued row (dimmed when it can't be used).
@@ -327,4 +428,19 @@ fn action(
         } else {
             colors().disabled
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_how_long_the_queue_lasts() {
+        let min = 60_000;
+        assert_eq!(length(20_000), "1 min", "at least a minute");
+        assert_eq!(length(3 * min + 29_000), "3 min");
+        assert_eq!(length(3 * min + 31_000), "4 min");
+        assert_eq!(length(60 * min), "1 h 0 min");
+        assert_eq!(length(135 * min), "2 h 15 min");
+    }
 }

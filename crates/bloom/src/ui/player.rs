@@ -46,7 +46,7 @@ use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edi
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
 use super::previews::SeekPreviews;
-use super::queue_panel::{QueueEntry, QueueKind, QueueModel};
+use super::queue_panel::{QueueEntry, QueueKind, QueueModel, QueueScroll};
 use super::quick_menu::{self, QuickMenu};
 use super::recent::{self, RecentModel, RecentTab, SongItem, VideoItem};
 use super::resume_prompt;
@@ -474,6 +474,7 @@ pub struct PlayerView {
     play_prompt: Option<PlayChoice>,
     /// The queue panel is open.
     queue_open: bool,
+    queue_scroll: QueueScroll,
     /// The playlist of a film that's played to near its end (see
     /// [`Self::watch_for_film_end`]).
     film_ending: Option<u32>,
@@ -755,6 +756,7 @@ impl PlayerView {
             video_queue: Default::default(),
             play_prompt: None,
             queue_open: false,
+            queue_scroll: QueueScroll::default(),
             film_ending: None,
             _song_ticker: None,
             song_request: 0,
@@ -1769,6 +1771,8 @@ impl PlayerView {
         self.queue_open = !self.queue_open;
         if self.queue_open {
             self.media_menu = None;
+            // Opened at the top.
+            self.queue_scroll = QueueScroll::default();
         }
         self.controls.pinned = self.queue_open;
         self.controls_activity(cx);
@@ -1785,23 +1789,14 @@ impl PlayerView {
     /// What the queue panel shows.
     fn queue_model(&self) -> Option<QueueModel> {
         let kind = self.queue_kind().filter(|_| self.queue_open)?;
-        let (now, items) = match kind {
+        let (now, count) = match kind {
             QueueKind::Music => {
                 let now = self.song.as_ref().map(|s| QueueEntry {
                     title: s.track.title.clone().into(),
                     detail: Some(s.artist.clone().into()),
                     cover: s.cover.clone(),
                 });
-                let items = self
-                    .song_queue
-                    .iter()
-                    .map(|s| QueueEntry {
-                        title: s.track.title.clone().into(),
-                        detail: Some(s.artist.clone().into()),
-                        cover: s.cover.clone(),
-                    })
-                    .collect();
-                (now, items)
+                (now, self.song_queue.len())
             }
             QueueKind::Videos => {
                 let now = Some(QueueEntry {
@@ -1809,19 +1804,47 @@ impl PlayerView {
                     detail: None,
                     cover: None,
                 });
-                let items = self
-                    .video_queue
-                    .iter()
-                    .map(|v| QueueEntry {
-                        title: v.title.clone().into(),
-                        detail: None,
-                        cover: None,
-                    })
-                    .collect();
-                (now, items)
+                (now, self.video_queue.len())
             }
         };
-        Some(QueueModel { kind, now, items })
+        // Songs whose length isn't known count for nothing.
+        let length_ms = (kind == QueueKind::Music)
+            .then(|| self.song_queue.iter().map(|s| s.track.duration_ms).sum());
+        Some(QueueModel {
+            kind,
+            now,
+            count,
+            length_ms,
+            scroll: self.queue_scroll.handle.clone(),
+        })
+    }
+
+    /// The queued entries in `range`, as the queue panel shows them (made
+    /// only for the rows on screen: a queue can hold a whole library).
+    pub(super) fn queue_entries(&self, range: std::ops::Range<usize>) -> Vec<QueueEntry> {
+        match self.queue_kind() {
+            Some(QueueKind::Music) => self
+                .song_queue
+                .range(range.start.min(self.song_queue.len())..range.end.min(self.song_queue.len()))
+                .map(|s| QueueEntry {
+                    title: s.track.title.clone().into(),
+                    detail: Some(s.artist.clone().into()),
+                    cover: s.cover.clone(),
+                })
+                .collect(),
+            Some(QueueKind::Videos) => self
+                .video_queue
+                .range(
+                    range.start.min(self.video_queue.len())..range.end.min(self.video_queue.len()),
+                )
+                .map(|v| QueueEntry {
+                    title: v.title.clone().into(),
+                    detail: None,
+                    cover: None,
+                })
+                .collect(),
+            None => Vec::new(),
+        }
     }
 
     /// Queue panel → play: the `i`th queued now (the rest stay queued).
@@ -4716,6 +4739,18 @@ impl PlayerView {
         if self.config.controls.inertial_scrolling && self.music_nav.scrolled(ev) {
             cx.notify();
         }
+    }
+
+    /// A scroll over the queue panel's list (inertial, as the setting says).
+    pub(super) fn queue_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.config.controls.inertial_scrolling && self.queue_scroll.scrolled(ev) {
+            cx.notify();
+        }
+    }
+
+    /// A click on the queue's list stops a fling.
+    pub(super) fn stop_queue_fling(&mut self) {
+        self.queue_scroll.stop_fling();
     }
 
     /// A click on the artist's page or the grid or list stops a fling.
@@ -7848,6 +7883,9 @@ impl Render for PlayerView {
         }
         // A touchpad scroll carrying on after the fingers lifted.
         if music_showing && self.music_nav.fling(Instant::now()) {
+            window.request_animation_frame();
+        }
+        if self.queue_open && self.queue_scroll.fling(Instant::now()) {
             window.request_animation_frame();
         }
         // The Music tab's grid or list, when it's the one showing.
