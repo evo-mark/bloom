@@ -53,6 +53,7 @@ pub use player::PlayerView;
 actions!(
     bloom,
     [
+        OpenFile,
         OpenFolder,
         OpenDisc,
         Eject,

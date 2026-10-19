@@ -28,8 +28,9 @@ const TILE_GAP: f32 = 24.;
 pub(super) struct HomeModel {
     /// "Good morning", "Good evening"…
     pub greeting: SharedString,
-    /// The keys for Open Disc and Open Folder, if set.
+    /// The keys for Open Disc, Open File and Open Folder, if set.
     pub open_disc_keys: Vec<String>,
+    pub open_file_keys: Vec<String>,
     pub open_folder_keys: Vec<String>,
     /// Videos stopped part-way, latest first.
     pub watching: Vec<VideoItem>,
@@ -292,6 +293,16 @@ fn start_buttons(model: &HomeModel, cx: &mut Context<PlayerView>) -> Div {
                 true,
             )
             .on_click(cx.listener(|view, _, _, cx| view.open_disc_picker(cx))),
+        )
+        .child(
+            button(
+                "open-file",
+                "icons/file.svg",
+                t!("start.open_file").into(),
+                model.open_file_keys.clone(),
+                false,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.prompt_open_file(cx))),
         )
         .child(
             button(

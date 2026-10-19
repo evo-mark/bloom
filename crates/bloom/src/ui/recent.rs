@@ -44,8 +44,17 @@ pub(super) struct VideoItem {
     pub icon: &'static str,
     /// The disc's own artwork, if it's been read.
     pub artwork: Option<Arc<RenderImage>>,
+    /// Its picture from the Videos page: an episode's still (wide), or a
+    /// film's or show's poster (tall).
+    pub picture: Option<VideoArt>,
     /// How far through it got (0..=1), if known.
     pub progress: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum VideoArt {
+    Still(PathBuf),
+    Poster(PathBuf),
 }
 
 /// A song on the Audio tab.
@@ -283,8 +292,8 @@ fn empty(
         .into_any_element()
 }
 
-/// A video's picture: the disc's artwork, else its kind's icon; how far
-/// it got along the bottom.
+/// A video's picture: the disc's artwork, else its picture from the Videos
+/// page, else its kind's icon; how far it got along the bottom.
 fn video_picture(item: &VideoItem, w: f32, h: f32, icon: f32) -> impl IntoElement + use<> {
     div()
         .flex_none()
@@ -297,9 +306,23 @@ fn video_picture(item: &VideoItem, w: f32, h: f32, icon: f32) -> impl IntoElemen
         .flex()
         .items_center()
         .justify_center()
-        .map(|d| match item.artwork.clone() {
-            Some(art) => d.child(img(art).size_full().object_fit(ObjectFit::Cover)),
-            None => d.child(
+        .map(|d| match (item.artwork.clone(), item.picture.clone()) {
+            (Some(art), _) => d.child(img(art).size_full().object_fit(ObjectFit::Cover)),
+            (None, Some(VideoArt::Still(still))) => {
+                d.child(img(still).size_full().object_fit(ObjectFit::Cover))
+            }
+            // A tall poster: whole, over a dimmed, filled copy of itself.
+            (None, Some(VideoArt::Poster(poster))) => d
+                .child(
+                    img(poster.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(0.35),
+                )
+                .child(img(poster).h_full().object_fit(ObjectFit::Contain)),
+            (None, None) => d.child(
                 svg()
                     .path(item.icon)
                     .size(px(icon))

@@ -49,7 +49,7 @@ use super::pip::{self, MiniPlayer};
 use super::previews::SeekPreviews;
 use super::queue_panel::{QueueEntry, QueueKind, QueueModel, QueueScroll};
 use super::quick_menu::{self, QuickMenu};
-use super::recent::{self, RecentModel, RecentTab, SongItem, VideoItem};
+use super::recent::{self, RecentModel, RecentTab, SongItem, VideoArt, VideoItem};
 use super::resume_prompt;
 use super::settings::{
     self, IntegrationsState, KeySection, KeysState, PrivacyState, SettingsPage, SkipEdit,
@@ -3802,11 +3802,34 @@ impl PlayerView {
                     when: played_when(e.last_played).into(),
                     icon: kind.icon(),
                     artwork,
+                    picture: self.video_art(&e.source),
                     progress,
                 }
             })
             .collect();
         (items, latest)
+    }
+
+    /// The Videos page's picture for the film or episode at `path`: an
+    /// episode's still (else its show's poster), or a film's poster.
+    fn video_art(&self, path: &Path) -> Option<VideoArt> {
+        let poster = |p: &Option<PathBuf>| p.clone().filter(|p| p.is_file()).map(VideoArt::Poster);
+        if let Some(film) = self.videos.films.iter().find(|f| f.path == path) {
+            return poster(&film.poster);
+        }
+        self.videos.shows.iter().find_map(|show| {
+            let episode = show
+                .seasons
+                .iter()
+                .flat_map(|s| &s.episodes)
+                .find(|e| e.path == path)?;
+            episode
+                .still
+                .clone()
+                .filter(|p| p.is_file())
+                .map(VideoArt::Still)
+                .or_else(|| poster(&show.poster))
+        })
     }
 
     /// The songs played lately that are still there, and when the latest
@@ -3922,6 +3945,7 @@ impl PlayerView {
         HomeModel {
             greeting: greeting.into(),
             open_disc_keys: keys("open_disc"),
+            open_file_keys: keys("open_file"),
             open_folder_keys: keys("open_folder"),
             watching,
             songs,
@@ -6687,6 +6711,42 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// "Open File(s)…": play a video file from anywhere (the first, if
+    /// several are chosen; the rest are queued after it).
+    pub(super) fn prompt_open_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t!("start.open_file_prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            this.update(cx, |view, cx| {
+                let mut paths = paths.into_iter();
+                let Some(first) = paths.next() else {
+                    return;
+                };
+                let rest: Vec<VideoChoice> = paths
+                    .map(|path| VideoChoice {
+                        title: view.video_name(&path),
+                        path,
+                        start: StartMode::FirstPlay,
+                    })
+                    .collect();
+                view.choose_video(first, StartMode::FirstPlay, cx);
+                if !rest.is_empty() {
+                    view.video_queue.extend(rest);
+                    view.queues_changed(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn prompt_open(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -7963,6 +8023,7 @@ impl Render for PlayerView {
             .flex_col()
             .bg(colors().background)
             .text_color(colors().text)
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.prompt_open_file(cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &OpenDisc, _, cx| this.open_disc_picker(cx)))
             .on_action(cx.listener(|this, _: &Eject, _, cx| this.eject(cx)))

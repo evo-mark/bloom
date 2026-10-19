@@ -76,6 +76,7 @@ macro_rules! shortcut {
 
 /// Every shortcut, in the editor's order.
 pub(super) const SHORTCUTS: &[Shortcut] = &[
+    shortcut!("open_file", General, "ctrl-o", OpenFile, true),
     shortcut!("open_folder", General, "ctrl-f", OpenFolder, true),
     shortcut!("open_disc", General, "ctrl-d", OpenDisc, true),
     shortcut!("eject", General, "ctrl-e", Eject, true),

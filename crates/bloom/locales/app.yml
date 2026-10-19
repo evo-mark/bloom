@@ -95,6 +95,10 @@ start.tagline:
   en-GB: "Music, video and disc media player for Linux"
 start.prompt:
   en-GB: "Open Folder also plays copies of discs saved on your computer."
+start.open_file:
+  en-GB: "Open File…"
+start.open_file_prompt:
+  en-GB: "Open video file"
 start.open_folder:
   en-GB: "Open Folder…"
 start.open_disc:
@@ -950,6 +954,8 @@ shortcuts.group.playback:
   en-GB: "Playback"
 shortcuts.group.disc_menus:
   en-GB: "Disc Menus"
+shortcut.open_file:
+  en-GB: "Open file"
 shortcut.open_folder:
   en-GB: "Open folder"
 shortcut.open_disc:

@@ -57,7 +57,7 @@ pub(super) fn menu(
             icon: "icons/file.svg",
             label: t!("quick.open_files").into(),
             trailing: Shortcut("Ctrl+O"),
-            action: None,
+            action: Some(|v, _, cx| v.prompt_open_file(cx)),
         }),
         Some(Entry {
             id: "qm-open-folder",
