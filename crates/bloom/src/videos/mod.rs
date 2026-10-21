@@ -332,7 +332,20 @@ fn modified(path: &Path) -> i64 {
 fn scan(folders: &[PathBuf], hidden: &[String]) -> Vec<FoundFile> {
     let mut found = Vec::new();
     for root in folders {
-        walk(root, root, 0, hidden, &mut found);
+        // Added one by one: a file, or a Blu-ray folder, named as if in
+        // the folder it's in.
+        let parent = root.parent().unwrap_or(root);
+        if root.is_file() {
+            if let Some(ext) = crate::video_files::video_extension(root)
+                && !hidden.contains(&ext)
+            {
+                add_file(parent, root.clone(), &mut found);
+            }
+        } else if bloom_disc::is_disc_root(root) {
+            walk(parent, root, 0, hidden, &mut found);
+        } else {
+            walk(root, root, 0, hidden, &mut found);
+        }
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found.dedup_by(|a, b| a.path == b.path);
@@ -376,20 +389,25 @@ fn walk(root: &Path, dir: &Path, depth: usize, hidden: &[String], found: &mut Ve
         if hidden.contains(&ext) || names::is_extra(&path) || found.len() >= MAX_FILES {
             continue;
         }
-        let parsed = names::parse(&path, root);
-        let show_folder = matches!(parsed, Parsed::Episode { .. })
-            .then(|| show_folder(&path, root))
-            .flatten();
-        let added = modified(&path);
-        found.push(FoundFile {
-            override_key: override_key(&path, &parsed),
-            path,
-            parsed,
-            show_folder,
-            added,
-            disc_name: None,
-        });
+        add_file(root, path, found);
     }
+}
+
+/// The video file at `path`, in the library folder `root`.
+fn add_file(root: &Path, path: PathBuf, found: &mut Vec<FoundFile>) {
+    let parsed = names::parse(&path, root);
+    let show_folder = matches!(parsed, Parsed::Episode { .. })
+        .then(|| show_folder(&path, root))
+        .flatten();
+    let added = modified(&path);
+    found.push(FoundFile {
+        override_key: override_key(&path, &parsed),
+        path,
+        parsed,
+        show_folder,
+        added,
+        disc_name: None,
+    });
 }
 
 /// The folder of the show an episode's in: its season folder's parent, or
@@ -797,6 +815,48 @@ mod tests {
         assert_eq!(
             buffy.seasons[1].episodes[0].title.as_deref(),
             Some("When She Was Bad")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_and_discs_added_one_by_one_are_found() {
+        let dir = std::env::temp_dir().join(format!("bloom-added-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Downloads")).unwrap();
+        std::fs::create_dir_all(dir.join("Heat (1995)/BDMV")).unwrap();
+        std::fs::write(dir.join("Heat (1995)/BDMV/index.bdmv"), b"").unwrap();
+        std::fs::write(dir.join("Downloads/Ronin (1998).mkv"), b"").unwrap();
+        std::fs::write(dir.join("Downloads/Other.mkv"), b"").unwrap();
+        let found = scan(
+            &[
+                dir.join("Downloads/Ronin (1998).mkv"),
+                dir.join("Heat (1995)"),
+            ],
+            &[],
+        );
+        let paths: Vec<&Path> = found.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(
+            paths,
+            [
+                dir.join("Downloads/Ronin (1998).mkv").as_path(),
+                dir.join("Heat (1995)").as_path()
+            ],
+            "only what was added, not the rest of its folder"
+        );
+        let names: Vec<_> = found
+            .iter()
+            .map(|f| match &f.parsed {
+                Parsed::Film { title, year } => (title.clone(), *year),
+                other => panic!("not a film: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Ronin".to_string(), Some(1998)),
+                ("Heat".to_string(), Some(1995))
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

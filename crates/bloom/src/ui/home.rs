@@ -1,6 +1,6 @@
 //! The home page (sidebar → Home), shown when nothing's playing: a
-//! greeting and the ways to start (a disc, a folder, shuffling every
-//! song), then what you were watching and listening to, and what's in
+//! header and the ways to start (a disc, a folder, a file, shuffling
+//! every song), then what you were watching and listening to, and what's in
 //! the library. The first time, before any folders are chosen, it says
 //! where to start instead.
 
@@ -26,8 +26,6 @@ const TILE_GAP: f32 = 24.;
 
 /// Everything the page shows, gathered by the player.
 pub(super) struct HomeModel {
-    /// "Good morning", "Good evening"…
-    pub greeting: SharedString,
     /// The keys for Open Disc, Open File and Open Folder, if set.
     pub open_disc_keys: Vec<String>,
     pub open_file_keys: Vec<String>,
@@ -111,9 +109,9 @@ pub(super) fn page(model: HomeModel, cx: &mut Context<PlayerView>) -> AnyElement
                         .line_height(px(40.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors().highlight)
-                        .child(model.greeting.clone()),
+                        .child("Bloom"),
                 )
-                .child(div().text_color(colors().muted).child(t!("start.tagline"))),
+                .child(div().text_color(colors().muted).child(t!("start.subtitle"))),
         )
         .child(start_buttons(&model, cx));
 
@@ -277,7 +275,8 @@ fn welcome(model: &HomeModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .into_any_element()
 }
 
-/// Open Disc, Open Folder, and Shuffle All when there are songs.
+/// Open Disc, Open Folder, Open File, and Shuffle All Songs when there
+/// are songs.
 fn start_buttons(model: &HomeModel, cx: &mut Context<PlayerView>) -> Div {
     let songs = model.music.as_ref().is_some_and(|m| m.songs > 0);
     div()
@@ -296,16 +295,6 @@ fn start_buttons(model: &HomeModel, cx: &mut Context<PlayerView>) -> Div {
         )
         .child(
             button(
-                "open-file",
-                "icons/file.svg",
-                t!("start.open_file").into(),
-                model.open_file_keys.clone(),
-                false,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.prompt_open_file(cx))),
-        )
-        .child(
-            button(
                 "open-folder",
                 "icons/folder.svg",
                 t!("start.open_folder").into(),
@@ -313,6 +302,16 @@ fn start_buttons(model: &HomeModel, cx: &mut Context<PlayerView>) -> Div {
                 false,
             )
             .on_click(cx.listener(|view, _, _, cx| view.prompt_open(cx))),
+        )
+        .child(
+            button(
+                "open-file",
+                "icons/file.svg",
+                t!("start.open_file").into(),
+                model.open_file_keys.clone(),
+                false,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.prompt_open_file(cx))),
         )
         .when(songs, |d| {
             d.child(
@@ -323,6 +322,9 @@ fn start_buttons(model: &HomeModel, cx: &mut Context<PlayerView>) -> Div {
                     Vec::new(),
                     false,
                 )
+                .tooltip(super::overlay::tooltip(SharedString::from(t!(
+                    "home.shuffle_all_tip"
+                ))))
                 .on_click(cx.listener(|view, _, _, cx| view.shuffle_all_songs(cx))),
             )
         })

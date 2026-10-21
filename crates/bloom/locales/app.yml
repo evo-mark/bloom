@@ -41,14 +41,10 @@ sidebar.recent:
 header.no_jvm:
   en-GB: "BD-J (no JVM)"
 
-home.morning:
-  en-GB: "Good morning"
-home.afternoon:
-  en-GB: "Good afternoon"
-home.evening:
-  en-GB: "Good evening"
 home.shuffle_all:
-  en-GB: "Shuffle All"
+  en-GB: "Shuffle All Songs"
+home.shuffle_all_tip:
+  en-GB: "Play every song in your music library in a random order"
 home.continue_watching:
   en-GB: "Continue watching"
 home.recently_played:
@@ -90,7 +86,7 @@ home.no_music_folders:
 home.no_video_folders:
   en-GB: "Choose the folders your films and TV shows are in to see them here."
 start.subtitle:
-  en-GB: "Your Media at your Fingertips"
+  en-GB: "Your media at your fingertips"
 start.tagline:
   en-GB: "Music, video and disc media player for Linux"
 start.prompt:
@@ -839,6 +835,52 @@ play_prompt.play:
   en-GB: "Play now"
 play_prompt.queue:
   en-GB: "Add to queue"
+drop.hint:
+  en-GB: "Drop to play"
+drop.play:
+  en-GB: "Play Now"
+drop.queue:
+  en-GB: "Add to Queue"
+drop.in_library:
+  en-GB: "Already in your library."
+drop.add_to_videos:
+  en-GB: "Add to my Videos library"
+drop.add_to_music:
+  en-GB: "Add to my Music library"
+drop.add_to_library_info:
+  en-GB: "Listed under Settings → Library → Manually added"
+drop.left_out:
+  en-GB: "Left out: %{count} other dropped item(s) that can't be played with these."
+drop.folder_videos:
+  en-GB: "Folder · videos: %{count}"
+drop.folder_songs:
+  en-GB: "Folder · songs: %{count}"
+drop.videos:
+  en-GB: "Videos: %{count}"
+drop.songs:
+  en-GB: "Songs: %{count}"
+drop.kind.disc_image:
+  en-GB: "Disc image"
+drop.kind.disc_folder:
+  en-GB: "Blu-ray folder"
+drop.kind.video_file:
+  en-GB: "Video file"
+drop.kind.audio_file:
+  en-GB: "Audio file"
+drop.kind.folder:
+  en-GB: "Folder"
+drop.nothing:
+  en-GB: "Nothing there that Bloom can play"
+drop.songs_while_video:
+  en-GB: "Songs can't be queued while a video is playing"
+drop.added_to_library:
+  en-GB: "Added to your library"
+settings.manually_added:
+  en-GB: "Manually added"
+settings.manually_added_info:
+  en-GB: "Files and folders dropped on Bloom with “Add to library” ticked, from outside the folders above. Remove one to take it out of the library (the file itself stays where it is)."
+settings.added_missing:
+  en-GB: "Not found"
 play_prompt.cancel:
   en-GB: "Cancel"
 insert.title:

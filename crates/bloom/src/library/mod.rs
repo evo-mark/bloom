@@ -35,8 +35,15 @@ use crate::album_art::{AlbumArt, AlbumId};
 use crate::audio_files;
 #[cfg(test)]
 pub use sort::sort_key;
-pub use store::{AlbumEntry, ArtistEntry, Snapshot, TrackEntry};
-use store::{FileStamp, Store, Track};
+pub use store::{AlbumEntry, ArtistEntry, Snapshot, Track, TrackEntry};
+
+/// The tags of an audio file (in the library or not), if it can be read.
+/// Blocks: call it off the UI thread.
+pub fn read_tags(path: &std::path::Path) -> Option<Track> {
+    let stamp = store::FileStamp::of(path)?;
+    Some(store::read_track(path, stamp, None))
+}
+use store::{FileStamp, Store};
 
 /// Changes settle for this long before they're scanned.
 const SETTLE: Duration = Duration::from_millis(1000);

@@ -5,6 +5,7 @@ mod assets;
 mod breadcrumbs;
 mod controls;
 mod disc_picker;
+mod drop_prompt;
 mod file_subs;
 mod frames;
 mod framing;

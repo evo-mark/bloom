@@ -21,18 +21,31 @@ pub fn video_extension(path: &Path) -> Option<String> {
     EXTENSIONS.contains(&ext.as_str()).then_some(ext)
 }
 
+/// Every video file in `folders` and their subfolders, sorted (a
+/// "folder" may be a file of its own, added one by one). Hidden files and
+/// folders are skipped. Blocks: call it off the UI thread.
+pub fn scan(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for folder in folders {
+        if folder.is_file() {
+            if video_extension(folder).is_some() {
+                found.push(folder.clone());
+            }
+        } else {
+            walk(folder, 0, &mut found);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// How many video files of each type are in `folders` and their
 /// subfolders. Hidden files and folders are skipped. Blocks: call it off
 /// the UI thread.
 pub fn count_types(folders: &[PathBuf]) -> BTreeMap<String, usize> {
-    let mut seen = Vec::new();
-    for folder in folders {
-        walk(folder, 0, &mut seen);
-    }
-    seen.sort();
-    seen.dedup();
     let mut counts = BTreeMap::new();
-    for path in &seen {
+    for path in &scan(folders) {
         if let Some(ext) = video_extension(path) {
             *counts.entry(ext).or_insert(0) += 1;
         }

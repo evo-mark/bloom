@@ -458,6 +458,10 @@ pub struct VideoConfig {
     /// there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_extensions: Vec<String>,
+    /// Files, disc images and folders added to the library one by one
+    /// (dropped on the window with "Add to library"), outside the folders.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<PathBuf>,
     /// Look the films and shows up on TheTVDB, for posters, titles and
     /// episode names (Settings → Library). Needs `[thetvdb] api_key`.
     pub download_info: bool,
@@ -477,12 +481,26 @@ impl Default for VideoConfig {
             hardware_decoding: true,
             folders: Vec::new(),
             hidden_extensions: Vec::new(),
+            added: Vec::new(),
             download_info: true,
         }
     }
 }
 
 impl VideoConfig {
+    /// Where the library is looked for: the folders, and what's been added
+    /// one by one.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        library_roots(&self.folders, &self.added)
+    }
+
+    /// `path` is already in the library (in a folder, or added).
+    pub fn holds(&self, path: &Path) -> bool {
+        self.folders
+            .iter()
+            .chain(&self.added)
+            .any(|root| path.starts_with(root))
+    }
     /// The HDR settings, for the video pipeline.
     pub fn hdr(&self) -> bloom_media::ToneMapping {
         bloom_media::ToneMapping {
@@ -619,6 +637,10 @@ pub struct AudioConfig {
     /// there. Everything else is shown, including types found later.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_extensions: Vec<String>,
+    /// Files and folders added to the library one by one (dropped on the
+    /// window with "Add to library"), outside the folders.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<PathBuf>,
     /// Download covers and artist pictures not found locally, from
     /// TheAudioDB.
     pub download_art: bool,
@@ -640,6 +662,7 @@ impl Default for AudioConfig {
             device_name: None,
             folders: Vec::new(),
             hidden_extensions: Vec::new(),
+            added: Vec::new(),
             download_art: true,
             waveform: true,
             normalise: false,
@@ -649,6 +672,19 @@ impl Default for AudioConfig {
 }
 
 impl AudioConfig {
+    /// Where the library is looked for: the folders, and what's been added
+    /// one by one.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        library_roots(&self.folders, &self.added)
+    }
+
+    /// `path` is already in the library (in a folder, or added).
+    pub fn holds(&self, path: &Path) -> bool {
+        self.folders
+            .iter()
+            .chain(&self.added)
+            .any(|root| path.starts_with(root))
+    }
     /// Linear gain for the slider position. Loudness is perceived roughly
     /// logarithmically, so a cubic curve makes equal slider steps sound like
     /// equal changes (a linear slider does little in its top half).
@@ -1100,6 +1136,17 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// `folders` then `added`, without repeats.
+fn library_roots(folders: &[PathBuf], added: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = folders.to_vec();
+    for path in added {
+        if !roots.contains(path) {
+            roots.push(path.clone());
+        }
+    }
+    roots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1400,5 +1447,31 @@ mod tests {
         assert_eq!(c.keydb.as_deref(), Some(Path::new("/tmp/KEYDB.cfg")));
         assert_eq!(c.player.to_settings().region, Region::B);
         assert_eq!(c.player.audio_language, "eng");
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    #[test]
+    fn whats_added_counts_as_in_the_library() {
+        let audio = AudioConfig {
+            folders: vec!["/music".into()],
+            added: vec!["/downloads/song.flac".into(), "/music/x.flac".into()],
+            ..AudioConfig::default()
+        };
+        assert!(audio.holds(Path::new("/music/a/b.flac")));
+        assert!(audio.holds(Path::new("/downloads/song.flac")));
+        assert!(!audio.holds(Path::new("/downloads/other.flac")));
+        assert!(
+            !audio.holds(Path::new("/musical/b.flac")),
+            "whole folder names"
+        );
+        assert_eq!(
+            audio.roots().len(),
+            3,
+            "folders, then what's added (no repeats of the same path)"
+        );
     }
 }

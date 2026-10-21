@@ -21,12 +21,19 @@ pub fn audio_extension(path: &Path) -> Option<String> {
     EXTENSIONS.contains(&ext.as_str()).then_some(ext)
 }
 
-/// Every audio file in `folders` and their subfolders, sorted. Hidden
-/// files and folders are skipped. Blocks: call it off the UI thread.
+/// Every audio file in `folders` and their subfolders, sorted (a
+/// "folder" may be a file of its own, added one by one). Hidden files and
+/// folders are skipped. Blocks: call it off the UI thread.
 pub fn scan(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for folder in folders {
-        walk(folder, 0, &mut found);
+        if folder.is_file() {
+            if audio_extension(folder).is_some() {
+                found.push(folder.clone());
+            }
+        } else {
+            walk(folder, 0, &mut found);
+        }
     }
     found.sort();
     found.dedup();

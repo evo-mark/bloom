@@ -16,6 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::drop_prompt::Media;
 use super::overlay::{
     backdrop, card, close_button, danger_button, info_icon, secondary_button, text_button, tooltip,
 };
@@ -1003,7 +1004,15 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     |view, i, cx| view.remove_video_folder(i, cx),
                     cx,
                 ))
-                .when(!config.video.folders.is_empty(), |d| {
+                .when(!config.video.added.is_empty(), |d| {
+                    d.child(added_list(
+                        "video-added",
+                        &config.video.added,
+                        |view, i, cx| view.remove_added(Media::Video, i, cx),
+                        cx,
+                    ))
+                })
+                .when(!config.video.roots().is_empty(), |d| {
                     d.child(setting_row(
                         "video-types",
                         t!("settings.video_types"),
@@ -1046,7 +1055,15 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     |view, i, cx| view.remove_audio_folder(i, cx),
                     cx,
                 ))
-                .when(!config.audio.folders.is_empty(), |d| {
+                .when(!config.audio.added.is_empty(), |d| {
+                    d.child(added_list(
+                        "audio-added",
+                        &config.audio.added,
+                        |view, i, cx| view.remove_added(Media::Audio, i, cx),
+                        cx,
+                    ))
+                })
+                .when(!config.audio.roots().is_empty(), |d| {
                     d.child(setting_row(
                         "audio-types",
                         t!("settings.audio_types"),
@@ -1980,6 +1997,80 @@ fn folder_list(
         .p_3()
         .child(header)
         .child(list)
+}
+
+/// Settings → Library → "Manually added": files and folders dropped on
+/// the window with "Add to library", each with Remove.
+fn added_list(
+    id: &'static str,
+    items: &[std::path::PathBuf],
+    on_remove: fn(&mut PlayerView, usize, &mut Context<PlayerView>),
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let rows = items.iter().enumerate().map(|(i, path)| {
+        let icon = if path.is_dir() {
+            "icons/folder.svg"
+        } else {
+            "icons/file.svg"
+        };
+        let missing = !path.exists();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .when(i > 0, |d| d.border_t_1().border_color(colors().border))
+            .child(
+                svg()
+                    .flex_none()
+                    .path(icon)
+                    .size(px(14.))
+                    .text_color(colors().muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_sm()
+                    .when(missing, |d| d.text_color(colors().muted))
+                    .child(path.display().to_string()),
+            )
+            .when(missing, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(colors().muted)
+                        .child(t!("settings.added_missing")),
+                )
+            })
+            .child(
+                text_button((id, i), t!("common.remove"))
+                    .text_sm()
+                    .on_click(cx.listener(move |view, _, _, cx| on_remove(view, i, cx))),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .child(title_with_info(
+            id,
+            t!("settings.manually_added"),
+            t!("settings.manually_added_info"),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(colors().border)
+                .children(rows),
+        )
 }
 
 /// Settings → Library → "Show video types" / "Show audio types": the

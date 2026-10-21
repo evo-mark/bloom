@@ -32,6 +32,7 @@ use super::app_menu::{self, RecentItem};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
+use super::drop_prompt::{self, DropAnswer, DropPrompt, Dropped, Media};
 use super::file_subs::FileSubtitles;
 use super::frames::{FrameQueue, Refresh, Shown};
 use super::framing::{self, AspectRatio, AutoCrop, Crop, CropMode};
@@ -473,6 +474,8 @@ pub struct PlayerView {
     /// "Play now" or "Add to queue" (Settings → Playback → "When something
     /// is playing": Ask).
     play_prompt: Option<PlayChoice>,
+    /// Files dropped on the window: play them now, or queue them?
+    drop_prompt: Option<DropPrompt>,
     /// The queue panel is open.
     queue_open: bool,
     queue_scroll: QueueScroll,
@@ -541,7 +544,7 @@ impl PlayerView {
             .then(|| Tray::start(media_tx.clone()));
         let (library_tx, library_rx) = async_channel::unbounded();
         let library = Library::start(
-            config.audio.folders.clone(),
+            config.audio.roots(),
             config.audio.hidden_extensions.clone(),
             config.audio.download_art,
             library_tx,
@@ -756,6 +759,7 @@ impl PlayerView {
             song_queue: Default::default(),
             video_queue: Default::default(),
             play_prompt: None,
+            drop_prompt: None,
             queue_open: false,
             queue_scroll: QueueScroll::default(),
             film_ending: None,
@@ -3875,11 +3879,6 @@ impl PlayerView {
                 .filter(|caps| caps.iter().any(|k| !k.is_empty()))
                 .unwrap_or_default()
         };
-        let greeting = match jiff::ZonedDateTime::now().hour() {
-            5..12 => t!("home.morning"),
-            12..18 => t!("home.afternoon"),
-            _ => t!("home.evening"),
-        };
         let saving = self.config.privacy.save_recent;
         // Stopped part-way through (and not near the end).
         let watching = if saving && self.config.privacy.remember_position {
@@ -3902,7 +3901,7 @@ impl PlayerView {
         } else {
             Vec::new()
         };
-        let music = (!self.config.audio.folders.is_empty()).then(|| {
+        let music = (!self.config.audio.roots().is_empty()).then(|| {
             let albums = &self.music.albums;
             home::MusicSummary {
                 albums: albums.len(),
@@ -3916,7 +3915,7 @@ impl PlayerView {
                 busy: self.library_status.busy(),
             }
         });
-        let videos = (!self.config.video.folders.is_empty()).then(|| home::VideoSummary {
+        let videos = (!self.config.video.roots().is_empty()).then(|| home::VideoSummary {
             films: self.videos.films.len(),
             shows: self.videos.shows.len(),
             episodes: self.videos.shows.iter().map(|s| s.episode_count()).sum(),
@@ -3943,7 +3942,6 @@ impl PlayerView {
             }
         });
         HomeModel {
-            greeting: greeting.into(),
             open_disc_keys: keys("open_disc"),
             open_file_keys: keys("open_file"),
             open_folder_keys: keys("open_folder"),
@@ -3994,7 +3992,7 @@ impl PlayerView {
     /// Videos page's library as it comes.
     pub(super) fn scan_videos(&mut self, cx: &mut Context<Self>) {
         let video = &self.config.video;
-        if video.folders.is_empty() {
+        if video.roots().is_empty() {
             self.videos = Arc::default();
             self._videos_scan = None;
             self.videos_scanning = false;
@@ -4009,7 +4007,7 @@ impl PlayerView {
             .map(|p| Overrides::load(&p))
             .unwrap_or_default();
         let updates = crate::videos::start(
-            video.folders.clone(),
+            video.roots(),
             video.hidden_extensions.clone(),
             client,
             self.video_overrides.clone(),
@@ -4080,7 +4078,7 @@ impl PlayerView {
             show,
             season: self.videos_season,
             scanning: self.videos_scanning,
-            no_folders: self.config.video.folders.is_empty(),
+            no_folders: self.config.video.roots().is_empty(),
             progress: self.video_progress(),
         }
     }
@@ -4565,7 +4563,7 @@ impl PlayerView {
                 }
                 if view.config.audio.folders.len() != before {
                     view.save_settings();
-                    view.library.set_folders(view.config.audio.folders.clone());
+                    view.library.set_folders(view.config.audio.roots());
                     cx.notify();
                 }
             });
@@ -4577,7 +4575,7 @@ impl PlayerView {
         if index < self.config.audio.folders.len() {
             self.config.audio.folders.remove(index);
             self.save_settings();
-            self.library.set_folders(self.config.audio.folders.clone());
+            self.library.set_folders(self.config.audio.roots());
         }
         cx.notify();
     }
@@ -4585,7 +4583,7 @@ impl PlayerView {
     /// Count the video folders' files by type, off the UI thread.
     fn count_video_types(&mut self, cx: &mut Context<Self>) {
         self.video_types = None;
-        let folders = self.config.video.folders.clone();
+        let folders = self.config.video.roots();
         self._video_count = Some(cx.spawn(async move |this, cx| {
             let counts = cx
                 .background_spawn(async move { crate::video_files::count_types(&folders) })
@@ -5415,6 +5413,7 @@ impl PlayerView {
             || self.resume_prompt.is_some()
             || self.insert_prompt.is_some()
             || self.play_prompt.is_some()
+            || self.drop_prompt.is_some()
             || self.queue_open
             || self.unlock.is_some()
             || self.disc_picker.is_some()
@@ -6711,6 +6710,182 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Files or folders were dropped on the window: sort out what they are
+    /// (off the UI thread), then ask whether to play or queue them.
+    fn files_dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let sorting = cx
+            .background_executor()
+            .spawn(async move { Dropped::sort_out(paths) });
+        cx.spawn(async move |this, cx| {
+            let dropped = sorting.await;
+            let _ = this.update(cx, |view, cx| view.ask_about_drop(dropped, cx));
+        })
+        .detach();
+    }
+
+    fn ask_about_drop(&mut self, dropped: Dropped, cx: &mut Context<Self>) {
+        let Some(media) = dropped.first_media() else {
+            self.show_notice(t!("drop.nothing"), cx);
+            return;
+        };
+        let outside = dropped
+            .items
+            .iter()
+            .filter(|i| i.media == media)
+            .filter(|i| match media {
+                Media::Video => !self.config.video.holds(&i.path),
+                Media::Audio => !self.config.audio.holds(&i.path),
+            })
+            .cloned()
+            .collect();
+        self.drop_prompt = Some(DropPrompt {
+            dropped,
+            media,
+            outside,
+            add_to_library: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn toggle_drop_library(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = &mut self.drop_prompt {
+            prompt.add_to_library = !prompt.add_to_library;
+            cx.notify();
+        }
+    }
+
+    /// The drop prompt's answer.
+    pub(super) fn answer_drop(&mut self, answer: DropAnswer, cx: &mut Context<Self>) {
+        let Some(prompt) = self.drop_prompt.take() else {
+            return;
+        };
+        cx.notify();
+        if answer == DropAnswer::Cancel {
+            return;
+        }
+        if prompt.add_to_library {
+            self.add_to_library(&prompt.outside, cx);
+        }
+        let play = answer == DropAnswer::Play;
+        match prompt.media {
+            Media::Video => {
+                let mut videos = prompt.dropped.videos.into_iter();
+                let Some(first) = videos.next() else {
+                    return;
+                };
+                let mut rest: Vec<VideoChoice> = videos
+                    .map(|path| VideoChoice {
+                        title: self.video_name(&path),
+                        path,
+                        start: StartMode::FirstPlay,
+                    })
+                    .collect();
+                if play || self.source.is_none() {
+                    self.open(first, StartMode::FirstPlay, cx);
+                    // Next, ahead of what was queued.
+                    for video in rest.into_iter().rev() {
+                        self.video_queue.push_front(video);
+                    }
+                } else {
+                    let title = self.video_name(&first);
+                    self.show_notice(t!("queue.added", title = title), cx);
+                    rest.insert(
+                        0,
+                        VideoChoice {
+                            path: first,
+                            start: StartMode::FirstPlay,
+                            title,
+                        },
+                    );
+                    self.video_queue.extend(rest);
+                }
+                self.queues_changed(cx);
+            }
+            Media::Audio => {
+                let in_library: HashMap<&Path, (usize, usize)> = music::all_songs(&self.music)
+                    .into_iter()
+                    .map(|(a, t)| (self.music.albums[a].track_list[t].path.as_path(), (a, t)))
+                    .collect();
+                let songs: Vec<SongChoice> = prompt
+                    .dropped
+                    .songs
+                    .into_iter()
+                    .map(|(path, tags)| match in_library.get(path.as_path()) {
+                        Some(&song) => self.song_choices(std::iter::once(song)).remove(0),
+                        None => song_for_file(path, tags),
+                    })
+                    .collect();
+                if play {
+                    // A film stops for them.
+                    if self.source.is_some() {
+                        self.stop_by_user(cx);
+                    }
+                    self.play_now(songs, cx);
+                } else if self.source.is_some() {
+                    self.show_notice(t!("drop.songs_while_video"), cx);
+                } else {
+                    self.queue_songs(songs, cx);
+                }
+            }
+        }
+    }
+
+    /// "Add to library": `items` join the music or video library (listed
+    /// in Settings → Library → Manually added).
+    fn add_to_library(&mut self, items: &[drop_prompt::DroppedItem], cx: &mut Context<Self>) {
+        let (mut music, mut videos) = (false, false);
+        for item in items {
+            let added = match item.media {
+                Media::Video => &mut self.config.video.added,
+                Media::Audio => &mut self.config.audio.added,
+            };
+            if added.contains(&item.path) {
+                continue;
+            }
+            added.push(item.path.clone());
+            match item.media {
+                Media::Video => videos = true,
+                Media::Audio => music = true,
+            }
+        }
+        if !music && !videos {
+            return;
+        }
+        self.save_settings();
+        if music {
+            self.library.set_folders(self.config.audio.roots());
+        }
+        if videos {
+            self.count_video_types(cx);
+            self.scan_videos(cx);
+        }
+        self.show_notice(t!("drop.added_to_library"), cx);
+    }
+
+    /// Settings → Library → Manually added → Remove.
+    pub(super) fn remove_added(&mut self, media: Media, index: usize, cx: &mut Context<Self>) {
+        let added = match media {
+            Media::Video => &mut self.config.video.added,
+            Media::Audio => &mut self.config.audio.added,
+        };
+        if index >= added.len() {
+            return;
+        }
+        added.remove(index);
+        self.save_settings();
+        match media {
+            Media::Audio => self.library.set_folders(self.config.audio.roots()),
+            Media::Video => {
+                self.count_video_types(cx);
+                self.scan_videos(cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// "Open File(s)…": play a video file from anywhere (the first, if
     /// several are chosen; the rest are queued after it).
     pub(super) fn prompt_open_file(&mut self, cx: &mut Context<Self>) {
@@ -7864,6 +8039,33 @@ pub(super) struct SongChoice {
     pub from_album: bool,
 }
 
+/// A song from a file outside the library, by its tags (else its name).
+fn song_for_file(path: PathBuf, tags: Option<crate::library::Track>) -> SongChoice {
+    let tags = tags.as_ref();
+    let title = tags
+        .and_then(|t| t.title.clone())
+        .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let artist = tags
+        .and_then(|t| t.album_artist.clone().or_else(|| t.artist.clone()))
+        .unwrap_or_default();
+    SongChoice {
+        track: TrackEntry {
+            title,
+            number: tags.and_then(|t| t.track),
+            disc: tags.and_then(|t| t.disc),
+            duration_ms: tags.map_or(0, |t| t.duration_ms),
+            artist: tags.and_then(|t| t.artist.clone()),
+            path: path.clone(),
+        },
+        artist,
+        album: tags.and_then(|t| t.album.clone()).unwrap_or_default(),
+        cover: path.parent().and_then(crate::album_art::folder_art),
+        album_key: None,
+        from_album: false,
+    }
+}
+
 /// The queue for playing `track` of `album`: the album's tracks after it,
 /// then the songs `queued` by choice (songs queued as the rest of another
 /// album make way).
@@ -7960,7 +8162,7 @@ impl Render for PlayerView {
             playing: self.song_path().map(Path::to_path_buf),
             menu_for: self.song_menu_path().map(Path::to_path_buf),
             status: self.library_status,
-            no_folders: self.config.audio.folders.is_empty(),
+            no_folders: self.config.audio.roots().is_empty(),
             sort_open: self.open_select == Some(music::MUSIC_SORT),
             search: self.music_search.clone().into(),
             search_focus: self.music_search_focus.clone(),
@@ -8023,6 +8225,9 @@ impl Render for PlayerView {
             .flex_col()
             .bg(colors().background)
             .text_color(colors().text)
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                this.files_dropped(paths.paths().to_vec(), cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.prompt_open_file(cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &OpenDisc, _, cx| this.open_disc_picker(cx)))
@@ -8387,6 +8592,11 @@ impl Render for PlayerView {
             })
             .when_some(self.resume_prompt.as_ref(), |d, session| {
                 d.child(resume_prompt::dialog(session, cx))
+            })
+            // Highlights the window while files are dragged over it.
+            .child(drop_prompt::drop_target())
+            .when_some(self.drop_prompt.as_ref(), |d, prompt| {
+                d.child(drop_prompt::dialog(prompt, cx))
             })
             .when_some(self.play_prompt.as_ref(), |d, choice| {
                 let playing = match choice {
