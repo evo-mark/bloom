@@ -38,6 +38,7 @@ use super::frames::{FrameQueue, Refresh, Shown};
 use super::framing::{self, AspectRatio, AutoCrop, Crop, CropMode};
 use super::home::{self, HomeModel};
 use super::hover::{self, HoverFilter};
+use super::inertia::Inertia;
 use super::key_toast::{self, KeyToast};
 use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
@@ -449,6 +450,10 @@ pub struct PlayerView {
     videos_search: String,
     videos_search_focus: FocusHandle,
     videos_scroll: gpui::ScrollHandle,
+    /// A show's page on it.
+    videos_show_scroll: gpui::ScrollHandle,
+    /// A touchpad scroll on either carrying on after the fingers lift.
+    videos_inertia: Inertia,
     /// Your corrections to the Videos page, as last read.
     video_overrides: Overrides,
     /// A film's or show's right-click menu, and its "Edit details…".
@@ -749,6 +754,8 @@ impl PlayerView {
             videos_search: String::new(),
             videos_search_focus: cx.focus_handle(),
             videos_scroll: gpui::ScrollHandle::new(),
+            videos_show_scroll: gpui::ScrollHandle::new(),
+            videos_inertia: Inertia::default(),
             video_overrides: Overrides::default(),
             video_item_menu: None,
             details_editor: None,
@@ -4072,6 +4079,7 @@ impl PlayerView {
             search_focus: self.videos_search_focus.clone(),
             search_focused: self.videos_search_focus.is_focused(window),
             scroll: self.videos_scroll.clone(),
+            show_scroll: self.videos_show_scroll.clone(),
             library: self.videos.clone(),
             tab: self.videos_tab,
             layout: self.config.interface.videos_layout,
@@ -4352,6 +4360,7 @@ impl PlayerView {
             cx,
         );
         self.videos_scroll.set_offset(gpui::Point::default());
+        self.videos_inertia.stop();
     }
 
     pub(super) fn set_videos_layout(&mut self, layout: MusicLayout, cx: &mut Context<Self>) {
@@ -4361,6 +4370,9 @@ impl PlayerView {
     /// Open a show on the Videos page, at its first season.
     pub(super) fn open_show(&mut self, key: String, cx: &mut Context<Self>) {
         self.videos_tab = VideosTab::Tv;
+        // At the top of its page.
+        self.videos_show_scroll = gpui::ScrollHandle::new();
+        self.videos_inertia.stop();
         // Kept by what its files call it, which "Edit details…" doesn't
         // change: renamed, it's still the show open.
         self.videos_show = self
@@ -4386,6 +4398,7 @@ impl PlayerView {
 
     pub(super) fn close_show(&mut self, cx: &mut Context<Self>) {
         self.videos_show = None;
+        self.videos_inertia.stop();
         cx.notify();
     }
 
@@ -4901,6 +4914,20 @@ impl PlayerView {
         if self.config.controls.inertial_scrolling && self.music_nav.scrolled(ev) {
             cx.notify();
         }
+    }
+
+    /// A scroll over the Videos page's films, shows or a show's page
+    /// (inertial, as the setting says).
+    pub(super) fn videos_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.config.controls.inertial_scrolling && self.videos_inertia.scroll(ev, Instant::now())
+        {
+            cx.notify();
+        }
+    }
+
+    /// A click on the Videos page stops a fling.
+    pub(super) fn stop_videos_fling(&mut self) {
+        self.videos_inertia.stop();
     }
 
     /// A scroll over the queue panel's list (inertial, as the setting says).
@@ -8149,6 +8176,17 @@ impl Render for PlayerView {
         // A touchpad scroll carrying on after the fingers lifted.
         if music_showing && self.music_nav.fling(Instant::now()) {
             window.request_animation_frame();
+        }
+        // Whichever of the Videos page's list and a show's page shows.
+        if self.sidebar_item == SidebarItem::Videos && !playing {
+            let handle = if self.shown_show().is_some() {
+                &self.videos_show_scroll
+            } else {
+                &self.videos_scroll
+            };
+            if self.videos_inertia.fling(handle, Instant::now()) {
+                window.request_animation_frame();
+            }
         }
         if self.queue_open && self.queue_scroll.fling(Instant::now()) {
             window.request_animation_frame();

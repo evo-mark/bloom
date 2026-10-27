@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use bloom_engine::PlaybackPosition;
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, div, img,
-    prelude::*, px, relative, svg,
+    AnyElement, Context, MouseButton, MouseDownEvent, ObjectFit, ScrollEvent, SharedString, div,
+    img, prelude::*, px, relative, svg,
 };
 use rust_i18n::t;
 
@@ -78,6 +78,8 @@ pub(super) struct VideosModel {
     pub search_focus: gpui::FocusHandle,
     pub search_focused: bool,
     pub scroll: gpui::ScrollHandle,
+    /// A show's page.
+    pub show_scroll: gpui::ScrollHandle,
 }
 
 /// When each video was last watched (seconds since 1970), by path.
@@ -300,6 +302,11 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&model.scroll)
+            .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.videos_scrolled(ev, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.stop_videos_fling()),
+            )
             .child(
                 div()
                     .px(px(PAD))
@@ -772,6 +779,14 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()
+                .track_scroll(&model.show_scroll)
+                .on_scroll(
+                    cx.listener(|view, ev: &ScrollEvent, _, cx| view.videos_scrolled(ev, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, _| view.stop_videos_fling()),
+                )
                 .child(
                     div()
                         .px(px(PAD))

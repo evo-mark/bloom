@@ -83,6 +83,22 @@ impl Inertia {
         self.fling.is_some()
     }
 
+    /// Move a fling on to `now`, scrolling `handle`. True while it's
+    /// still going.
+    pub fn fling(&mut self, handle: &gpui::ScrollHandle, now: Instant) -> bool {
+        let Some(by) = self.step(now) else {
+            return false;
+        };
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        let to = clamp_offset(offset, by, max);
+        handle.set_offset(to);
+        // Up against the end: nowhere further to go.
+        if to == offset {
+            self.stop();
+        }
+        self.flinging()
+    }
+
     /// How far to scroll by now, since the last step (`None` once the
     /// fling's over).
     pub fn step(&mut self, now: Instant) -> Option<Point<Pixels>> {
