@@ -450,6 +450,9 @@ pub struct PlayerView {
     videos_search: String,
     videos_search_focus: FocusHandle,
     videos_scroll: gpui::ScrollHandle,
+    /// The genre the films and the shows are narrowed to (`None`: all).
+    films_genre: Option<String>,
+    shows_genre: Option<String>,
     /// A show's page on it.
     videos_show_scroll: gpui::ScrollHandle,
     /// A touchpad scroll on either carrying on after the fingers lift.
@@ -754,6 +757,8 @@ impl PlayerView {
             videos_search: String::new(),
             videos_search_focus: cx.focus_handle(),
             videos_scroll: gpui::ScrollHandle::new(),
+            films_genre: None,
+            shows_genre: None,
             videos_show_scroll: gpui::ScrollHandle::new(),
             videos_inertia: Inertia::default(),
             video_overrides: Overrides::default(),
@@ -4063,18 +4068,41 @@ impl PlayerView {
             .iter()
             .map(|e| (e.source.clone(), e.last_played))
             .collect();
-        let (order, hits) = match self.videos_tab {
+        let (mut order, hits) = match self.videos_tab {
             VideosTab::Films => (
                 videos::film_order(&self.videos.films, sort, &search, &watched),
                 HashMap::new(),
             ),
             VideosTab::Tv => videos::show_order(&self.videos.shows, sort, &search, &watched),
         };
+        let library = &self.videos;
+        let genres_of = |i: usize| -> &[String] {
+            match self.videos_tab {
+                VideosTab::Films => &library.films[i].genres,
+                VideosTab::Tv => &library.shows[i].genres,
+            }
+        };
+        let count = match self.videos_tab {
+            VideosTab::Films => library.films.len(),
+            VideosTab::Tv => library.shows.len(),
+        };
+        let genres = videos::all_genres((0..count).map(genres_of));
+        // A genre no longer there (after a rescan) shows them all.
+        let genre = self
+            .videos_genre(self.videos_tab)
+            .filter(|g| genres.contains(g))
+            .cloned();
+        if let Some(genre) = &genre {
+            order.retain(|&i| genres_of(i).contains(genre));
+        }
         VideosModel {
             order,
             hits,
             sort,
             sort_open: self.open_select == Some(videos::VIDEOS_SORT),
+            genres,
+            genre,
+            genre_open: self.open_select == Some(videos::VIDEOS_GENRE),
             search: self.videos_search.clone().into(),
             search_focus: self.videos_search_focus.clone(),
             search_focused: self.videos_search_focus.is_focused(window),
@@ -4343,6 +4371,30 @@ impl PlayerView {
         }
         self.close_details_editor(cx);
         self.scan_videos(cx);
+    }
+
+    /// The genre the Videos page's films or shows are narrowed to.
+    fn videos_genre(&self, tab: VideosTab) -> Option<&String> {
+        match tab {
+            VideosTab::Films => self.films_genre.as_ref(),
+            VideosTab::Tv => self.shows_genre.as_ref(),
+        }
+    }
+
+    pub(super) fn set_videos_genre(
+        &mut self,
+        tab: VideosTab,
+        genre: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            VideosTab::Films => self.films_genre = genre,
+            VideosTab::Tv => self.shows_genre = genre,
+        }
+        self.open_select = None;
+        self.videos_scroll.set_offset(gpui::Point::default());
+        self.videos_inertia.stop();
+        cx.notify();
     }
 
     /// The Videos page's order for the films or the shows.

@@ -144,6 +144,8 @@ videos.films:
   en-GB: "Films"
 videos.tv:
   en-GB: "TV"
+videos.all_genres:
+  en-GB: "All genres"
 videos.looking:
   en-GB: "Looking for videos…"
 videos.no_folders:

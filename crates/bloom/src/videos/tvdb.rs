@@ -72,6 +72,10 @@ pub struct Found {
     pub overview: Option<String>,
     /// Poster.
     pub image: Option<String>,
+    /// Its genres ("Drama", "Science Fiction"). `None`: not asked for
+    /// (kept from before Bloom asked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genres: Option<Vec<String>>,
 }
 
 /// A show and its episodes (in their aired order).
@@ -83,6 +87,10 @@ pub struct Series {
     pub overview: Option<String>,
     pub image: Option<String>,
     pub episodes: Vec<EpisodeInfo>,
+    /// Its genres ("Drama", "Science Fiction"). `None`: not asked for
+    /// (kept from before Bloom asked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genres: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +214,7 @@ impl Client {
                         overview: text(data, "overview"),
                         image: text(data, "image").map(|i| artwork(&i)),
                         episodes: episodes.collect(),
+                        genres: None,
                     })
                 }
             }
@@ -214,7 +223,18 @@ impl Client {
                 break;
             }
         }
-        series.ok_or_else(|| Error::Unreadable("no series".into()))
+        let mut series = series.ok_or_else(|| Error::Unreadable("no series".into()))?;
+        // Its genres are only in its full record (asked for apart: without
+        // them, the rest still does).
+        series.genres = self
+            .get(
+                &format!("series/{id}/extended"),
+                &[("short", "true".into())],
+            )
+            .inspect_err(|e| tracing::debug!(error = %e, id, "no genres for the show"))
+            .ok()
+            .map(|answer| genre_names(answer.pointer("/data/genres")));
+        Ok(series)
     }
 
     /// The film with this id (its English title and overview, when
@@ -242,6 +262,7 @@ impl Client {
             year: number(data, "year"),
             overview: english("overviewTranslations", "overview"),
             image: text(data, "image").map(|i| artwork(&i)),
+            genres: Some(genre_names(data.get("genres"))),
         })
     }
 
@@ -379,6 +400,20 @@ fn episode(v: &Value) -> Option<EpisodeInfo> {
     })
 }
 
+/// Genres as TheTVDB lists them: names (in search results), or records
+/// with a `name` (in a show's or film's own).
+fn genre_names(list: Option<&Value>) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| match g {
+            Value::String(name) => Some(name.trim().to_string()),
+            record => text(record, "name"),
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// Search results (`{"data": [...]}`), in English where there's a
 /// translation.
 fn results(answer: &Value) -> Vec<Found> {
@@ -402,6 +437,7 @@ fn results(answer: &Value) -> Vec<Found> {
                 year: number(v, "year"),
                 overview: english(v, "overviews").or_else(|| text(v, "overview")),
                 image: text(v, "image_url").map(|i| artwork(&i)),
+                genres: Some(genre_names(v.get("genres"))),
             })
         })
         .collect()
@@ -432,6 +468,7 @@ mod tests {
                 "image_url": "https://artworks.thetvdb.com/banners/posters/70327-1.jpg",
                 "overview": "In every generation…",
                 "translations": { "eng": "Buffy the Vampire Slayer", "fra": "Buffy contre les vampires" },
+                "genres": ["Horror", "Drama"],
             },
             { "tvdb_id": "1", "name": "Les Revenants", "translations": { "eng": "The Returned" } },
             { "name": "no id" },
@@ -441,6 +478,13 @@ mod tests {
         assert_eq!(found[0].id, 70327);
         assert_eq!(found[0].year, Some(1997));
         assert_eq!(found[1].name, "The Returned");
+        assert_eq!(
+            found[0].genres.as_deref(),
+            Some(["Horror".to_string(), "Drama".to_string()].as_slice())
+        );
+        // A show's or film's own record lists them as records.
+        let own = serde_json::json!([{ "id": 2, "name": "Science Fiction" }, { "id": 3 }]);
+        assert_eq!(genre_names(Some(&own)), ["Science Fiction"]);
     }
 
     #[test]
@@ -451,6 +495,7 @@ mod tests {
             year: Some(year),
             overview: None,
             image: None,
+            genres: None,
         };
         let found = vec![
             f(1, "Doctor Who Confidential", 2005),
@@ -494,6 +539,22 @@ mod tests {
         assert_eq!(show.id, 70327);
         let series = client.series(show.id).unwrap();
         assert!(series.episodes.len() > 140);
+        assert!(
+            series
+                .genres
+                .as_ref()
+                .is_some_and(|g| g.iter().any(|g| g == "Horror")),
+            "{:?}",
+            series.genres
+        );
+        let film = client.movie(131079).unwrap();
+        assert!(
+            film.genres
+                .as_ref()
+                .is_some_and(|g| g.iter().any(|g| g == "Science Fiction")),
+            "{:?}",
+            film.genres
+        );
         let film = client
             .find("Project Hail Mary", Some(2026), Kind::Movie)
             .unwrap()

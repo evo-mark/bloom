@@ -139,7 +139,12 @@ impl InfoCache {
             Some(Lookup { id: None, at, .. }) => older_than(*at, RETRY_AFTER),
             Some(Lookup { id: Some(id), .. }) => {
                 let path = self.details_path(kind, *id);
-                modified_age(&path).is_none_or(|age| age > REFRESH_AFTER)
+                // Kept from before Bloom asked for genres: ask again.
+                let no_genres = || {
+                    read_json::<serde_json::Value>(&path)
+                        .is_some_and(|details| details.get("genres").is_none())
+                };
+                modified_age(&path).is_none_or(|age| age > REFRESH_AFTER) || no_genres()
             }
         }
     }
@@ -304,6 +309,7 @@ mod tests {
             overview: None,
             image: None,
             episodes: Vec::new(),
+            genres: Some(vec!["Horror".into()]),
         };
         write_json(&cache.details_path(Kind::Series, 7), &series);
         cache.remember(InfoCache::key(Kind::Series, "Buffy", None), Some(7));

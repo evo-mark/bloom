@@ -44,6 +44,8 @@ pub struct Film {
     pub year: Option<u32>,
     pub overview: Option<String>,
     pub poster: Option<PathBuf>,
+    /// From TheTVDB ("Drama", "Science Fiction").
+    pub genres: Vec<String>,
     /// When it was put in the folder (its modification time, seconds
     /// since 1970).
     pub added: i64,
@@ -63,6 +65,8 @@ pub struct Show {
     pub year: Option<u32>,
     pub overview: Option<String>,
     pub poster: Option<PathBuf>,
+    /// From TheTVDB ("Drama", "Comedy").
+    pub genres: Vec<String>,
     /// When its newest episode was put in the folder (seconds since 1970).
     pub added: i64,
     /// By number; specials (0) last.
@@ -495,6 +499,10 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
                     path: file.path.clone(),
                     title,
                     year,
+                    genres: info
+                        .as_ref()
+                        .and_then(|i| i.genres.clone())
+                        .unwrap_or_default(),
                     overview: info.and_then(|i| i.overview),
                     poster,
                     added: file.added,
@@ -525,6 +533,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
                         year: *year,
                         overview: None,
                         poster,
+                        genres: Vec::new(),
                         added: 0,
                         seasons: Vec::new(),
                     };
@@ -579,6 +588,7 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
             }
             show.year = show.year.or(info.year);
             show.overview = info.overview.clone();
+            show.genres = info.genres.clone().unwrap_or_default();
             if show.poster.is_none() {
                 show.poster = info
                     .image

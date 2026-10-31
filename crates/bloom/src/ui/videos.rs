@@ -24,6 +24,9 @@ use crate::videos::{Episode, Film, Library, Show};
 
 /// Identifies the sort select's option list.
 pub(super) const VIDEOS_SORT: &str = "videos-sort";
+/// Identifies the genre select's option list.
+pub(super) const VIDEOS_GENRE: &str = "videos-genre";
+const GENRE_W: f32 = 180.;
 const SORT_W: f32 = 190.;
 
 /// Space either side of the content.
@@ -74,6 +77,11 @@ pub(super) struct VideosModel {
     /// The tab's order.
     pub sort: VideoSort,
     pub sort_open: bool,
+    /// The genres of the tab's films or shows (A to Z), and the one shown
+    /// (`None`: all).
+    pub genres: Vec<String>,
+    pub genre: Option<String>,
+    pub genre_open: bool,
     pub search: SharedString,
     pub search_focus: gpui::FocusHandle,
     pub search_focused: bool,
@@ -186,6 +194,51 @@ pub(super) fn show_order(
     (order, hits)
 }
 
+/// "All genres", then each genre the tab's films or shows have.
+fn genre_select(model: &VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let all: SharedString = t!("videos.all_genres").into();
+    let options: Vec<(SharedString, usize)> = std::iter::once((all, 0))
+        .chain(
+            model
+                .genres
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (SharedString::from(g.clone()), i + 1)),
+        )
+        .collect();
+    let current = model
+        .genre
+        .as_ref()
+        .and_then(|g| model.genres.iter().position(|x| x == g))
+        .map_or(0, |i| i + 1);
+    let (tab, genres) = (model.tab, model.genres.clone());
+    select_sized(
+        VIDEOS_GENRE,
+        GENRE_W,
+        &options,
+        current,
+        model.genre_open,
+        move |view, picked: usize, cx| {
+            let genre = picked.checked_sub(1).and_then(|i| genres.get(i).cloned());
+            view.set_videos_genre(tab, genre, cx)
+        },
+        cx,
+    )
+}
+
+/// `genres` as a line: "Drama · Science Fiction".
+fn genre_line(genres: &[String]) -> String {
+    genres.join(" · ")
+}
+
+/// The genres of `items`, A to Z, without repeats.
+pub(super) fn all_genres<'a>(items: impl Iterator<Item = &'a [String]>) -> Vec<String> {
+    let mut genres: Vec<String> = items.flatten().cloned().collect();
+    genres.sort_by_key(|g| g.to_lowercase());
+    genres.dedup();
+    genres
+}
+
 fn sort_label(sort: VideoSort) -> SharedString {
     match sort {
         VideoSort::AToZ => t!("music.sort.a_z"),
@@ -246,6 +299,9 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
                     .text_color(colors().muted)
                     .child(t!("videos.looking")),
             )
+        })
+        .when(!model.genres.is_empty(), |d| {
+            d.child(genre_select(&model, cx))
         })
         .when(count > 0, |d| d.child(sort))
         .child(layout_toggle(
@@ -577,7 +633,11 @@ fn film_item(
         .on_click(open)
         .into_any_element(),
         MusicLayout::List => {
-            let overview = film.overview.clone().unwrap_or_default();
+            let overview = match (film.genres.is_empty(), &film.overview) {
+                (true, overview) => overview.clone().unwrap_or_default(),
+                (false, None) => genre_line(&film.genres),
+                (false, Some(o)) => format!("{} — {o}", genre_line(&film.genres)),
+            };
             row(
                 ("videos-film", i),
                 picture(
@@ -660,7 +720,13 @@ fn show_item(
             show.name.clone(),
             match hit {
                 Some(h) => h.label.clone(),
-                None => show.year.map(|y| y.to_string()).unwrap_or_default(),
+                None => show
+                    .year
+                    .map(|y| y.to_string())
+                    .into_iter()
+                    .chain((!show.genres.is_empty()).then(|| genre_line(&show.genres)))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
             },
             show_detail(show),
         )
@@ -693,40 +759,56 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
         facts.push(year.to_string());
     }
     facts.push(show_detail(show));
-    let hero = div()
-        .flex()
-        .gap_6()
-        .child(picture(
-            show.poster.clone(),
-            HERO_W,
-            HERO_W * 1.5,
-            48.,
-            None,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_3xl().line_clamp(2).child(show.name.clone()))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(colors().muted)
-                        .child(facts.join(" · ")),
-                )
-                .children(show.overview.clone().map(|o| {
-                    div()
-                        .mt_2()
-                        .max_w(px(720.))
-                        .text_sm()
-                        .line_clamp(6)
-                        .text_color(colors().text)
-                        .child(o)
-                })),
-        );
+    let hero =
+        div()
+            .flex()
+            .gap_6()
+            .child(picture(
+                show.poster.clone(),
+                HERO_W,
+                HERO_W * 1.5,
+                48.,
+                None,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_3xl().line_clamp(2).child(show.name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors().muted)
+                            .child(facts.join(" · ")),
+                    )
+                    .when(!show.genres.is_empty(), |d| {
+                        d.child(div().flex().flex_wrap().gap_1p5().children(
+                            show.genres.iter().map(|g| {
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(colors().border)
+                                    .text_xs()
+                                    .text_color(colors().muted)
+                                    .child(g.clone())
+                            }),
+                        ))
+                    })
+                    .children(show.overview.clone().map(|o| {
+                        div()
+                            .mt_2()
+                            .max_w(px(720.))
+                            .text_sm()
+                            .line_clamp(6)
+                            .text_color(colors().text)
+                            .child(o)
+                    })),
+            );
 
     let chips = (show.seasons.len() > 1).then(|| {
         div()
@@ -897,6 +979,7 @@ mod tests {
             year: Some(year),
             overview: None,
             poster: None,
+            genres: Vec::new(),
             added,
             edition: None,
         }
@@ -944,6 +1027,16 @@ mod tests {
     }
 
     #[test]
+    fn genres_are_listed_once_a_to_z() {
+        let a = vec!["Drama".to_string(), "Science Fiction".to_string()];
+        let b = vec!["Comedy".to_string(), "Drama".to_string()];
+        assert_eq!(
+            all_genres([a.as_slice(), b.as_slice(), &[]].into_iter()),
+            ["Comedy", "Drama", "Science Fiction"]
+        );
+    }
+
+    #[test]
     fn shows_were_watched_when_an_episode_was() {
         let show = |name: &str, episode: &str| Show {
             key: name.into(),
@@ -952,6 +1045,7 @@ mod tests {
             year: None,
             overview: None,
             poster: None,
+            genres: Vec::new(),
             added: 0,
             seasons: vec![crate::videos::Season {
                 number: 1,
@@ -998,6 +1092,7 @@ mod tests {
             year: None,
             overview: None,
             poster: None,
+            genres: Vec::new(),
             added: 0,
             seasons: vec![
                 crate::videos::Season {
