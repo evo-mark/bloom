@@ -773,15 +773,18 @@ pub enum VideoSort {
     RecentlyAdded,
     /// Newest release first.
     Year,
+    /// Oldest release first.
+    OldestFirst,
     RecentlyWatched,
 }
 
 impl VideoSort {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::AToZ,
         Self::ZToA,
         Self::RecentlyAdded,
         Self::Year,
+        Self::OldestFirst,
         Self::RecentlyWatched,
     ];
 }

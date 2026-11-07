@@ -83,6 +83,13 @@ pub struct RecentEntry {
     /// The title [`Self::position`] is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watched: Option<Watched>,
+    /// How many times it's been played (opened, or carried on with).
+    /// Counted from when Bloom began keeping count.
+    #[serde(default)]
+    pub plays: u32,
+    /// Unix seconds; 0: not known (played before Bloom kept this).
+    #[serde(default)]
+    pub first_played: u64,
 }
 
 /// The disc title last watched.
@@ -224,12 +231,15 @@ impl Recent {
                 volume: None,
                 framing: None,
                 watched: None,
+                plays: 0,
+                first_played: now(),
             },
         };
         if disc && volume.is_some() {
             entry.volume = volume.map(str::to_owned);
         }
         entry.last_played = now();
+        entry.plays = entry.plays.saturating_add(1);
         self.entries.insert(0, entry);
         self.entries.truncate(MAX_ENTRIES);
     }
@@ -393,6 +403,23 @@ fn now() -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn counts_plays_from_the_first() {
+        let mut r = Recent::default();
+        let film = Path::new("/v/Brazil.mkv");
+        r.touch(film, None);
+        r.touch(film, None);
+        let e = r.entry(film).unwrap();
+        assert_eq!(e.plays, 2);
+        assert!(e.first_played > 0 && e.first_played <= e.last_played);
+        // Kept from before Bloom counted: no first time known, counting on.
+        let old: RecentEntry = serde_json::from_str(
+            r#"{"source":"/v/Heat.mkv","name":null,"position":null,"last_played":5}"#,
+        )
+        .unwrap();
+        assert_eq!((old.plays, old.first_played), (0, 0));
+    }
 
     #[test]
     fn each_disc_in_a_drive_has_its_own_entry() {

@@ -160,6 +160,44 @@ videos.no_matching_films:
   en-GB: "No films match “%{search}”."
 videos.no_matching_shows:
   en-GB: "No shows match “%{search}”."
+card.played:
+  en-GB: "Played"
+card.not_watched:
+  en-GB: "Not watched yet"
+card.once:
+  en-GB: "Once"
+card.times:
+  en-GB: "%{n} times"
+card.first_watched:
+  en-GB: "First watched"
+card.last_watched:
+  en-GB: "Last watched"
+card.last_episode:
+  en-GB: "Last episode"
+card.episodes_played:
+  en-GB: "Episodes played"
+card.of:
+  en-GB: "%{done} of %{total}"
+card.progress:
+  en-GB: "Progress"
+card.finished:
+  en-GB: "Watched to the end"
+card.length:
+  en-GB: "Length"
+card.file:
+  en-GB: "File"
+card.folder:
+  en-GB: "Folder"
+card.size:
+  en-GB: "Size"
+card.added:
+  en-GB: "Added"
+card.newest_added:
+  en-GB: "Newest added"
+videos.sort.newest:
+  en-GB: "Year: newest first"
+videos.sort.oldest:
+  en-GB: "Year: oldest first"
 videos.sort.recently_watched:
   en-GB: "Recently watched"
 details.edit:

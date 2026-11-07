@@ -18,6 +18,7 @@ use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
 use super::settings::select_sized;
 use super::theme::colors;
+use super::video_card;
 use super::video_details::Target;
 use crate::config::{MusicLayout, VideoSort};
 use crate::videos::{Episode, Film, Library, Show};
@@ -111,6 +112,10 @@ pub(super) fn film_order(
         // Stable: equals stay A to Z.
         VideoSort::RecentlyAdded => order.sort_by_key(|&i| std::cmp::Reverse(films[i].added)),
         VideoSort::Year => order.sort_by_key(|&i| std::cmp::Reverse(films[i].year)),
+        // Those without a year last.
+        VideoSort::OldestFirst => {
+            order.sort_by_key(|&i| (films[i].year.is_none(), films[i].year));
+        }
         VideoSort::RecentlyWatched => {
             order.sort_by_key(|&i| std::cmp::Reverse(last_watched(&films[i])))
         }
@@ -187,6 +192,9 @@ pub(super) fn show_order(
         VideoSort::ZToA => order.reverse(),
         VideoSort::RecentlyAdded => order.sort_by_key(|&i| std::cmp::Reverse(shows[i].added)),
         VideoSort::Year => order.sort_by_key(|&i| std::cmp::Reverse(shows[i].year)),
+        VideoSort::OldestFirst => {
+            order.sort_by_key(|&i| (shows[i].year.is_none(), shows[i].year));
+        }
         VideoSort::RecentlyWatched => {
             order.sort_by_cached_key(|&i| std::cmp::Reverse(last_watched(&shows[i])))
         }
@@ -244,7 +252,8 @@ fn sort_label(sort: VideoSort) -> SharedString {
         VideoSort::AToZ => t!("music.sort.a_z"),
         VideoSort::ZToA => t!("music.sort.z_a"),
         VideoSort::RecentlyAdded => t!("music.sort.recently_added"),
-        VideoSort::Year => t!("music.sort.year"),
+        VideoSort::Year => t!("videos.sort.newest"),
+        VideoSort::OldestFirst => t!("videos.sort.oldest"),
         VideoSort::RecentlyWatched => t!("videos.sort.recently_watched"),
     }
     .into()
@@ -606,6 +615,8 @@ fn film_item(
         Some(edition) => format!("{} · {edition}", film.title),
         None => film.title.clone(),
     };
+    // Its details, after resting on it a moment.
+    let card = video_card::tooltip(cx.entity().downgrade(), Target::Film(film.path.clone()));
     let menu = {
         let (target, name) = (Target::Film(film.path.clone()), name.clone());
         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
@@ -631,6 +642,8 @@ fn film_item(
             },
         )
         .on_click(open)
+        .tooltip(card)
+        .tooltip_show_delay(video_card::DELAY)
         .into_any_element(),
         MusicLayout::List => {
             let overview = match (film.genres.is_empty(), &film.overview) {
@@ -652,6 +665,8 @@ fn film_item(
                 year,
             )
             .on_click(open)
+            .tooltip(card)
+            .tooltip_show_delay(video_card::DELAY)
             .into_any_element()
         }
     };
@@ -662,7 +677,7 @@ fn film_item(
 }
 
 /// "3 seasons", or "12 episodes" for a show with one season.
-fn show_detail(show: &Show) -> String {
+pub(super) fn show_detail(show: &Show) -> String {
     let seasons = show.seasons.iter().filter(|s| s.number > 0).count();
     if seasons > 1 {
         t!("videos.seasons", n = seasons).into_owned()
@@ -692,6 +707,12 @@ fn show_item(
     let open = cx.listener(move |view, _, _, cx| view.open_show_at(key.clone(), season, cx));
     // The episode found, in place of the season count.
     let detail = hit.map_or_else(|| show_detail(show), |h| h.label.clone());
+    let card = || {
+        video_card::tooltip(
+            cx.entity().downgrade(),
+            Target::Show(show.override_key.clone()),
+        )
+    };
     let menu = {
         let (target, name) = (Target::Show(show.override_key.clone()), show.name.clone());
         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
@@ -707,6 +728,8 @@ fn show_item(
             detail.clone(),
         )
         .on_click(open)
+        .tooltip(card())
+        .tooltip_show_delay(video_card::DELAY)
         .into_any_element(),
         MusicLayout::List => row(
             ("videos-show", i),
@@ -731,6 +754,8 @@ fn show_item(
             show_detail(show),
         )
         .on_click(open)
+        .tooltip(card())
+        .tooltip_show_delay(video_card::DELAY)
         .into_any_element(),
     };
     div()
@@ -1015,6 +1040,10 @@ mod tests {
         assert_eq!(
             titles(VideoSort::Year, ""),
             ["Cunk on Life", "Amélie", "Brazil"]
+        );
+        assert_eq!(
+            titles(VideoSort::OldestFirst, ""),
+            ["Brazil", "Amélie", "Cunk on Life"]
         );
         assert_eq!(
             titles(VideoSort::RecentlyWatched, ""),

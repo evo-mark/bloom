@@ -1665,7 +1665,7 @@ fn play_count(n: u32) -> String {
 /// When something was played (seconds since 1970), in local time: "Today,
 /// 14:32", "Yesterday, 09:05", "3 Mar, 21:10" this year, else "3 Mar
 /// 2025, 21:10".
-fn played_at(secs: i64) -> String {
+pub(super) fn played_at(secs: i64) -> String {
     let zone = jiff::tz::TimeZone::system();
     let Ok(at) = jiff::Timestamp::from_second(secs).map(|t| t.to_zoned_datetime(zone.clone()))
     else {

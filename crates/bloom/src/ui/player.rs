@@ -65,6 +65,7 @@ use super::tag_editor::{self, Status as TagStatus, TagEditor};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
+use super::video_card::{self, VideoCard};
 use super::video_details::{
     self, DetailsEditor, Field as DetailsField, ItemMenu, Target as DetailsTarget,
 };
@@ -4371,6 +4372,164 @@ impl PlayerView {
         }
         self.close_details_editor(cx);
         self.scan_videos(cx);
+    }
+
+    /// The details card for a film or show on the Videos page (gathered
+    /// as it's about to show).
+    pub(super) fn video_card(&self, target: &DetailsTarget) -> Option<VideoCard> {
+        let privacy = &self.config.privacy;
+        let date = |secs: u64| music::played_at(i64::try_from(secs).unwrap_or(0));
+        let size_of = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+        };
+        match target {
+            DetailsTarget::Film(path) => {
+                let film = self.videos.films.iter().find(|f| &f.path == path)?;
+                let mut subtitle: Vec<String> =
+                    film.year.map(|y| y.to_string()).into_iter().collect();
+                subtitle.extend(film.edition.clone());
+                let mut stats = Vec::new();
+                if privacy.save_recent {
+                    match self.recent.entry(path) {
+                        None => stats.push((
+                            t!("card.played").into(),
+                            t!("card.not_watched").into_owned(),
+                        )),
+                        Some(e) => {
+                            if e.plays > 0 {
+                                stats.push((t!("card.played").into(), plays_text(e.plays)));
+                            }
+                            if e.first_played > 0 {
+                                stats.push((t!("card.first_watched").into(), date(e.first_played)));
+                            }
+                            stats.push((t!("card.last_watched").into(), date(e.last_played)));
+                            let length =
+                                e.watched.map(|w| Duration::from_secs_f64(w.length.max(0.)));
+                            let at = e
+                                .position
+                                .filter(|_| privacy.remember_position)
+                                .map(|p| p.to_position().time);
+                            if let Some(at) = at {
+                                let progress = match length {
+                                    Some(l) if at + VIDEO_FINISHED >= l => {
+                                        t!("card.finished").into_owned()
+                                    }
+                                    Some(l) => t!(
+                                        "recent.stopped_at_of",
+                                        time = short_time(at),
+                                        length = short_time(l)
+                                    )
+                                    .into_owned(),
+                                    None => t!("recent.stopped_at_time", time = short_time(at))
+                                        .into_owned(),
+                                };
+                                stats.push((t!("card.progress").into(), progress));
+                            }
+                            if let Some(l) = length.filter(|l| !l.is_zero()) {
+                                stats.push((t!("card.length").into(), short_time(l)));
+                            }
+                        }
+                    }
+                }
+                let mut file = vec![(
+                    if path.is_dir() {
+                        t!("card.folder")
+                    } else {
+                        t!("card.file")
+                    }
+                    .into(),
+                    screenshot::tilde(path),
+                )];
+                if let Some(bytes) = size_of(path) {
+                    file.push((t!("card.size").into(), video_card::size(bytes)));
+                }
+                if film.added > 0 {
+                    file.push((t!("card.added").into(), music::played_at(film.added)));
+                }
+                Some(VideoCard {
+                    title: film.title.clone(),
+                    subtitle: subtitle.join(" · "),
+                    genres: film.genres.clone(),
+                    overview: film.overview.clone(),
+                    poster: film.poster.clone(),
+                    stats,
+                    file,
+                })
+            }
+            DetailsTarget::Show(key) => {
+                let show = self.videos.shows.iter().find(|s| &s.override_key == key)?;
+                let episodes: Vec<(u32, &crate::videos::Episode)> = show
+                    .seasons
+                    .iter()
+                    .flat_map(|s| s.episodes.iter().map(move |e| (s.number, e)))
+                    .collect();
+                let mut subtitle: Vec<String> =
+                    show.year.map(|y| y.to_string()).into_iter().collect();
+                subtitle.push(videos::show_detail(show));
+                let mut stats = Vec::new();
+                if privacy.save_recent {
+                    let played: Vec<(u32, &crate::videos::Episode, &crate::history::RecentEntry)> =
+                        episodes
+                            .iter()
+                            .filter_map(|&(season, e)| {
+                                Some((season, e, self.recent.entry(&e.path)?))
+                            })
+                            .collect();
+                    stats.push((
+                        t!("card.episodes_played").into(),
+                        t!("card.of", done = played.len(), total = episodes.len()).into_owned(),
+                    ));
+                    let plays: u32 = played.iter().map(|(.., r)| r.plays).sum();
+                    if plays > 0 {
+                        stats.push((t!("card.played").into(), plays_text(plays)));
+                    }
+                    if let Some(first) = played
+                        .iter()
+                        .map(|(.., r)| r.first_played)
+                        .filter(|&t| t > 0)
+                        .min()
+                    {
+                        stats.push((t!("card.first_watched").into(), date(first)));
+                    }
+                    if let Some((season, episode, entry)) =
+                        played.iter().max_by_key(|(.., r)| r.last_played)
+                    {
+                        let mut label = match episode.number {
+                            Some(n) => format!("S{season} E{n}"),
+                            None => format!("S{season}"),
+                        };
+                        if let Some(title) = &episode.title {
+                            label = format!("{label} · {title}");
+                        }
+                        stats.push((t!("card.last_episode").into(), label));
+                        stats.push((t!("card.last_watched").into(), date(entry.last_played)));
+                    }
+                }
+                let mut file = Vec::new();
+                if let Some(folder) = episodes.first().and_then(|(_, e)| e.path.parent()) {
+                    file.push((t!("card.folder").into(), screenshot::tilde(folder)));
+                }
+                let bytes: u64 = episodes.iter().filter_map(|(_, e)| size_of(&e.path)).sum();
+                if bytes > 0 {
+                    file.push((t!("card.size").into(), video_card::size(bytes)));
+                }
+                if show.added > 0 {
+                    file.push((t!("card.newest_added").into(), music::played_at(show.added)));
+                }
+                Some(VideoCard {
+                    title: show.name.clone(),
+                    subtitle: subtitle.join(" · "),
+                    genres: show.genres.clone(),
+                    overview: show.overview.clone(),
+                    poster: show.poster.clone(),
+                    stats,
+                    file,
+                })
+            }
+        }
     }
 
     /// The genre the Videos page's films or shows are narrowed to.
@@ -8721,6 +8880,15 @@ fn short_time(d: Duration) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// "Once", "3 times".
+fn plays_text(n: u32) -> String {
+    if n == 1 {
+        t!("card.once").into_owned()
+    } else {
+        t!("card.times", n = n).into_owned()
     }
 }
 
