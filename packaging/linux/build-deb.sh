@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+# Build a .deb of Bloom with cargo-deb (cargo install cargo-deb).
+#
+#   packaging/linux/build-deb.sh            build Bloom, then package it
+#   packaging/linux/build-deb.sh --no-build package an existing release build
+#
+# The package lands in target/debian/. Its library dependencies come from the
+# system it is built on, so build on the oldest release you want to support.
+set -eu
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$repo"
+
+if [ "${1:-}" != "--no-build" ]; then
+    cargo build --release -p bloom
+fi
+
+# The logo in one colour, for Settings → Interface → "Monochrome tray icon"
+# (same as install.sh).
+sed 's/#0f9b8e/#2e3436/' logo.svg > target/release/bloom-symbolic.svg
+
+cargo deb -p bloom --no-build

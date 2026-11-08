@@ -40,3 +40,29 @@ unicode-normalization = "0.1.26"
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 resvg = "0.49"
 fastrand = "2"
+
+# `cargo deb` packaging; build with packaging/linux/build-deb.sh, which also
+# makes the symbolic icon. Paths under target/release/ are taken from the
+# actual target directory; the rest are relative to this crate.
+[package.metadata.deb]
+name = "bloom"
+maintainer = "evo-mark"
+section = "video"
+priority = "optional"
+extended-description = """\
+Bloom plays Blu-ray and UHD Blu-ray discs, disc images and BDMV folders with \
+full menu support, and is a music and video library player. Decryption keys \
+are not included: encrypted discs need libaacs (and libbdplus) with a key \
+database supplied by the user."""
+# Library packages are worked out from the binary by dpkg-shlibdeps.
+depends = "$auto"
+# BD-J (Java) disc menus.
+recommends = "libbluray-bdj"
+# libbluray loads these at runtime for encrypted discs.
+suggests = "libaacs0, libbdplus0"
+assets = [
+    ["target/release/bloom", "usr/bin/", "755"],
+    ["../../packaging/linux/bloom.desktop", "usr/share/applications/", "644"],
+    ["../../logo.svg", "usr/share/icons/hicolor/scalable/apps/bloom.svg", "644"],
+    ["target/release/bloom-symbolic.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
