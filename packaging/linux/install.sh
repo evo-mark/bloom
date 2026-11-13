@@ -6,7 +6,8 @@
 #   packaging/linux/install.sh --uninstall        remove again
 #
 # Without a path, target/release/bloom is used (build it first with
-# `cargo build --release`).
+# `cargo build --release`), or ./bloom when run from an unpacked release
+# tarball.
 set -eu
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,7 +28,13 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-src=${1:-$repo/target/release/bloom}
+if [ -n "${1:-}" ]; then
+    src=$1
+elif [ -x "$repo/target/release/bloom" ]; then
+    src=$repo/target/release/bloom
+else
+    src=$repo/bloom
+fi
 if [ ! -x "$src" ]; then
     echo "No Bloom binary at $src; run 'cargo build --release' or pass its path." >&2
     exit 1

@@ -1,11 +1,18 @@
-# Tag and release Bloom as an AppImage and a .deb.
+# Tag and release Bloom: AppImages, tarballs and .debs for x86_64 and aarch64.
 #
 # On every push to main, github-tag-action looks for #major, #minor or #patch
 # in the new commit messages. If it finds one, it pushes the next version tag
-# (v0.2.0, …), and this workflow builds both packages and attaches them to a
+# (v0.2.0, …), and this workflow builds the packages and attaches them to a
 # GitHub release for that tag. Pushes without one of those words do nothing.
 # (Tags pushed with GITHUB_TOKEN don't start other workflows, so the build is
 # done here rather than in an on: push: tags workflow.)
+#
+#   ubuntu   Ubuntu 24.04, per architecture: AppImage, tarball and .deb
+#   deb      newer distros in containers, per architecture: .deb only
+#   release  collects everything into the GitHub release
+#
+# The release goes out once the ubuntu builds succeed; a failed newer-distro
+# .deb is left out rather than holding everything back.
 
 name: Release
 
@@ -43,16 +50,19 @@ jobs:
           INITIAL_VERSION: 0.1.0
           RELEASE_BRANCHES: main
 
-  package:
-    name: Build AppImage and .deb
+  ubuntu:
+    name: Ubuntu 24.04 (${{ matrix.runner }})
     needs: tag
     if: contains(fromJSON('["major", "minor", "patch"]'), needs.tag.outputs.part)
-    # The oldest glibc the AppImage runs on is this runner's (Ubuntu 24.04: 2.39).
-    # The .deb depends on this release's library packages (FFmpeg 6 and so on),
-    # so it installs on Ubuntu 24.04 and its derivatives, such as Pop!_OS 24.04.
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest glibc the AppImage and tarball run on is this runner's
+        # (Ubuntu 24.04: 2.39). The .deb depends on this release's library
+        # packages, so it installs on Ubuntu 24.04 and derivatives such as
+        # Pop!_OS 24.04.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     env:
       TAG: ${{ needs.tag.outputs.new_tag }}
       # linuxdeploy is itself an AppImage, and the runner has no FUSE.
@@ -63,16 +73,7 @@ jobs:
           ref: ${{ needs.tag.outputs.new_tag }}
 
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config clang libclang-dev \
-            libbluray-dev libbluray-bdj \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
-            libasound2-dev libpipewire-0.3-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-            libfontconfig-dev libfreetype-dev libvulkan-dev \
-            desktop-file-utils
+        run: packaging/linux/build-deps.sh
 
       # gpui needs Rust 1.100 or newer.
       - uses: dtolnay/rust-toolchain@stable
@@ -83,6 +84,8 @@ jobs:
         run: |
           version="${TAG#v}"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
+          echo "DEB_ARCH=$(dpkg --print-architecture)" >> "$GITHUB_ENV"
           # The first `version =` line is [workspace.package]'s.
           sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
           grep -m1 '^version = ' Cargo.toml
@@ -96,18 +99,23 @@ jobs:
 
       - name: Build .deb
         run: |
-          packaging/linux/build-deb.sh --no-build
-          deb=$(ls target/debian/bloom_*.deb)
-          echo "DEB=$deb" >> "$GITHUB_ENV"
-          dpkg-deb --info "$deb"
+          packaging/linux/build-deb.sh --no-build --deb-revision 1~ubuntu24.04
+          mkdir -p dist
+          mv target/debian/bloom_*.deb "dist/bloom_${VERSION}_ubuntu24.04_${DEB_ARCH}.deb"
+          dpkg-deb --info dist/*.deb
+
+      - name: Build tarball
+        run: |
+          packaging/linux/build-tarball.sh "$VERSION"
+          mv target/dist/*.tar.gz dist/
 
       - name: Fetch linuxdeploy
         run: |
           mkdir -p tools
           cd tools
           base=https://github.com/linuxdeploy
-          curl -fsSLO "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
-          curl -fsSLO "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage"
+          curl -fsSLO "$base/linuxdeploy/releases/download/continuous/linuxdeploy-$ARCH.AppImage"
+          curl -fsSLO "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$ARCH.AppImage"
           chmod +x ./*.AppImage
           echo "$PWD" >> "$GITHUB_PATH"
 
@@ -130,26 +138,103 @@ jobs:
       - name: Build AppImage
         env:
           LINUXDEPLOY_OUTPUT_VERSION: ${{ env.VERSION }}
-          OUTPUT: Bloom-${{ env.VERSION }}-x86_64.AppImage
+          OUTPUT: dist/Bloom-${{ env.VERSION }}-${{ env.ARCH }}.AppImage
         run: |
           # libpipewire stays with the system: it loads the system's PipeWire
           # modules, which must match its version. libaacs and libbdplus are
           # never bundled; libbluray loads the user's own at runtime.
-          linuxdeploy-x86_64.AppImage \
+          "linuxdeploy-$ARCH.AppImage" \
             --appdir AppDir \
             --executable target/release/bloom \
             --desktop-file packaging/linux/bloom.desktop \
             --icon-file build/bloom.svg \
             --exclude-library 'libpipewire-0.3.so*' \
             --output appimage
-          ls -l ./*.AppImage
+          ls -l dist
 
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-${{ env.ARCH }}
+          path: dist/*
+          if-no-files-found: error
+
+  deb:
+    name: .deb for ${{ matrix.distro.name }} (${{ matrix.runner }})
+    needs: tag
+    if: contains(fromJSON('["major", "minor", "patch"]'), needs.tag.outputs.part)
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        distro:
+          - { name: debian13, image: "debian:13" }
+          - { name: ubuntu26.04, image: "ubuntu:26.04" }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.distro.image }}
+    env:
+      TAG: ${{ needs.tag.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - name: Install build dependencies
+        run: packaging/linux/build-deps.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.distro.name }}
+
+      - name: Set the version from the tag
+        run: |
+          version="${TAG#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "DEB_ARCH=$(dpkg --print-architecture)" >> "$GITHUB_ENV"
+          sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Build .deb
+        run: |
+          packaging/linux/build-deb.sh --deb-revision "1~${{ matrix.distro.name }}"
+          mkdir -p dist
+          mv target/debian/bloom_*.deb "dist/bloom_${VERSION}_${{ matrix.distro.name }}_${DEB_ARCH}.deb"
+          dpkg-deb --info dist/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro.name }}-${{ env.DEB_ARCH }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [tag, ubuntu, deb]
+    if: ${{ !cancelled() && needs.ubuntu.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.new_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List packages
+        run: |
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          ls -l dist
+
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: Bloom ${{ env.VERSION }}
           generate_release_notes: true
-          files: |
-            Bloom-${{ env.VERSION }}-x86_64.AppImage
-            ${{ env.DEB }}
+          files: dist/*
