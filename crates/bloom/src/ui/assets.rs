@@ -208,6 +208,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/check.svg"),
     ),
     (
+        "icons/copy.svg",
+        include_bytes!("../../assets/icons/copy.svg"),
+    ),
+    (
         "icons/shuffle.svg",
         include_bytes!("../../assets/icons/shuffle.svg"),
     ),

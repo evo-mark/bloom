@@ -7,5 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 libbluray-sys.workspace = true
+sha1_smol.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

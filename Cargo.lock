@@ -873,6 +873,7 @@ name = "bloom-disc"
 version = "0.1.0"
 dependencies = [
  "libbluray-sys",
+ "sha1_smol",
  "thiserror 2.0.21",
  "tracing",
 ]

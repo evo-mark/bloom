@@ -853,6 +853,12 @@ discs.keys_ready:
   en-GB: "Decryption keys found"
 discs.no_keys:
   en-GB: "No decryption keys for this disc. Add a KEYDB.cfg in Settings → Playback."
+discs.disc_id:
+  en-GB: "Disc ID"
+discs.copy:
+  en-GB: "Copy"
+discs.copied:
+  en-GB: "Copied"
 discs.no_libaacs:
   en-GB: "Encrypted, and libaacs isn't installed."
 discs.bdplus:
@@ -1267,6 +1273,53 @@ keys.err.secure:
   en-GB: "Cannot secure %{path}: %{error}"
 keys.err.bad_path:
   en-GB: "Bad storage path."
+
+add_key.button:
+  en-GB: "Add Key…"
+add_key.title:
+  en-GB: "Add a Key for This Disc"
+add_key.intro:
+  en-GB: "Paste the disc's key (its VUK: 32 hexadecimal digits), its unit keys, or its whole line from a KEYDB.cfg file. Bloom checks it and adds it to its own key file."
+add_key.disc:
+  en-GB: "Disc"
+add_key.hint:
+  en-GB: "Paste or type the key"
+add_key.add:
+  en-GB: "Add Key"
+add_key.adding:
+  en-GB: "Adding…"
+add_key.cancel:
+  en-GB: "Cancel"
+add_key.added:
+  en-GB: "Key added for %{title}."
+add_key.replaced:
+  en-GB: "Key for %{title} replaced with the new one."
+add_key.seeded:
+  en-GB: "Key added for %{title}. Your keys from %{path} were copied into Bloom's key file too, so they keep working."
+add_key.added_title:
+  en-GB: "Keys added in Bloom"
+add_key.removed:
+  en-GB: "Key for %{title} removed."
+add_key.err.empty:
+  en-GB: "Enter a key first."
+add_key.err.too_long:
+  en-GB: "That's far too long to be a key."
+add_key.err.wrong_length:
+  en-GB: "A key is 32 hexadecimal digits; that has %{count}."
+add_key.err.not_hex:
+  en-GB: "That isn't a key: keys use only the digits 0–9 and the letters A–F."
+add_key.err.zero:
+  en-GB: "That key is all zeros, which is a placeholder rather than a real key."
+add_key.err.other_disc:
+  en-GB: "That KEYDB.cfg line is for a different disc. Its Disc ID must match this disc's."
+add_key.err.no_key:
+  en-GB: "That KEYDB.cfg line has no VUK (| V |) or unit keys (| U |) in it."
+add_key.err.unit_number:
+  en-GB: "Unit keys are numbered from 1 (1-0x…, 2-0x…), each number once."
+add_key.err.disc_id:
+  en-GB: "This disc's ID couldn't be read, so a key can't be added for it."
+add_key.err.config_keydb:
+  en-GB: "Bloom's config file uses %{path}, and Bloom doesn't change that file. Add the key to it yourself, or remove the keydb setting."
 
 bdplus.err.missing_file:
   en-GB: "%{path} is missing a file BD+ needs (%{file})."

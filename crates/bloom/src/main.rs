@@ -6,6 +6,7 @@ mod desktop;
 mod disc_probe;
 mod drives;
 mod history;
+mod key_input;
 mod keys;
 mod library;
 mod makemkv;

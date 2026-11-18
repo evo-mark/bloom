@@ -621,6 +621,18 @@ impl Disc {
         PlaylistUo::parse(&bytes)
     }
 
+    /// The disc's AACS Disc ID: the SHA-1 of `AACS/Unit_Key_RO.inf`, as
+    /// libaacs computes it to look the disc up in a `KEYDB.cfg`. The file
+    /// isn't encrypted, so this works without keys. Falls back to the copy
+    /// in `AACS/DUPLICATE/`, as libaacs does. `None` if the disc has no
+    /// AACS directory.
+    pub fn aacs_disc_id(&mut self) -> Option<[u8; 20]> {
+        let bytes = self
+            .read_file("AACS/Unit_Key_RO.inf")
+            .or_else(|| self.read_file("AACS/DUPLICATE/Unit_Key_RO.inf"))?;
+        Some(sha1_smol::Sha1::from(&bytes).digest().bytes())
+    }
+
     /// Read a file from the disc (`path` from its root, e.g.
     /// `BDMV/PLAYLIST/00001.mpls`). Works on unmounted discs and images
     /// too.

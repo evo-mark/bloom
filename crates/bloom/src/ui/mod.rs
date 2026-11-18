@@ -1,5 +1,6 @@
 //! gpui front end.
 
+mod add_key;
 mod app_menu;
 mod assets;
 mod breadcrumbs;

@@ -30,6 +30,9 @@ pub struct DiscSummary {
     pub title_count: usize,
     pub menus: Menus,
     pub decryption: Decryption,
+    /// The AACS Disc ID as `KEYDB.cfg` writes it (`0x` and 40 hex digits),
+    /// for encrypted discs: what a key database entry is looked up by.
+    pub disc_id: Option<String>,
     /// The disc uses BD+, which libbdplus can't handle here.
     pub bdplus_unsupported: bool,
 }
@@ -164,6 +167,15 @@ pub fn probe(
         Decryption::NoKeys(info.aacs_error_code)
     };
 
+    let disc_id = if info.aacs.detected {
+        disc.aacs_disc_id().map(|id| {
+            let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+            format!("0x{hex}")
+        })
+    } else {
+        None
+    };
+
     Ok(DiscSummary {
         title,
         set,
@@ -178,6 +190,7 @@ pub fn probe(
         title_count,
         menus,
         decryption,
+        disc_id,
         bdplus_unsupported: !info.bdplus.playable(),
     })
 }

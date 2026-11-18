@@ -28,6 +28,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 
+use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
@@ -86,6 +87,7 @@ use crate::history::{
     Recent, RecentSongs, SavedAudio, SavedFraming, SavedSecondary, SavedSubtitles, SourceKind,
     Watched,
 };
+use crate::key_input;
 use crate::library::{
     AlbumEntry, ArtistEntry, Event as LibraryEvent, Library, Snapshot, Status as LibraryStatus,
     TrackEntry,
@@ -318,6 +320,8 @@ pub struct PlayerView {
     removed: Option<(DriveMedia, PlaybackPosition)>,
     /// "Open Disc", while open.
     disc_picker: Option<DiscPicker>,
+    /// Open Disc → Add Key…, over the disc picker.
+    add_key: Option<AddKeyState>,
     /// What's on the disc in each drive, as last read.
     disc_probes: Probes,
     /// Latest playback position reported by the engine.
@@ -689,6 +693,7 @@ impl PlayerView {
             queues_saved: String::new(),
             region_tries: None,
             disc_picker: None,
+            add_key: None,
             disc_probes: Probes::default(),
             position: None,
             playlist: None,
@@ -5434,6 +5439,8 @@ impl PlayerView {
             keys::remove(),
             t!("keys.key_file_removed"),
         );
+        // Keys added in Bloom stay in the file.
+        self.refresh_keys(cx);
         cx.notify();
     }
 
@@ -5655,6 +5662,7 @@ impl PlayerView {
             || self.queue_open
             || self.unlock.is_some()
             || self.disc_picker.is_some()
+            || self.add_key.is_some()
     }
 
     /// Close the topmost popover/dialog; `false` if none was open.
@@ -5663,6 +5671,8 @@ impl PlayerView {
             self.close_shortcut_editor(cx);
         } else if self.reset_confirm {
             self.cancel_reset_settings(cx);
+        } else if self.add_key.is_some() {
+            self.close_add_key(cx);
         } else if self.os_search.is_some() {
             self.close_opensubtitles(cx);
         } else if self.tag_editor.is_some() {
@@ -6783,6 +6793,167 @@ impl PlayerView {
         }
         let start = resume.map_or(StartMode::FirstPlay, StartMode::Resume);
         self.choose_video(device.to_path_buf(), start, cx);
+    }
+
+    /// Put a disc's AACS Disc ID on the clipboard, and say so on its button
+    /// for a moment.
+    pub(super) fn copy_disc_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_owned()));
+        let Some(picker) = self.disc_picker.as_mut() else {
+            return;
+        };
+        picker.copied_id = Some(id.to_owned());
+        cx.notify();
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(picker) = view.disc_picker.as_mut()
+                    && picker.copied_id.as_ref() == Some(&id)
+                {
+                    picker.copied_id = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// "Open Disc" → Add Key…: ask for a key for the disc in `device`.
+    pub(super) fn open_add_key(
+        &mut self,
+        device: PathBuf,
+        disc_id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.add_key = Some(AddKeyState {
+            device,
+            disc_id,
+            title,
+            input: String::new(),
+            focus,
+            error: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_add_key(&mut self, cx: &mut Context<Self>) {
+        self.add_key = None;
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn add_key_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(state) = &mut self.add_key else {
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        match state.key(ev, clipboard) {
+            Some(true) => self.submit_add_key(cx),
+            Some(false) => {}
+            None => return, // not ours (e.g. Esc closes the dialog)
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Check the key (trimmed, see [`key_input::parse`]) and, if it's good,
+    /// save it in the background; then read the disc again, so the card
+    /// shows whether it works.
+    pub(super) fn submit_add_key(&mut self, cx: &mut Context<Self>) {
+        let explicit = self.config.keydb.clone();
+        let Some(state) = &mut self.add_key else {
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        let key = match key_input::parse(&state.input, &state.disc_id) {
+            Ok(key) => key,
+            Err(e) => {
+                state.error = Some(e.message().into());
+                cx.notify();
+                return;
+            }
+        };
+        state.busy = true;
+        state.error = None;
+        cx.notify();
+        let (device, disc_id, title) = (
+            state.device.clone(),
+            state.disc_id.clone(),
+            state.title.clone(),
+        );
+        cx.spawn(async move |this, cx| {
+            let saved_title = title.clone();
+            let result = cx
+                .background_spawn(async move {
+                    keys::add_disc_key(explicit.as_deref(), &disc_id, &saved_title, &key)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(added) => {
+                        let notice = match &added.seeded_from {
+                            Some(path) => {
+                                t!("add_key.seeded", title = title, path = path.display())
+                            }
+                            None if added.replaced => t!("add_key.replaced", title = title),
+                            None => t!("add_key.added", title = title),
+                        };
+                        view.add_key = None;
+                        view.refocus_player = true;
+                        view.keys.aacs.imported = Some(added.info);
+                        if let Some(picker) = view.disc_picker.as_mut() {
+                            picker.key_notice = Some((device.clone(), notice.into()));
+                        }
+                        view.reread_disc(&device, cx);
+                    }
+                    Err(e) => {
+                        if let Some(state) = &mut view.add_key {
+                            state.busy = false;
+                            state.error = Some(e.into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Forget what was read from the disc in `device` and read it again
+    /// (after its keys changed).
+    fn reread_disc(&mut self, device: &Path, cx: &mut Context<Self>) {
+        if let Some((_, Probe::Ready(old))) = self.disc_probes.remove(device) {
+            if let Some(image) = old.artwork.clone() {
+                cx.drop_image(image, None);
+            }
+        }
+        if let Some(picker) = self.disc_picker.as_mut() {
+            picker.drives.clear(); // so the refresh re-lists and reads it
+        }
+        self.refresh_disc_picker(cx);
+    }
+
+    /// Settings → Keys: remove a key added in Bloom.
+    pub(super) fn remove_added_key(&mut self, disc_id: &str, title: &str, cx: &mut Context<Self>) {
+        match keys::remove_added_key(disc_id) {
+            Ok(info) => {
+                self.keys.aacs.imported = info;
+                self.keys.aacs.message = Some((true, t!("add_key.removed", title = title).into()));
+            }
+            Err(e) => self.keys.aacs.message = Some((false, e.into())),
+        }
+        cx.notify();
     }
 
     /// "Open Disc" → Eject. Stops playback first if it's this drive's.
@@ -8868,6 +9039,9 @@ impl Render for PlayerView {
                     resume: self.picker_resume_points(),
                 };
                 d.child(disc_picker::dialog(model, cx))
+            })
+            .when_some(self.add_key.as_ref(), |d, state| {
+                d.child(add_key::dialog(state, cx))
             })
     }
 }

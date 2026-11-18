@@ -2,7 +2,7 @@
 //! cover art and what's on them, in place of a file dialog.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +26,10 @@ pub(super) struct DiscPicker {
     pub drives: Vec<Drive>,
     /// Drives whose tray is being opened.
     pub ejecting: HashSet<PathBuf>,
+    /// The Disc ID just copied, while its button says "Copied".
+    pub copied_id: Option<String>,
+    /// "Key added", shown on that drive's card.
+    pub key_notice: Option<(PathBuf, SharedString)>,
 }
 
 /// What's known about the disc in a drive (kept while Bloom runs, so the
@@ -292,7 +296,9 @@ fn blu_ray_card(
         .into();
 
     let details: AnyElement = match probe {
-        Some(Probe::Ready(s)) => details(s).into_any_element(),
+        Some(Probe::Ready(s)) => {
+            details(s, &drive.device, &name, model.picker, cx).into_any_element()
+        }
         Some(Probe::Failed(e)) => status_line(
             "icons/warning.svg",
             t!("discs.read_failed", error = e).into(),
@@ -533,7 +539,13 @@ fn chips(s: &DiscSummary) -> impl IntoElement {
 }
 
 /// Length, video, audio, subtitles and decryption, one icon line each.
-fn details(s: &DiscSummary) -> impl IntoElement {
+fn details(
+    s: &DiscSummary,
+    device: &Path,
+    name: &SharedString,
+    picker: &DiscPicker,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
     let mut lines: Vec<AnyElement> = Vec::new();
     if let Some(main) = &s.main {
         let mut length = format_length(main.duration);
@@ -562,6 +574,21 @@ fn details(s: &DiscSummary) -> impl IntoElement {
         }
     }
     lines.push(decryption_line(s).into_any_element());
+    if let Some((_, notice)) = picker.key_notice.as_ref().filter(|(d, _)| d == device) {
+        lines.push(
+            div()
+                .text_sm()
+                .text_color(colors().success)
+                .child(notice.clone())
+                .into_any_element(),
+        );
+    }
+    // Without a key, the Disc ID is what to look the disc up by, and a key
+    // the user has can be added for it.
+    if let (Decryption::NoKeys(_), Some(id)) = (s.decryption, &s.disc_id) {
+        let copied = picker.copied_id.as_ref() == Some(id);
+        lines.push(disc_id_line(id, copied, device, name, cx).into_any_element());
+    }
     if let Menus::Java { java: false } = s.menus {
         lines.push(
             status_line(
@@ -587,6 +614,52 @@ fn decryption_line(s: &DiscSummary) -> impl IntoElement {
         }
     };
     status_line(icon, text.into(), color)
+}
+
+/// The disc's AACS Disc ID, with buttons to copy it and to add a key.
+fn disc_id_line(
+    id: &str,
+    copied: bool,
+    device: &Path,
+    name: &SharedString,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let value = id.to_owned();
+    let (device, disc_id, title) = (device.to_path_buf(), id.to_owned(), name.to_string());
+    let (icon, label) = if copied {
+        ("icons/check.svg", t!("discs.copied"))
+    } else {
+        ("icons/copy.svg", t!("discs.copy"))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(colors().muted)
+        .child(div().flex_none().child(t!("discs.disc_id")))
+        .child(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .text_color(colors().text)
+                .child(id.to_owned()),
+        )
+        .child(
+            secondary_button(format!("discs-copy-{id}"), icon, label.into()).when(!copied, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| view.copy_disc_id(&value, cx)))
+            }),
+        )
+        .child(
+            secondary_button(
+                format!("discs-add-key-{id}"),
+                "icons/shield.svg",
+                t!("add_key.button").into(),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.open_add_key(device.clone(), disc_id.clone(), title.clone(), window, cx)
+            })),
+        )
 }
 
 /// An icon and a line of text, both in `color`.

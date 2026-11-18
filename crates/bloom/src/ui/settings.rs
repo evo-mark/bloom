@@ -1284,6 +1284,15 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
             |view, cx| view.remove_keys(cx),
             cx,
         ))
+        // Keys added in Bloom aren't used while the config names a file.
+        .children(
+            state
+                .aacs
+                .imported
+                .as_ref()
+                .filter(|info| !info.added.is_empty() && config.keydb.is_none())
+                .map(|info| added_keys(info, cx)),
+        )
         .child(div().h(px(1.)).bg(colors().border))
         .child(key_section(
             t!("keys.bdplus_title"),
@@ -1305,6 +1314,49 @@ fn keys_page(config: &Config, state: &KeysState, cx: &mut Context<PlayerView>) -
         .child(div().h(px(1.)).bg(colors().border))
         .child(makemkv_row(config, cx))
         .into_any_element()
+}
+
+/// Settings → Keys: the disc keys added in Bloom (Open Disc → Add Key…),
+/// each with a Remove button.
+fn added_keys(info: &KeyFileInfo, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_3()
+        .child(div().text_sm().child(t!("add_key.added_title")))
+        .children(info.added.iter().map(|key| {
+            let (disc_id, title) = (key.disc_id.clone(), key.title.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_sm()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().child(key.title.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(colors().muted)
+                                .child(key.disc_id.clone()),
+                        ),
+                )
+                .child(
+                    text_button(
+                        SharedString::from(format!("added-key-remove-{}", key.disc_id)),
+                        t!("common.remove"),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.remove_added_key(&disc_id, &title, cx)
+                    })),
+                )
+        }))
 }
 
 /// "Decrypt with MakeMKV": its libmmbd in place of libaacs and libbdplus.
