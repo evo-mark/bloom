@@ -729,8 +729,14 @@ queue.now_playing:
   en-GB: "Now playing"
 queue.up_next:
   en-GB: "Up next"
-queue.up_next_count:
-  en-GB: "Up next · %{count}"
+queue.up_next_songs.one:
+  en-GB: "Up next · %{count} song"
+queue.up_next_songs.other:
+  en-GB: "Up next · %{count} songs"
+queue.up_next_videos.one:
+  en-GB: "Up next · %{count} video"
+queue.up_next_videos.other:
+  en-GB: "Up next · %{count} videos"
 queue.empty_music:
   en-GB: "Nothing queued. Click another song while this one plays to play it next."
 queue.empty_videos:

@@ -5192,6 +5192,22 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Show an album: its artist's page, at the album's section.
+    pub(super) fn open_album(&mut self, key: String, artist_key: String, cx: &mut Context<Self>) {
+        let Some(artist) = self.music.artists.iter().find(|a| a.key == artist_key) else {
+            tracing::debug!(
+                album = key,
+                artist = artist_key,
+                "album's artist not in the library"
+            );
+            return;
+        };
+        let picture = artist.picture.clone();
+        // No picture to fly: the grid or list shows albums, not artists.
+        self.music_nav.open(artist_key, picture, Some(key), false);
+        cx.notify();
+    }
+
     /// The playing song's album in the library, and the album's artist.
     fn song_in_library(&self) -> Option<(&AlbumEntry, &ArtistEntry)> {
         let key = self.song.as_ref()?.album_key.as_ref()?;

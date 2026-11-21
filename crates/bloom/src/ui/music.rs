@@ -1061,8 +1061,14 @@ fn items(
                 let start = line * per_row;
                 let end = (start + per_row).min(order.len());
                 let row_items = order[start..end].iter().map(|&i| match (view, layout) {
-                    (MusicView::Albums, MusicLayout::Grid) => album_tile(&snapshot.albums[i]),
-                    (MusicView::Albums, MusicLayout::List) => album_row(&snapshot.albums[i]),
+                    (MusicView::Albums, layout) => {
+                        let album = &snapshot.albums[i];
+                        let item = match layout {
+                            MusicLayout::Grid => album_tile(album),
+                            MusicLayout::List => album_row(album),
+                        };
+                        clickable_album(item, i, album, player.clone())
+                    }
                     (MusicView::Artists, layout) => {
                         let artist = &snapshot.artists[i];
                         let hidden = landing.as_deref() == Some(artist.key.as_str());
@@ -1361,23 +1367,39 @@ fn album_detail(album: &AlbumEntry) -> String {
     }
 }
 
-fn album_tile(album: &AlbumEntry) -> AnyElement {
+fn album_tile(album: &AlbumEntry) -> Div {
     tile(
         art(album.cover.as_deref(), TILE, false, "icons/music.svg"),
         album.title.clone(),
         album_detail(album),
     )
-    .into_any_element()
 }
 
-fn album_row(album: &AlbumEntry) -> AnyElement {
+fn album_row(album: &AlbumEntry) -> Div {
     row(
         art(album.cover.as_deref(), LIST_ART, false, "icons/music.svg"),
         album.title.clone(),
         album_detail(album),
         tracks(album.tracks),
     )
-    .into_any_element()
+}
+
+/// An album in the grid or list: a click shows its artist's page, at the
+/// album.
+fn clickable_album(
+    item: Div,
+    index: usize,
+    album: &AlbumEntry,
+    player: WeakEntity<PlayerView>,
+) -> AnyElement {
+    let (key, artist_key) = (album.key.clone(), album.artist_key.clone());
+    item.id(ElementId::NamedInteger("music-album".into(), index as u64))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            let (key, artist_key) = (key.clone(), artist_key.clone());
+            let _ = player.update(cx, |view, cx| view.open_album(key, artist_key, cx));
+        })
+        .into_any_element()
 }
 
 fn artist_detail(artist: &ArtistEntry) -> String {

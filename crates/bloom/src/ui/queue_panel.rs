@@ -230,7 +230,21 @@ pub(super) fn popover(
                             .child(label(if count == 0 {
                                 t!("queue.up_next").into()
                             } else {
-                                t!("queue.up_next_count", count = count).into()
+                                match (model.kind, count) {
+                                    (QueueKind::Music, 1) => {
+                                        t!("queue.up_next_songs.one", count = count)
+                                    }
+                                    (QueueKind::Music, _) => {
+                                        t!("queue.up_next_songs.other", count = count)
+                                    }
+                                    (QueueKind::Videos, 1) => {
+                                        t!("queue.up_next_videos.one", count = count)
+                                    }
+                                    (QueueKind::Videos, _) => {
+                                        t!("queue.up_next_videos.other", count = count)
+                                    }
+                                }
+                                .into()
                             }))
                             .children(
                                 model
