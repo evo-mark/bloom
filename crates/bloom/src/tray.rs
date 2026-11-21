@@ -223,7 +223,7 @@ impl ksni::Tray for BloomTray {
             StandardItem {
                 label: escape_mnemonics(&label),
                 enabled,
-                activate: Box::new(move |tray: &mut Self| tray.send(command)),
+                activate: Box::new(move |tray: &mut Self| tray.send(command.clone())),
                 ..Default::default()
             }
             .into()

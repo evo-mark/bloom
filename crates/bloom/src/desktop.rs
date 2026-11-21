@@ -7,11 +7,16 @@
 //!   controls work: play/pause, stop, chapters, seeking, volume, and the
 //!   title and length of what's playing.
 //!
+//! - Keeping Bloom to one copy: launching it again (from the launcher, or a
+//!   file manager's "Open With") hands the request to the running Bloom,
+//!   which shows its window, even from the tray ([`hand_over`]).
+//!
 //! A background thread owns the connection, so no D-Bus call ever waits on
 //! the UI thread. The UI sends it [`MediaState`] and whether to keep the
 //! screen on; requests from the desktop come back as [`MediaCommand`]s.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -28,8 +33,12 @@ const DESKTOP_ENTRY: &str = "bloom";
 /// A position this far from where it should be by now is a seek.
 const SEEK_TOLERANCE: Duration = Duration::from_secs(2);
 
+/// Bloom's own interface, for a second launch to reach the first.
+const LAUNCH_PATH: &str = "/org/bloom/Bloom";
+const LAUNCH_INTERFACE: &str = "org.bloom.Bloom";
+
 /// A request from the desktop (media keys, the panel's media controls).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MediaCommand {
     Play,
     Pause,
@@ -45,7 +54,21 @@ pub enum MediaCommand {
     SetVolume(f64),
     /// Bring the window forward.
     Raise,
+    /// Bloom was launched again: bring the window forward (out of the tray
+    /// too) and do what that launch was asked to.
+    Launch(Launch),
     Quit,
+}
+
+/// What a second launch of Bloom asked for, from its command line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Launch {
+    /// A disc, image, folder or video to play.
+    pub source: Option<PathBuf>,
+    /// Start at this title (0 = Top Menu).
+    pub title: Option<u32>,
+    /// Show "Open Disc".
+    pub open_disc: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -195,12 +218,51 @@ pub fn quit_running() -> zbus::Result<usize> {
     Ok(asked)
 }
 
+/// If Bloom's already running, pass `launch` to it (it shows its window)
+/// and return true; this copy should then exit. False when there's no
+/// other Bloom, or it can't be reached: carry on as the only one.
+pub fn hand_over(launch: &Launch) -> bool {
+    let handed = (|| -> zbus::Result<bool> {
+        let conn = Connection::session()?;
+        let bus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+        if !bus.name_has_owner(BUS_NAME.try_into()?)? {
+            return Ok(false);
+        }
+        // The running Bloom has a different working directory.
+        let source = launch
+            .source
+            .as_ref()
+            .map(|s| std::path::absolute(s).unwrap_or_else(|_| s.clone()))
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = launch.title.map_or(-1, i64::from);
+        conn.call_method(
+            Some(BUS_NAME),
+            LAUNCH_PATH,
+            Some(LAUNCH_INTERFACE),
+            "Activate",
+            &(source, title, launch.open_disc),
+        )?;
+        Ok(true)
+    })();
+    handed.unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "no running Bloom to hand over to");
+        false
+    })
+}
+
 /// Put Bloom on the bus as an MPRIS player.
 fn serve(commands: async_channel::Sender<MediaCommand>) -> zbus::Result<Connection> {
     let conn = zbus::blocking::connection::Builder::session()?
         .serve_at(
             OBJECT_PATH,
             Root {
+                commands: commands.clone(),
+            },
+        )?
+        .serve_at(
+            LAUNCH_PATH,
+            Launcher {
                 commands: commands.clone(),
             },
         )?
@@ -213,7 +275,11 @@ fn serve(commands: async_channel::Sender<MediaCommand>) -> zbus::Result<Connecti
         )?
         .build()?;
     // A second Bloom gets its own name, as MPRIS asks.
-    if conn.request_name(BUS_NAME).is_err() {
+    // Without replacing whoever has it (zbus's `request_name` would), so a
+    // second launch can find the first by it ([`hand_over`]).
+    let flags = zbus::fdo::RequestNameFlags::DoNotQueue.into();
+    let owned = conn.request_name_with_flags(BUS_NAME, flags);
+    if !matches!(owned, Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
         conn.request_name(format!("{BUS_NAME}.instance{}", std::process::id()))?;
     }
     Ok(conn)
@@ -359,6 +425,23 @@ impl Inhibit {
             Ok(()) => tracing::debug!("letting the screen sleep again"),
             Err(e) => tracing::debug!(error = %e, "ending the screen-on request failed"),
         }
+    }
+}
+
+/// `org.bloom.Bloom`: a second launch of Bloom handing over to this one.
+struct Launcher {
+    commands: async_channel::Sender<MediaCommand>,
+}
+
+#[zbus::interface(name = "org.bloom.Bloom")]
+impl Launcher {
+    /// `source`: empty for none; `title`: negative for none.
+    fn activate(&self, source: &str, title: i64, open_disc: bool) {
+        let _ = self.commands.try_send(MediaCommand::Launch(Launch {
+            source: (!source.is_empty()).then(|| PathBuf::from(source)),
+            title: u32::try_from(title).ok(),
+            open_disc,
+        }));
     }
 }
 

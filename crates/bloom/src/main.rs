@@ -90,6 +90,17 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    // Launched again (e.g. while in the tray): the running Bloom shows its
+    // window and takes this command line instead.
+    let launch = desktop::Launch {
+        source: cli.source.clone(),
+        title: cli.title,
+        open_disc: cli.open_disc,
+    };
+    if desktop::hand_over(&launch) {
+        tracing::info!("Bloom is already running: handed over to it");
+        return Ok(());
+    }
     let mut config = Config::load(cli.config.as_deref())?;
     if cli.keydb.is_some() {
         config.keydb = cli.keydb.clone();

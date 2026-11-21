@@ -2638,6 +2638,19 @@ impl PlayerView {
                 self.save_settings();
             }
             MediaCommand::Raise => self.show_window(cx),
+            MediaCommand::Launch(launch) => {
+                self.show_window(cx);
+                if launch.open_disc {
+                    self.open_disc_picker(cx);
+                } else if let Some(source) = launch.source {
+                    let start = match launch.title {
+                        None => StartMode::FirstPlay,
+                        Some(0) => StartMode::TopMenu,
+                        Some(t) => StartMode::Title(t),
+                    };
+                    self.open(source, start, cx);
+                }
+            }
             MediaCommand::Quit => cx.quit(),
             _ => {}
         }
