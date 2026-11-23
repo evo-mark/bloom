@@ -13,8 +13,10 @@ use rust_i18n::t;
 
 use super::PlayerView;
 use super::overlay::{backdrop, card, close_button, text_button};
+use super::playlists::NewItems;
 use super::theme::colors;
 use super::video_menu::item;
+use crate::playlists::PlaylistVideo;
 use crate::videos::overrides::Override;
 
 /// What's being corrected.
@@ -26,13 +28,17 @@ pub(super) enum Target {
     Show(String),
 }
 
-/// The right-click menu of a film or show.
+/// The right-click menu of a film, show or episode.
 pub(super) struct ItemMenu {
     /// Its top left corner (window coordinates).
     pub at: Point<Pixels>,
-    pub target: Target,
+    /// What "Edit details…" corrects (`None`: an episode, which has none).
+    pub target: Option<Target>,
     /// What it's called now (for the dialog's heading).
     pub name: String,
+    /// What "Add to playlist…" adds: the film, the show's episodes, or the
+    /// episode.
+    pub videos: Vec<PlaylistVideo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,23 +161,42 @@ impl DetailsEditor {
 
 /// The right-click menu at `menu.at`.
 pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoElement {
-    let target = menu.target.clone();
     let name = menu.name.clone();
+    let at = menu.at;
+    let edit = menu.target.clone().map(|target| {
+        item(
+            "vim-edit-details",
+            t!("details.edit").into(),
+            SharedString::default(),
+            true,
+            false,
+        )
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.close_video_item_menu(cx);
+            view.open_details_editor(target.clone(), name.clone(), window, cx);
+        }))
+    });
+    let videos = menu.videos.clone();
+    let add = (!videos.is_empty()).then(|| {
+        item(
+            "vim-add-playlist",
+            t!("playlists.add_to_ellipsis").into(),
+            SharedString::default(),
+            true,
+            false,
+        )
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.open_playlist_picker(NewItems::Videos(videos.clone()), at, cx);
+        }))
+    });
     deferred(
-        anchored().position(menu.at).snap_to_window().child(
-            card("video-item-menu").w(px(220.)).flex_col().p_1().child(
-                item(
-                    "vim-edit-details",
-                    t!("details.edit").into(),
-                    SharedString::default(),
-                    true,
-                    false,
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.close_video_item_menu(cx);
-                    view.open_details_editor(target.clone(), name.clone(), window, cx);
-                })),
-            ),
+        anchored().position(at).snap_to_window().child(
+            card("video-item-menu")
+                .w(px(220.))
+                .flex_col()
+                .p_1()
+                .children(add)
+                .children(edit),
         ),
     )
     .with_priority(1)

@@ -15,6 +15,7 @@ mod notifications;
 mod opensubtitles;
 mod other_players;
 mod play_stats;
+mod playlists;
 mod queues;
 mod regions;
 mod screenshot;
@@ -26,6 +27,7 @@ mod thumbnails;
 mod tray;
 mod ui;
 mod video_files;
+mod video_frames;
 mod videos;
 
 use std::path::PathBuf;

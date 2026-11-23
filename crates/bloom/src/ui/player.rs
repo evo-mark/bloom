@@ -49,6 +49,10 @@ use super::music::{self, SearchBox};
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
+use super::playlists::{
+    self as playlist_ui, ItemMenu as PlaylistItemMenu, NameDialog, Naming, NewItems,
+    Picker as PlaylistPicker,
+};
 use super::previews::SeekPreviews;
 use super::queue_panel::{QueueEntry, QueueKind, QueueModel, QueueScroll};
 use super::quick_menu::{self, QuickMenu};
@@ -96,6 +100,7 @@ use crate::makemkv::{self, UnlockError};
 use crate::notifications::{Notifier, SongNotice};
 use crate::opensubtitles::{self as os_api, Client as OpenSubtitles};
 use crate::play_stats::{self, Listening, PlayStats};
+use crate::playlists::{self, PlaylistKind, Playlists};
 use crate::queues::{self, SavedQueues, SavedSong, SavedVideo};
 use crate::regions::DiscRegions;
 use crate::screenshot;
@@ -104,6 +109,7 @@ use crate::subtitles::ExternalSubtitles;
 use crate::tags::{self, Field, TagError, Tags};
 use crate::thumbnails::Thumbnailer;
 use crate::tray::{Tray, TrayIcon, TrayState};
+use crate::video_frames;
 use crate::videos::overrides::{Override, Overrides};
 use crate::{bdplus, keys};
 
@@ -322,6 +328,29 @@ pub struct PlayerView {
     disc_picker: Option<DiscPicker>,
     /// Open Disc → Add Key…, over the disc picker.
     add_key: Option<AddKeyState>,
+    /// Your playlists, and where they're kept.
+    playlists: Playlists,
+    playlists_path: Option<PathBuf>,
+    /// Counts changes to the playlists, and the latest written (so an
+    /// older write finishing late never wins).
+    playlists_changes: u64,
+    playlists_written: Arc<std::sync::Mutex<u64>>,
+    /// The Playlists page's tab, and the playlist open on it.
+    playlists_tab: PlaylistKind,
+    playlist_open: Option<u64>,
+    /// "Delete" pressed on the playlist open: asking to be sure.
+    playlist_confirm_delete: bool,
+    /// "Add to playlist", the menu of an item in the playlist open, and
+    /// the dialog naming one.
+    playlist_picker: Option<PlaylistPicker>,
+    playlist_item_menu: Option<PlaylistItemMenu>,
+    playlist_name: Option<NameDialog>,
+    /// Frames from played video files that have no picture of their own
+    /// (by the file), those already tried (taken or not), and which
+    /// clearing of the history they're since.
+    played_frames: HashMap<PathBuf, PathBuf>,
+    frames_tried: std::collections::HashSet<PathBuf>,
+    frames_era: u64,
     /// What's on the disc in each drive, as last read.
     disc_probes: Probes,
     /// Latest playback position reported by the engine.
@@ -694,6 +723,22 @@ impl PlayerView {
             region_tries: None,
             disc_picker: None,
             add_key: None,
+            playlists: Playlists::default_path()
+                .as_deref()
+                .map(Playlists::load)
+                .unwrap_or_default(),
+            playlists_path: Playlists::default_path(),
+            playlists_changes: 0,
+            playlists_written: Default::default(),
+            playlists_tab: PlaylistKind::default(),
+            playlist_open: None,
+            playlist_confirm_delete: false,
+            playlist_picker: None,
+            playlist_item_menu: None,
+            playlist_name: None,
+            played_frames: HashMap::new(),
+            frames_tried: Default::default(),
+            frames_era: 0,
             disc_probes: Probes::default(),
             position: None,
             playlist: None,
@@ -948,6 +993,7 @@ impl PlayerView {
         if self.config.privacy.save_recent && self.remembers(&source) {
             let volume = drive.as_ref().and_then(|d| d.label.as_deref());
             self.recent.touch(&source, volume);
+            self.want_frames(vec![source.clone()], cx);
         }
         if matches!(start, StartMode::Resume(_)) {
             self.restore_subtitles(&source, cx);
@@ -1390,6 +1436,30 @@ impl PlayerView {
         rest
     }
 
+    /// Every song on `song`'s album, in order (just `song` if its album
+    /// isn't in the library).
+    pub(super) fn whole_album(&self, song: &SongChoice) -> Vec<SongChoice> {
+        let album = song
+            .album_key
+            .as_ref()
+            .and_then(|key| self.music.albums.iter().find(|a| &a.key == key));
+        let Some(album) = album else {
+            return vec![song.clone()];
+        };
+        album
+            .track_list
+            .iter()
+            .map(|t| SongChoice {
+                track: t.clone(),
+                artist: album.artist.clone(),
+                album: album.title.clone(),
+                cover: album.cover.clone(),
+                album_key: Some(album.key.clone()),
+                from_album: false,
+            })
+            .collect()
+    }
+
     /// Add `songs` to the end of the queue (the first plays now if no song
     /// is playing).
     pub(super) fn queue_songs(&mut self, songs: Vec<SongChoice>, cx: &mut Context<Self>) {
@@ -1623,7 +1693,13 @@ impl PlayerView {
             return;
         }
         let title = self.video_name(&path);
-        self.choose_while_playing(PlayChoice::Video(VideoChoice { path, start, title }), cx);
+        let video = VideoChoice {
+            path,
+            start,
+            title,
+            from_playlist: false,
+        };
+        self.choose_while_playing(PlayChoice::Video(video), cx);
     }
 
     /// Something was chosen while something of its kind plays.
@@ -1643,7 +1719,44 @@ impl PlayerView {
         match choice {
             PlayChoice::Song(song) => self.start_song(song, cx),
             PlayChoice::Video(video) => self.open(video.path, video.start, cx),
+            PlayChoice::Songs(songs) => self.play_songs_in_order(songs, cx),
+            PlayChoice::Videos(videos) => self.play_videos_in_order(videos, cx),
         }
+    }
+
+    /// Play the first of `songs` now and the rest after it, in place of
+    /// the album or playlist that was to follow (what was queued by hand
+    /// stays, after them).
+    fn play_songs_in_order(&mut self, songs: Vec<SongChoice>, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            return;
+        }
+        let mut songs = songs.into_iter();
+        let Some(first) = songs.next() else {
+            return;
+        };
+        let queued = std::mem::take(&mut self.song_queue);
+        self.song_queue = songs
+            .chain(queued.into_iter().filter(|s| !s.from_album))
+            .collect();
+        self.play_track(first, cx);
+        self.queues_changed(cx);
+        cx.notify();
+    }
+
+    /// Play the first of `videos` now and the rest after it, in place of
+    /// the playlist that was to follow.
+    fn play_videos_in_order(&mut self, videos: Vec<VideoChoice>, cx: &mut Context<Self>) {
+        let mut videos = videos.into_iter();
+        let Some(first) = videos.next() else {
+            return;
+        };
+        self.open(first.path, first.start, cx);
+        let queued = std::mem::take(&mut self.video_queue);
+        self.video_queue = videos
+            .chain(queued.into_iter().filter(|v| !v.from_playlist))
+            .collect();
+        self.queues_changed(cx);
     }
 
     /// Play a song that was chosen, with the rest of its album queued after
@@ -1668,18 +1781,32 @@ impl PlayerView {
     /// Play `choice` after the others of its kind already queued (or now,
     /// if nothing of its kind is playing any more).
     fn queue_choice(&mut self, choice: PlayChoice, cx: &mut Context<Self>) {
-        let playing = match &choice {
-            PlayChoice::Song(_) => self.song.is_some(),
-            PlayChoice::Video(_) => self.source.is_some(),
+        let playing = if choice.is_song() {
+            self.song.is_some()
+        } else {
+            self.source.is_some()
         };
         if !playing {
             self.play_choice(choice, cx);
             return;
         }
         self.show_notice(t!("queue.added", title = choice.title()), cx);
+        // From a playlist, as from an album: just the one chosen.
         match choice {
             PlayChoice::Song(song) => self.song_queue.push_back(song),
             PlayChoice::Video(video) => self.video_queue.push_back(video),
+            PlayChoice::Songs(songs) => {
+                if let Some(mut song) = songs.into_iter().next() {
+                    song.from_album = false;
+                    self.song_queue.push_back(song);
+                }
+            }
+            PlayChoice::Videos(videos) => {
+                if let Some(mut video) = videos.into_iter().next() {
+                    video.from_playlist = false;
+                    self.video_queue.push_back(video);
+                }
+            }
         }
         self.queues_changed(cx);
     }
@@ -2204,7 +2331,7 @@ impl PlayerView {
     pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
         self.song_request += 1;
         self.song_queue.clear();
-        if matches!(self.play_prompt, Some(PlayChoice::Song(_))) {
+        if self.play_prompt.as_ref().is_some_and(PlayChoice::is_song) {
             self.play_prompt = None;
         }
         if self.source.is_none() {
@@ -3845,9 +3972,92 @@ impl PlayerView {
         (items, latest)
     }
 
+    /// The picture for the video at `path`: from the Videos page, else a
+    /// frame from it, if it's been played.
+    fn video_art(&self, path: &Path) -> Option<VideoArt> {
+        self.library_art(path)
+            .or_else(|| self.played_frames.get(path).cloned().map(VideoArt::Still))
+    }
+
+    /// Frames for the recent video files with no picture of their own.
+    fn want_frames_for_recent(&mut self, cx: &mut Context<Self>) {
+        if !self.config.privacy.save_recent {
+            return;
+        }
+        let sources = self
+            .recent
+            .entries()
+            .iter()
+            .map(|e| e.source.clone())
+            .filter(|s| is_media_file(s))
+            .collect();
+        self.want_frames(sources, cx);
+    }
+
+    /// A frame from each of `sources` (video files) that has no picture of
+    /// its own: kept from before, else taken in the background, one at a
+    /// time.
+    fn want_frames(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut todo = Vec::new();
+        for source in sources {
+            if !is_media_file(&source)
+                || self.played_frames.contains_key(&source)
+                || self.library_art(&source).is_some()
+            {
+                continue;
+            }
+            if let Some(frame) = video_frames::cached(&source) {
+                self.played_frames.insert(source, frame);
+            } else if self.frames_tried.insert(source.clone()) && source.is_file() {
+                todo.push(source);
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let era = self.frames_era;
+        cx.spawn(async move |this, cx| {
+            for source in todo {
+                let video = source.clone();
+                let frame = cx
+                    .background_executor()
+                    .spawn(async move { video_frames::capture(&video) })
+                    .await;
+                let Some(frame) = frame else {
+                    tracing::debug!(file = %source.display(), "no frame for its picture");
+                    continue;
+                };
+                let alive = this.update(cx, |view, cx| {
+                    // The history's been cleared since.
+                    if view.frames_era != era {
+                        let _ = std::fs::remove_file(&frame);
+                        return false;
+                    }
+                    view.played_frames.insert(source, frame);
+                    cx.notify();
+                    true
+                });
+                if !matches!(alive, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Forget the frames taken for played files (the history's cleared).
+    fn forget_frames(&mut self, cx: &mut Context<Self>) {
+        self.played_frames.clear();
+        self.frames_tried.clear();
+        self.frames_era += 1;
+        cx.background_executor()
+            .spawn(async { video_frames::clear() })
+            .detach();
+    }
+
     /// The Videos page's picture for the film or episode at `path`: an
     /// episode's still (else its show's poster), or a film's poster.
-    fn video_art(&self, path: &Path) -> Option<VideoArt> {
+    fn library_art(&self, path: &Path) -> Option<VideoArt> {
         let poster = |p: &Option<PathBuf>| p.clone().filter(|p| p.is_file()).map(VideoArt::Poster);
         if let Some(film) = self.videos.films.iter().find(|f| f.path == path) {
             return poster(&film.poster);
@@ -4056,6 +4266,9 @@ impl PlayerView {
             }
             let _ = this.update(cx, |view, cx| {
                 view.videos_scanning = false;
+                // Now what has a poster or still is known: frames for
+                // the played files that don't.
+                view.want_frames_for_recent(cx);
                 cx.notify();
             });
         }));
@@ -4135,6 +4348,7 @@ impl PlayerView {
             scanning: self.videos_scanning,
             no_folders: self.config.video.roots().is_empty(),
             progress: self.video_progress(),
+            frames: self.played_frames.clone(),
         }
     }
 
@@ -4178,7 +4392,55 @@ impl PlayerView {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.video_item_menu = Some(ItemMenu { at, target, name });
+        let videos = match &target {
+            DetailsTarget::Film(path) => self
+                .videos
+                .films
+                .iter()
+                .filter(|f| &f.path == path)
+                .map(playlist_ui::film_item)
+                .collect(),
+            DetailsTarget::Show(key) => self
+                .videos
+                .shows
+                .iter()
+                .find(|s| &s.override_key == key)
+                .map(playlist_ui::show_items)
+                .unwrap_or_default(),
+        };
+        self.video_item_menu = Some(ItemMenu {
+            at,
+            target: Some(target),
+            name,
+            videos,
+        });
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    /// An episode was right-clicked: its menu, at `at`.
+    pub(super) fn open_episode_menu(
+        &mut self,
+        path: PathBuf,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.videos.shows.iter().find_map(|show| {
+            show.seasons.iter().find_map(|season| {
+                let e = season.episodes.iter().find(|e| e.path == path)?;
+                Some(playlist_ui::episode_item(show, season.number, e))
+            })
+        });
+        let Some(episode) = found else {
+            return;
+        };
+        self.video_item_menu = Some(ItemMenu {
+            at,
+            target: None,
+            name: episode.title.clone(),
+            videos: vec![episode],
+        });
         self.video_menu = None;
         self.quick_menu = None;
         cx.notify();
@@ -4666,6 +4928,7 @@ impl PlayerView {
                 if let Some(path) = &self.recent_path {
                     self.recent.save(path);
                 }
+                self.forget_frames(cx);
                 if let Some(path) = &self.session_path {
                     Session::clear(path);
                 }
@@ -4757,7 +5020,7 @@ impl PlayerView {
         // Stopping the film stops what was to follow it.
         self.video_queue.clear();
         self.queues_changed(cx);
-        if matches!(self.play_prompt, Some(PlayChoice::Video(_))) {
+        if self.play_prompt.as_ref().is_some_and(|c| !c.is_song()) {
             self.play_prompt = None;
         }
         self.reset(cx);
@@ -5249,6 +5512,364 @@ impl PlayerView {
         open
     }
 
+    pub(super) fn set_playlists_tab(&mut self, kind: PlaylistKind, cx: &mut Context<Self>) {
+        self.playlists_tab = kind;
+        self.playlist_open = None;
+        self.playlist_confirm_delete = false;
+        cx.notify();
+    }
+
+    pub(super) fn open_playlist(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.playlist_open = Some(id);
+        self.playlist_confirm_delete = false;
+        cx.notify();
+    }
+
+    /// Back from a playlist to the list. Returns whether one was open.
+    pub(super) fn close_playlist(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.playlist_open.is_some()
+            && self.sidebar_item == SidebarItem::Playlists
+            && self.source.is_none();
+        if open {
+            self.playlist_open = None;
+            self.playlist_confirm_delete = false;
+            cx.notify();
+        }
+        open
+    }
+
+    /// How many items the playlist open has.
+    fn open_playlist_len(&self) -> usize {
+        let Some(id) = self.playlist_open else {
+            return 0;
+        };
+        match self.playlists_tab {
+            PlaylistKind::Music => self
+                .playlists
+                .music
+                .iter()
+                .find(|p| p.id == id)
+                .map_or(0, |p| p.items.len()),
+            PlaylistKind::Videos => self
+                .playlists
+                .videos
+                .iter()
+                .find(|p| p.id == id)
+                .map_or(0, |p| p.items.len()),
+        }
+    }
+
+    /// Save the playlists (off the UI thread).
+    fn playlists_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.playlists_path.clone() else {
+            return;
+        };
+        self.playlists_changes += 1;
+        let change = self.playlists_changes;
+        let written = self.playlists_written.clone();
+        let text = self.playlists.to_text();
+        cx.background_executor()
+            .spawn(async move {
+                let mut last = written.lock().unwrap_or_else(|e| e.into_inner());
+                if *last < change {
+                    playlists::save_text(&path, &text);
+                    *last = change;
+                }
+            })
+            .detach();
+    }
+
+    /// Play playlist `id` (of the tab's kind) from item `index`, the rest
+    /// of it after, as an album plays. Items whose files have gone are
+    /// skipped.
+    pub(super) fn play_playlist(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
+        let choice = match self.playlists_tab {
+            PlaylistKind::Music => {
+                let Some(list) = self.playlists.music.iter().find(|p| p.id == id) else {
+                    return;
+                };
+                let songs: Vec<SongChoice> = list
+                    .items
+                    .iter()
+                    .skip(index)
+                    .filter(|s| s.path.exists())
+                    .enumerate()
+                    .map(|(i, saved)| {
+                        let mut song = SongChoice::from_saved(saved.clone());
+                        // The rest, like the rest of an album: replaced
+                        // when another album or playlist is chosen.
+                        song.from_album = i > 0;
+                        song
+                    })
+                    .collect();
+                (!songs.is_empty()).then_some(PlayChoice::Songs(songs))
+            }
+            PlaylistKind::Videos => {
+                let Some(list) = self.playlists.videos.iter().find(|p| p.id == id) else {
+                    return;
+                };
+                let progress = self.video_progress();
+                let videos: Vec<VideoChoice> = list
+                    .items
+                    .iter()
+                    .skip(index)
+                    .filter(|v| v.path.exists())
+                    .enumerate()
+                    .map(|(i, v)| VideoChoice {
+                        path: v.path.clone(),
+                        // The first from where it was left, as from the
+                        // Videos page.
+                        start: progress
+                            .get(&v.path)
+                            .and_then(|p| p.resume)
+                            .filter(|_| i == 0)
+                            .map_or(StartMode::FirstPlay, StartMode::Resume),
+                        title: v.title.clone(),
+                        from_playlist: i > 0,
+                    })
+                    .collect();
+                (!videos.is_empty()).then_some(PlayChoice::Videos(videos))
+            }
+        };
+        let Some(choice) = choice else {
+            self.show_notice(t!("playlists.missing"), cx);
+            return;
+        };
+        let playing = if choice.is_song() {
+            self.song.is_some()
+        } else {
+            self.source.is_some()
+        };
+        if playing {
+            self.choose_while_playing(choice, cx);
+        } else {
+            self.play_choice(choice, cx);
+        }
+    }
+
+    /// "Play from here" on an item of the playlist open.
+    pub(super) fn play_open_playlist(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.playlist_open {
+            self.play_playlist(id, index, cx);
+        }
+    }
+
+    /// "Add to playlist…": the playlists `items` could go in, at `at`.
+    pub(super) fn open_playlist_picker(
+        &mut self,
+        items: NewItems,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.song_menu = None;
+        self.video_item_menu = None;
+        self.playlist_item_menu = None;
+        self.video_menu = None;
+        self.playlist_picker = Some(PlaylistPicker { at, items });
+        cx.notify();
+    }
+
+    pub(super) fn close_playlist_picker(&mut self, cx: &mut Context<Self>) {
+        self.playlist_picker = None;
+        cx.notify();
+    }
+
+    /// A playlist chosen in the picker: what it was opened for goes in.
+    pub(super) fn add_to_playlist(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(picker) = self.playlist_picker.take() {
+            self.put_in_playlist(picker.items, id, cx);
+        }
+    }
+
+    /// Put `items` in playlist `id`, and say so.
+    fn put_in_playlist(&mut self, items: NewItems, id: u64, cx: &mut Context<Self>) {
+        let offered = items.len();
+        let Some((added, name)) = items.add_to(&mut self.playlists, id) else {
+            return;
+        };
+        let notice = match added {
+            0 => t!("playlists.already_in", name = name),
+            1 if offered == 1 => t!("playlists.added", name = name),
+            n => t!("playlists.added_n", count = n, name = name),
+        };
+        self.show_notice(notice, cx);
+        if added > 0 {
+            self.playlists_changed(cx);
+        }
+        cx.notify();
+    }
+
+    /// "New playlist": name it, then put `items` in it (if any).
+    pub(super) fn open_new_playlist(
+        &mut self,
+        kind: PlaylistKind,
+        items: Option<NewItems>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.playlist_name = Some(NameDialog {
+            naming: Naming::New { kind, items },
+            input: String::new(),
+            focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_rename_playlist(
+        &mut self,
+        kind: PlaylistKind,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.playlists.name(kind, id) else {
+            return;
+        };
+        let input = name.to_string();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.playlist_name = Some(NameDialog {
+            naming: Naming::Rename { kind, id },
+            input,
+            focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_playlist_name(&mut self, cx: &mut Context<Self>) {
+        self.playlist_name = None;
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn playlist_name_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(dialog) = &mut self.playlist_name else {
+            return;
+        };
+        match dialog.key(ev, clipboard) {
+            Some(true) => self.submit_playlist_name(cx),
+            Some(false) => {}
+            None => return, // not ours (e.g. Esc closes the dialog)
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Create or rename the playlist, with the name typed.
+    pub(super) fn submit_playlist_name(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.playlist_name.as_ref().and_then(NameDialog::name) else {
+            return;
+        };
+        let Some(dialog) = self.playlist_name.take() else {
+            return;
+        };
+        self.refocus_player = true;
+        match dialog.naming {
+            Naming::New { kind, items } => {
+                let id = match kind {
+                    PlaylistKind::Music => self.playlists.new_music(name),
+                    PlaylistKind::Videos => self.playlists.new_videos(name),
+                };
+                self.playlists_changed(cx);
+                match items {
+                    Some(items) => self.put_in_playlist(items, id, cx),
+                    // Made on the Playlists page: open it there.
+                    None => {
+                        self.playlists_tab = kind;
+                        self.playlist_open = Some(id);
+                    }
+                }
+            }
+            Naming::Rename { kind, id } => {
+                self.playlists.rename(kind, id, name);
+                self.playlists_changed(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Delete" pressed (`true`), or its question cancelled.
+    pub(super) fn ask_delete_playlist(&mut self, asking: bool, cx: &mut Context<Self>) {
+        self.playlist_confirm_delete = asking;
+        cx.notify();
+    }
+
+    pub(super) fn delete_playlist(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.playlists.delete(self.playlists_tab, id);
+        self.playlist_open = None;
+        self.playlist_confirm_delete = false;
+        self.playlists_changed(cx);
+        cx.notify();
+    }
+
+    /// An item in the playlist open was right-clicked: its menu, at `at`.
+    pub(super) fn open_playlist_item_menu(
+        &mut self,
+        index: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.playlist_item_menu = Some(PlaylistItemMenu { at, index });
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_playlist_item_menu(&mut self, cx: &mut Context<Self>) {
+        self.playlist_item_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn shift_playlist_item(&mut self, index: usize, by: isize, cx: &mut Context<Self>) {
+        if let Some(id) = self.playlist_open {
+            self.playlists.shift(self.playlists_tab, id, index, by);
+            self.playlists_changed(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_playlist_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.playlist_open {
+            self.playlists.remove(self.playlists_tab, id, index);
+            self.playlists_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// "Add to playlist…" on an item of the playlist open.
+    pub(super) fn open_picker_for_playlist_item(
+        &mut self,
+        index: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.playlist_open else {
+            return;
+        };
+        let items = match self.playlists_tab {
+            PlaylistKind::Music => self
+                .playlists
+                .music
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.items.get(index).cloned())
+                .map(|s| NewItems::Songs(vec![s])),
+            PlaylistKind::Videos => self
+                .playlists
+                .videos
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.items.get(index).cloned())
+                .map(|v| NewItems::Videos(vec![v])),
+        };
+        if let Some(items) = items {
+            self.open_playlist_picker(items, at, cx);
+        }
+    }
+
     /// Go to a section from the breadcrumbs: leaving a film, as the
     /// sidebar does for Home and Music (keeping its place).
     fn go_to_section(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
@@ -5285,6 +5906,27 @@ impl PlayerView {
                     Crumb::back(item.label(), |view, cx| view.close_show(cx)),
                     Crumb::back(tab, |view, cx| view.close_show(cx)),
                     Crumb::plain(show.name.clone()),
+                ],
+                None => vec![Crumb::plain(item.label()), Crumb::plain(tab)],
+            };
+        }
+        if item == SidebarItem::Playlists {
+            let tab = match self.playlists_tab {
+                PlaylistKind::Music => t!("playlists.music"),
+                PlaylistKind::Videos => t!("playlists.videos"),
+            };
+            let open = self
+                .playlist_open
+                .and_then(|id| self.playlists.name(self.playlists_tab, id));
+            return match open {
+                Some(name) => vec![
+                    Crumb::back(item.label(), |view, cx| {
+                        view.close_playlist(cx);
+                    }),
+                    Crumb::back(tab, |view, cx| {
+                        view.close_playlist(cx);
+                    }),
+                    Crumb::plain(name.to_string()),
                 ],
                 None => vec![Crumb::plain(item.label()), Crumb::plain(tab)],
             };
@@ -5603,9 +6245,8 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Pick a section in the sidebar rail. Home is the home page and Music
-    /// the music library: from a film, either stops it (keeping the place,
-    /// to carry on later). The others don't lead anywhere yet.
+    /// Pick a section in the sidebar rail. From a film, Home, Videos, Music
+    /// and Playlists stop it (keeping the place, to carry on later).
     pub(super) fn select_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
         // Music again, from an artist's page: back to the grid or list.
         let back = item == SidebarItem::Music && self.sidebar_item == item;
@@ -5617,6 +6258,11 @@ impl PlayerView {
             }
             self.scan_videos(cx);
         }
+        if item == SidebarItem::Playlists && self.sidebar_item == item {
+            // Playlists again, from a playlist: back to the list.
+            self.playlist_open = None;
+        }
+        self.playlist_confirm_delete = false;
         if item == SidebarItem::Recent {
             // Opened afresh: the tab with the latest item.
             self.recent_tab = None;
@@ -5625,7 +6271,7 @@ impl PlayerView {
         self.sidebar_item = item;
         let leaves_film = matches!(
             item,
-            SidebarItem::Home | SidebarItem::Music | SidebarItem::Videos
+            SidebarItem::Home | SidebarItem::Music | SidebarItem::Videos | SidebarItem::Playlists
         );
         if leaves_film && self.source.is_some() {
             self.save_session();
@@ -5692,6 +6338,9 @@ impl PlayerView {
             || self.unlock.is_some()
             || self.disc_picker.is_some()
             || self.add_key.is_some()
+            || self.playlist_picker.is_some()
+            || self.playlist_item_menu.is_some()
+            || self.playlist_name.is_some()
     }
 
     /// Close the topmost popover/dialog; `false` if none was open.
@@ -5702,6 +6351,12 @@ impl PlayerView {
             self.cancel_reset_settings(cx);
         } else if self.add_key.is_some() {
             self.close_add_key(cx);
+        } else if self.playlist_name.is_some() {
+            self.close_playlist_name(cx);
+        } else if self.playlist_picker.is_some() {
+            self.close_playlist_picker(cx);
+        } else if self.playlist_item_menu.is_some() {
+            self.close_playlist_item_menu(cx);
         } else if self.os_search.is_some() {
             self.close_opensubtitles(cx);
         } else if self.tag_editor.is_some() {
@@ -6014,6 +6669,9 @@ impl PlayerView {
     /// session.
     fn forget_history_of(&mut self, source: &Path) {
         self.recent.forget(|e| e.source == source);
+        if let Some(frame) = self.played_frames.remove(source) {
+            let _ = std::fs::remove_file(frame);
+        }
         if let Some(path) = &self.recent_path {
             self.recent.save(path);
         }
@@ -6374,6 +7032,7 @@ impl PlayerView {
     /// session, disc regions, song play counts and downloaded subtitles.
     pub(super) fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.recent.clear();
+        self.forget_frames(cx);
         self.disc_regions.clear();
         if let Some(path) = &self.disc_regions_path {
             self.disc_regions.save(path);
@@ -7219,6 +7878,7 @@ impl PlayerView {
                         title: self.video_name(&path),
                         path,
                         start: StartMode::FirstPlay,
+                        from_playlist: false,
                     })
                     .collect();
                 if play || self.source.is_none() {
@@ -7236,6 +7896,7 @@ impl PlayerView {
                             path: first,
                             start: StartMode::FirstPlay,
                             title,
+                            from_playlist: false,
                         },
                     );
                     self.video_queue.extend(rest);
@@ -7347,6 +8008,7 @@ impl PlayerView {
                         title: view.video_name(&path),
                         path,
                         start: StartMode::FirstPlay,
+                        from_playlist: false,
                     })
                     .collect();
                 view.choose_video(first, StartMode::FirstPlay, cx);
@@ -8368,6 +9030,9 @@ type MusicOrderKey = (MusicView, u8, usize, String, Option<u64>);
 pub(super) enum PlayChoice {
     Song(SongChoice),
     Video(VideoChoice),
+    /// From a playlist: the item chosen, then the rest of the playlist.
+    Songs(Vec<SongChoice>),
+    Videos(Vec<VideoChoice>),
 }
 
 impl PlayChoice {
@@ -8375,7 +9040,16 @@ impl PlayChoice {
         match self {
             Self::Song(song) => song.track.title.clone(),
             Self::Video(video) => video.title.clone(),
+            Self::Songs(songs) => songs
+                .first()
+                .map(|s| s.track.title.clone())
+                .unwrap_or_default(),
+            Self::Videos(videos) => videos.first().map(|v| v.title.clone()).unwrap_or_default(),
         }
+    }
+
+    fn is_song(&self) -> bool {
+        matches!(self, Self::Song(_) | Self::Songs(_))
     }
 }
 
@@ -8385,6 +9059,8 @@ pub(super) struct VideoChoice {
     pub start: StartMode,
     /// What the queue and prompts call it.
     pub title: String,
+    /// Queued as the rest of a playlist.
+    pub from_playlist: bool,
 }
 
 impl VideoChoice {
@@ -8397,6 +9073,7 @@ impl VideoChoice {
                 _ => None,
             },
             top_menu: self.start == StartMode::TopMenu,
+            from_playlist: self.from_playlist,
         }
     }
 
@@ -8410,12 +9087,13 @@ impl VideoChoice {
             path: saved.path,
             start,
             title: saved.title,
+            from_playlist: saved.from_playlist,
         }
     }
 }
 
 impl SongChoice {
-    fn to_saved(&self) -> SavedSong {
+    pub(super) fn to_saved(&self) -> SavedSong {
         SavedSong {
             path: self.track.path.clone(),
             title: self.track.title.clone(),
@@ -8695,6 +9373,7 @@ impl Render for PlayerView {
                 if !this.close_topmost(cx)
                     && !this.leave_fullscreen(window, cx)
                     && !this.close_artist(cx)
+                    && !this.close_playlist(cx)
                 {
                     this.stop_by_user(cx);
                 }
@@ -8718,8 +9397,11 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ColorYellow, _, _| this.key(Key::Yellow)))
             .on_action(cx.listener(|this, _: &ColorBlue, _, _| this.key(Key::Blue)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if !this.close_topmost(cx) && !this.leave_fullscreen(window, cx) {
-                    this.close_artist(cx);
+                if !this.close_topmost(cx)
+                    && !this.leave_fullscreen(window, cx)
+                    && !this.close_artist(cx)
+                {
+                    this.close_playlist(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SkipBackMicro, _, cx| {
@@ -8753,8 +9435,8 @@ impl Render for PlayerView {
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|view, _, _, cx| {
-                    if !view.overlay_open() {
-                        view.close_artist(cx);
+                    if !view.overlay_open() && !view.close_artist(cx) {
+                        view.close_playlist(cx);
                     }
                 }),
             )
@@ -8820,6 +9502,22 @@ impl Render for PlayerView {
                                             )
                                         } else if self.sidebar_item == SidebarItem::Recent {
                                             d.child(recent::page(self.recent_model(), cx))
+                                        } else if self.sidebar_item == SidebarItem::Playlists {
+                                            let model = playlist_ui::PageModel {
+                                                tab: self.playlists_tab,
+                                                lists: &self.playlists,
+                                                open: self.playlist_open,
+                                                playing: self
+                                                    .song_path()
+                                                    .or(self.source.as_deref()),
+                                                menu_for: self
+                                                    .playlist_item_menu
+                                                    .as_ref()
+                                                    .map(|m| m.index),
+                                                confirm_delete: self.playlist_confirm_delete,
+                                                frames: &self.played_frames,
+                                            };
+                                            d.child(playlist_ui::page(model, cx))
                                         } else if self.sidebar_item == SidebarItem::Videos {
                                             d.child(videos::page(self.videos_model(window), cx))
                                         } else {
@@ -8991,6 +9689,7 @@ impl Render for PlayerView {
                 let model = SongMenuModel {
                     can_play: self.source.is_none(),
                     more_after: self.album_from(&menu.song, false).len() > 1,
+                    album_has_more: self.whole_album(&menu.song).len() > 1,
                     plays: self
                         .play_stats
                         .get(&menu.song.artist, &menu.song.album, &menu.song.track.title)
@@ -9048,9 +9747,10 @@ impl Render for PlayerView {
                 d.child(drop_prompt::dialog(prompt, cx))
             })
             .when_some(self.play_prompt.as_ref(), |d, choice| {
-                let playing = match choice {
-                    PlayChoice::Song(_) => self.song.as_ref().map(|s| s.track.title.clone()),
-                    PlayChoice::Video(_) => self.source.is_some().then(|| self.now_playing_title()),
+                let playing = if choice.is_song() {
+                    self.song.as_ref().map(|s| s.track.title.clone())
+                } else {
+                    self.source.is_some().then(|| self.now_playing_title())
                 };
                 d.child(play_prompt::dialog(choice, playing, cx))
             })
@@ -9071,6 +9771,46 @@ impl Render for PlayerView {
             })
             .when_some(self.add_key.as_ref(), |d, state| {
                 d.child(add_key::dialog(state, cx))
+            })
+            .when_some(self.playlist_picker.as_ref(), |d, picker| {
+                d.child(
+                    overlay::backdrop(
+                        "playlist-picker-backdrop",
+                        false,
+                        |view, cx| view.close_playlist_picker(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_playlist_picker(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(playlist_ui::picker(picker, &self.playlists, cx))
+            })
+            .when_some(self.playlist_item_menu.as_ref(), |d, menu| {
+                let count = self.open_playlist_len();
+                d.child(
+                    overlay::backdrop(
+                        "playlist-item-menu-backdrop",
+                        false,
+                        |view, cx| view.close_playlist_item_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_playlist_item_menu(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(playlist_ui::item_menu(menu, count, cx))
+            })
+            .when_some(self.playlist_name.as_ref(), |d, state| {
+                d.child(playlist_ui::name_dialog(state, cx))
             })
     }
 }
@@ -9235,6 +9975,7 @@ mod tests {
                 path: "/films/heat".into(),
                 start,
                 title: "Heat".into(),
+                from_playlist: false,
             };
             let back = VideoChoice::from_saved(video.to_saved());
             assert_eq!(

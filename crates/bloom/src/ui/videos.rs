@@ -70,6 +70,9 @@ pub(super) struct VideosModel {
     pub scanning: bool,
     pub no_folders: bool,
     pub progress: HashMap<PathBuf, Progress>,
+    /// Frames from played files with no picture of their own
+    /// ([`crate::video_frames`]).
+    pub frames: HashMap<PathBuf, PathBuf>,
     /// The tab's films or shows to show, in order (indexes into
     /// `library.films` or `library.shows`).
     pub order: Vec<usize>,
@@ -352,7 +355,8 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
                 .filter_map(|&i| Some((i, library.films.get(i)?)))
                 .map(|(i, film)| {
                     let progress = model.progress.get(&film.path).copied().unwrap_or_default();
-                    film_item(i, film, progress, model.layout, cx)
+                    let frame = model.frames.get(&film.path).cloned();
+                    film_item(i, film, progress, frame, model.layout, cx)
                 })
                 .collect(),
             VideosTab::Tv => model
@@ -604,6 +608,7 @@ fn film_item(
     i: usize,
     film: &Film,
     progress: Progress,
+    frame: Option<PathBuf>,
     layout: MusicLayout,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
@@ -628,7 +633,7 @@ fn film_item(
         MusicLayout::Grid => tile(
             ("videos-film", i),
             picture(
-                film.poster.clone(),
+                film.poster.clone().or_else(|| frame.clone()),
                 POSTER_W,
                 POSTER_H,
                 40.,
@@ -654,7 +659,7 @@ fn film_item(
             row(
                 ("videos-film", i),
                 picture(
-                    film.poster.clone(),
+                    film.poster.clone().or(frame),
                     LIST_POSTER_H / 1.5,
                     LIST_POSTER_H,
                     16.,
@@ -954,7 +959,10 @@ fn episode_row(
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
         .child(picture(
-            episode.still.clone(),
+            episode
+                .still
+                .clone()
+                .or_else(|| model.frames.get(&episode.path).cloned()),
             STILL_W,
             STILL_W * 9. / 16.,
             24.,
@@ -982,7 +990,17 @@ fn episode_row(
                         .child(o)
                 })),
         )
-        .on_click(cx.listener(move |view, _, _, cx| view.play_video_file(path.clone(), resume, cx)))
+        .on_click({
+            let path = path.clone();
+            cx.listener(move |view, _, _, cx| view.play_video_file(path.clone(), resume, cx))
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.open_episode_menu(path.clone(), ev.position, cx);
+            }),
+        )
         .into_any_element()
 }
 

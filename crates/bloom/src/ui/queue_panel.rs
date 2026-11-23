@@ -262,7 +262,7 @@ pub(super) fn popover(
 
 /// How long the queue lasts: "1 h 23 min", "23 min" (to the nearest
 /// minute, and at least one).
-fn length(ms: u64) -> String {
+pub(super) fn length(ms: u64) -> String {
     let minutes = ms.div_ceil(30_000) / 2;
     let minutes = minutes.max(1);
     if minutes >= 60 {

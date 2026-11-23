@@ -1730,3 +1730,73 @@ tags.save:
   en-GB: "Save"
 tags.saved:
   en-GB: "Tags saved: %{title}"
+playlists.music:
+  en-GB: "Music"
+playlists.videos:
+  en-GB: "Videos"
+playlists.playlist:
+  en-GB: "Playlist"
+playlists.new:
+  en-GB: "New playlist"
+playlists.new_ellipsis:
+  en-GB: "New playlist…"
+playlists.new_title:
+  en-GB: "New playlist"
+playlists.rename_title:
+  en-GB: "Rename playlist"
+playlists.name_hint:
+  en-GB: "Playlist name"
+playlists.create:
+  en-GB: "Create"
+playlists.save:
+  en-GB: "Save"
+playlists.cancel:
+  en-GB: "Cancel"
+playlists.play:
+  en-GB: "Play"
+playlists.rename:
+  en-GB: "Rename"
+playlists.delete:
+  en-GB: "Delete"
+playlists.delete_sure:
+  en-GB: "Delete this playlist? Its songs and videos stay in your library."
+playlists.none_music:
+  en-GB: "No music playlists yet. Right-click a song and choose Add to playlist, or make one here."
+playlists.none_videos:
+  en-GB: "No video playlists yet. Right-click a film, show or episode and choose Add to playlist, or make one here."
+playlists.empty_music:
+  en-GB: "This playlist is empty. Right-click a song and choose Add to playlist."
+playlists.empty_videos:
+  en-GB: "This playlist is empty. Right-click a film, show or episode and choose Add to playlist."
+playlists.song_detail:
+  en-GB: "%{artist} · %{album}"
+playlists.songs.one:
+  en-GB: "%{count} song"
+playlists.songs.other:
+  en-GB: "%{count} songs"
+playlists.videos.one:
+  en-GB: "%{count} video"
+playlists.videos.other:
+  en-GB: "%{count} videos"
+playlists.add_to:
+  en-GB: "Add to playlist"
+playlists.add_to_ellipsis:
+  en-GB: "Add to playlist…"
+playlists.add_album_ellipsis:
+  en-GB: "Add album to playlist…"
+playlists.play_from_here:
+  en-GB: "Play from here"
+playlists.move_up:
+  en-GB: "Move up"
+playlists.move_down:
+  en-GB: "Move down"
+playlists.remove:
+  en-GB: "Remove from playlist"
+playlists.added:
+  en-GB: "Added to %{name}"
+playlists.added_n:
+  en-GB: "Added %{count} to %{name}"
+playlists.already_in:
+  en-GB: "Already in %{name}"
+playlists.missing:
+  en-GB: "Nothing in this playlist can be found: its files may have moved."

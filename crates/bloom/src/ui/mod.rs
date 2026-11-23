@@ -22,6 +22,7 @@ mod overlay;
 mod pip;
 mod play_prompt;
 mod player;
+mod playlists;
 mod previews;
 mod queue_panel;
 mod quick_menu;

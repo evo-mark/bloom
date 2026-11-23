@@ -138,10 +138,29 @@ impl FileThumbnails {
         })
     }
 
+    /// How long the file is, if it says.
+    pub fn duration(&self) -> Option<std::time::Duration> {
+        let us = self.input.duration();
+        (us > 0).then(|| std::time::Duration::from_micros(us.unsigned_abs()))
+    }
+
     /// The key frame at or before `time` (from the start of the file),
     /// `width` pixels wide.
     pub fn grab(&mut self, time: std::time::Duration, width: u32) -> Option<VideoFrame> {
         let ts = self.start_us + i64::try_from(time.as_micros()).ok()?;
+        if let Some(frame) = self.grab_at(ts, width) {
+            return Some(frame);
+        }
+        // Some streams (broadcast recordings) have hardly any key frames,
+        // starting each run of pictures at a recovery point instead:
+        // decode everything, and take the first whole picture.
+        self.decoder.skip_frame(Discard::Default);
+        let frame = self.grab_at(ts, width);
+        self.decoder.skip_frame(Discard::NonKey);
+        frame
+    }
+
+    fn grab_at(&mut self, ts: i64, width: u32) -> Option<VideoFrame> {
         self.input.seek(ts, ..ts + 1).ok()?;
         self.decoder.flush();
         first_frame(

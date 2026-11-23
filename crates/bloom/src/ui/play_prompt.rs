@@ -49,8 +49,8 @@ pub(super) fn dialog(
         .child(play);
 
     let title = match choice {
-        PlayChoice::Song(_) => t!("play_prompt.title_song"),
-        PlayChoice::Video(_) => t!("play_prompt.title_video"),
+        PlayChoice::Song(_) | PlayChoice::Songs(_) => t!("play_prompt.title_song"),
+        PlayChoice::Video(_) | PlayChoice::Videos(_) => t!("play_prompt.title_video"),
     };
     let detail: Option<SharedString> =
         playing.map(|title| t!("play_prompt.detail", title = title).into());

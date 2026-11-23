@@ -1,6 +1,6 @@
 //! The sidebar rail: a full-height column of sections (Home, Videos, …)
 //! down the left of the window, opened and closed by the header's sidebar
-//! toggle. Home and Music lead somewhere; the others don't yet.
+//! toggle.
 
 use gpui::{Context, div, prelude::*, px, svg};
 use rust_i18n::t;

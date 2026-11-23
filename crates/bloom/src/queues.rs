@@ -55,6 +55,9 @@ pub struct SavedVideo {
     /// Straight to the top menu.
     #[serde(default)]
     pub top_menu: bool,
+    /// Queued as the rest of a playlist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_playlist: bool,
 }
 
 impl SavedQueues {
@@ -149,6 +152,7 @@ mod tests {
                 title: "Film".into(),
                 title_number: None,
                 top_menu: false,
+                from_playlist: true,
             }],
         };
         let path = dir.join("queues.json");
