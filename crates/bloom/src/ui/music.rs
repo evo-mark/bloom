@@ -16,11 +16,12 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle,
     ScrollStrategy, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
-    img, percentage, point, prelude::*, px, size, svg, uniform_list,
+    percentage, point, prelude::*, px, size, svg, uniform_list,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
 use super::settings::select_sized;
@@ -1272,7 +1273,7 @@ fn art(image: Option<&Path>, size: f32, round: bool, stand_in: &'static str) -> 
     match image {
         Some(path) => frame.child(
             // Clipping is rectangular: the image rounds its own corners.
-            img(path.to_path_buf())
+            cached_img(path.to_path_buf())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .map(|i| {

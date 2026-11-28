@@ -7,11 +7,12 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, FocusHandle, KeyDownEvent, ObjectFit, Pixels, Point, SharedString, anchored, deferred,
-    div, img, prelude::*, px,
+    div, prelude::*, px,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::playlists::NewItems;
 use super::theme::colors;
@@ -294,7 +295,7 @@ pub(super) fn dialog(
                 .rounded_sm()
                 .overflow_hidden()
                 .bg(colors().field)
-                .children(shown.map(|p| img(p).size_full().object_fit(ObjectFit::Cover))),
+                .children(shown.map(|p| cached_img(p).size_full().object_fit(ObjectFit::Cover))),
         )
         .child(
             div()

@@ -40,8 +40,15 @@ use crate::decode::to_90k;
 const AHEAD: Duration = Duration::from_millis(500);
 /// How much of the next song is decoded before it's needed.
 const PREPARED: Duration = Duration::from_secs(2);
-/// How long the decoder waits for a command while it has nothing to do.
+/// The shortest the decoder waits for a command while it has nothing to
+/// do (while the next song's being got ready, it looks this often).
 const IDLE: Duration = Duration::from_millis(10);
+/// The longest it waits: paused, or with nothing left to decode.
+const MOST_IDLE: Duration = Duration::from_millis(250);
+/// With its buffer full, it waits until this much has played out, then
+/// decodes it again in one go (rather than a little every few
+/// milliseconds; paused, it never plays out, so it waits [`MOST_IDLE`]).
+const REFILL: Duration = Duration::from_millis(150);
 
 /// Identifies one song within a player: the first is 0, each one asked to
 /// follow gets the next number.
@@ -450,7 +457,7 @@ impl<'a> Decoder<'a> {
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 }
             } else {
-                match commands.recv_timeout(IDLE) {
+                match commands.recv_timeout(self.idle_wait()) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -475,6 +482,20 @@ impl<'a> Decoder<'a> {
             if self.queue.buffered() < AHEAD {
                 self.decode_some();
             }
+        }
+    }
+
+    /// How long to wait for a command with nothing to decode.
+    fn idle_wait(&self) -> Duration {
+        if self.preparing.is_some() {
+            IDLE
+        } else if self.at_end {
+            MOST_IDLE
+        } else {
+            self.queue
+                .buffered()
+                .saturating_sub(AHEAD - REFILL)
+                .clamp(IDLE, MOST_IDLE)
         }
     }
 

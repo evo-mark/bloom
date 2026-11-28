@@ -7,10 +7,15 @@
 //! before they lifted is how fast the scroll carries on; it then slows
 //! exponentially. Wheels (whole lines) never fling.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use gpui::{Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+use gpui::{
+    Context, Div, Global, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle,
+    Stateful, TouchPhase, point, prelude::*, px,
+};
+
+use super::PlayerView;
 
 /// Only movement this recent counts towards the speed at release.
 const WINDOW: Duration = Duration::from_millis(100);
@@ -116,6 +121,115 @@ impl Inertia {
             self.fling = None;
         }
         Some(moved)
+    }
+}
+
+/// The scrolled pages, lists and dialogs that fling (beyond the Music and
+/// Videos pages and the queue, which keep their own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ScrollArea {
+    Home,
+    Recent,
+    Playlists,
+    Playlist,
+    PlaylistPicker,
+    SettingsSidebar,
+    SettingsPage,
+    SettingsOptions,
+    Shortcuts,
+    About,
+    Discs,
+    OpenSubtitles,
+    AudioTracks,
+    SubtitleTracks,
+}
+
+impl ScrollArea {
+    /// Drawn as part of the page (by its own view, which isn't redrawn
+    /// with everything else), rather than over it.
+    fn on_page(self) -> bool {
+        matches!(
+            self,
+            Self::Home | Self::Recent | Self::Playlists | Self::Playlist
+        )
+    }
+}
+
+/// Each area drawn, its scroll position and its fling. An area not drawn
+/// in a frame is forgotten, so it opens at the top next time, as before.
+#[derive(Default)]
+pub(super) struct Scrollers {
+    areas: HashMap<ScrollArea, Scroller>,
+}
+
+#[derive(Default)]
+struct Scroller {
+    handle: ScrollHandle,
+    inertia: Inertia,
+    /// Drawn in this frame.
+    drawn: bool,
+}
+
+impl Global for Scrollers {}
+
+impl Scrollers {
+    /// `area`'s scroll position, for this frame.
+    fn handle(&mut self, area: ScrollArea) -> ScrollHandle {
+        let scroller = self.areas.entry(area).or_default();
+        scroller.drawn = true;
+        scroller.handle.clone()
+    }
+
+    /// A scroll over `area`. True if it set off a fling.
+    fn scrolled(&mut self, area: ScrollArea, ev: &ScrollEvent) -> bool {
+        self.areas
+            .get_mut(&area)
+            .is_some_and(|s| s.inertia.scroll(ev, Instant::now()))
+    }
+
+    fn stop(&mut self, area: ScrollArea) {
+        if let Some(s) = self.areas.get_mut(&area) {
+            s.inertia.stop();
+        }
+    }
+
+    /// Before the page (`page`) or what's drawn over it is drawn again:
+    /// forget its areas not drawn last time, and move their flings on.
+    /// True while one's still going.
+    pub fn end_frame(&mut self, page: bool) -> bool {
+        self.areas
+            .retain(|area, s| area.on_page() != page || std::mem::take(&mut s.drawn));
+        let now = Instant::now();
+        let mut flinging = false;
+        for (_, scroller) in self.areas.iter_mut().filter(|(a, _)| a.on_page() == page) {
+            if scroller.inertia.flinging() {
+                flinging |= scroller.inertia.fling(&scroller.handle, now);
+            }
+        }
+        flinging
+    }
+}
+
+/// Inertial scrolling for a scrolled element (Settings → Controls → Mouse
+/// → "Inertial scrolling").
+pub(super) trait Inertial {
+    fn inertial(self, area: ScrollArea, cx: &mut Context<PlayerView>) -> Self;
+}
+
+impl Inertial for Stateful<Div> {
+    fn inertial(self, area: ScrollArea, cx: &mut Context<PlayerView>) -> Self {
+        let handle = cx.default_global::<Scrollers>().handle(area);
+        self.track_scroll(&handle)
+            .on_scroll(cx.listener(move |view, ev: &ScrollEvent, _, cx| {
+                if view.inertial_scrolling() && cx.default_global::<Scrollers>().scrolled(area, ev)
+                {
+                    cx.notify();
+                }
+            }))
+            // A press catches a fling.
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.default_global::<Scrollers>().stop(area);
+            })
     }
 }
 
@@ -259,6 +373,29 @@ mod tests {
         };
         let (smooth, choppy) = (run(8), run(50));
         assert!((smooth - choppy).abs() < 30., "{smooth} vs {choppy}");
+    }
+
+    #[test]
+    fn areas_not_drawn_are_forgotten() {
+        let mut scrollers = Scrollers::default();
+        let at = point(px(0.), px(-120.));
+        scrollers.handle(ScrollArea::Recent).set_offset(at);
+        scrollers.handle(ScrollArea::Playlist);
+        scrollers.handle(ScrollArea::About);
+        assert!(!scrollers.end_frame(true));
+        // Drawn again: where it was; the other wasn't, so it's gone.
+        assert_eq!(scrollers.handle(ScrollArea::Recent).offset(), at);
+        scrollers.end_frame(true);
+        assert!(scrollers.areas.contains_key(&ScrollArea::Recent));
+        assert!(!scrollers.areas.contains_key(&ScrollArea::Playlist));
+        // Not drawn for a frame: forgotten (opens at the top next time).
+        scrollers.end_frame(true);
+        assert!(!scrollers.areas.contains_key(&ScrollArea::Recent));
+        // What's over the page is kept until it's drawn without it.
+        assert!(scrollers.areas.contains_key(&ScrollArea::About));
+        scrollers.end_frame(false);
+        scrollers.end_frame(false);
+        assert!(scrollers.areas.is_empty());
     }
 
     #[test]

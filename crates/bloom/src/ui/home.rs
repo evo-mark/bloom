@@ -13,6 +13,8 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
+use super::inertia::{Inertial, ScrollArea};
 use super::key_toast;
 use super::recent::{self, RecentTab, SongItem, VideoItem};
 use super::sidebar::SidebarItem;
@@ -172,6 +174,7 @@ pub(super) fn page(model: HomeModel, cx: &mut Context<PlayerView>) -> AnyElement
         .id("home")
         .size_full()
         .overflow_y_scroll()
+        .inertial(ScrollArea::Home, cx)
         .child(
             div()
                 .w_full()
@@ -198,6 +201,7 @@ fn welcome(model: &HomeModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .id("home")
         .size_full()
         .overflow_y_scroll()
+        .inertial(ScrollArea::Home, cx)
         .flex()
         .flex_col()
         .items_center()
@@ -480,7 +484,7 @@ fn listening_card(listening: &ListeningSummary, cx: &mut Context<PlayerView>) ->
     let top = listening.top_artist.as_ref().map(|artist| {
         let picture = match &artist.picture {
             Some(path) => div().flex_none().size(px(40.)).child(
-                gpui::img(path.clone())
+                cached_img(path.clone())
                     .size(px(40.))
                     .rounded_full()
                     .object_fit(gpui::ObjectFit::Cover),

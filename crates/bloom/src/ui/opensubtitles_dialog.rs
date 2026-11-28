@@ -5,6 +5,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, Task, div, prelude:
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::inertia::{Inertial, ScrollArea};
 use super::media_menu::language_name;
 use super::overlay::{backdrop, card, close_button};
 use super::theme::colors;
@@ -256,6 +257,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .inertial(ScrollArea::OpenSubtitles, cx)
                     .flex()
                     .flex_col()
                     .mx_4()

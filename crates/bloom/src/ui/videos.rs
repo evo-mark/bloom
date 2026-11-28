@@ -3,17 +3,20 @@
 //! shows, each opening to its seasons and episodes.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bloom_engine::PlaybackPosition;
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, ObjectFit, ScrollEvent, SharedString, div,
-    img, prelude::*, px, relative, svg,
+    AnyElement, App, Context, MouseButton, MouseDownEvent, ObjectFit, ScrollEvent, SharedString,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, relative, svg, uniform_list,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
 use super::settings::select_sized;
@@ -35,7 +38,11 @@ const PAD: f32 = 24.;
 const POSTER_W: f32 = 150.;
 const POSTER_H: f32 = POSTER_W * 1.5;
 const TILE_GAP: f32 = 24.;
+/// A grid row: poster, two lines of text, gap.
+const GRID_ROW_H: f32 = POSTER_H + 72.;
 const LIST_POSTER_H: f32 = 60.;
+/// A list row: its picture and padding.
+const LIST_ROW_H: f32 = LIST_POSTER_H + 16.;
 const HERO_W: f32 = 160.;
 const STILL_W: f32 = 176.;
 /// Where credit for the information goes.
@@ -89,7 +96,9 @@ pub(super) struct VideosModel {
     pub search: SharedString,
     pub search_focus: gpui::FocusHandle,
     pub search_focused: bool,
-    pub scroll: gpui::ScrollHandle,
+    pub scroll: UniformListScrollHandle,
+    /// The page's width (for how many posters fit across).
+    pub width: f32,
     /// A show's page.
     pub show_scroll: gpui::ScrollHandle,
 }
@@ -347,47 +356,7 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
         };
         empty(message, None, cx)
     } else {
-        let library = &model.library;
-        let items: Vec<AnyElement> = match model.tab {
-            VideosTab::Films => model
-                .order
-                .iter()
-                .filter_map(|&i| Some((i, library.films.get(i)?)))
-                .map(|(i, film)| {
-                    let progress = model.progress.get(&film.path).copied().unwrap_or_default();
-                    let frame = model.frames.get(&film.path).cloned();
-                    film_item(i, film, progress, frame, model.layout, cx)
-                })
-                .collect(),
-            VideosTab::Tv => model
-                .order
-                .iter()
-                .filter_map(|&i| Some((i, library.shows.get(i)?)))
-                .map(|(i, show)| show_item(i, show, model.hits.get(&i), model.layout, cx))
-                .collect(),
-        };
-        div()
-            .id("videos-items")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&model.scroll)
-            .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.videos_scrolled(ev, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, _, _| view.stop_videos_fling()),
-            )
-            .child(
-                div()
-                    .px(px(PAD))
-                    .pb_6()
-                    .map(|d| match model.layout {
-                        MusicLayout::Grid => d.flex().flex_wrap().content_start().gap(px(TILE_GAP)),
-                        MusicLayout::List => d.flex().flex_col(),
-                    })
-                    .children(items),
-            )
-            .when(model.library.from_tvdb, |d| d.child(credit(cx)))
-            .into_any_element()
+        items(model, cx)
     };
 
     div()
@@ -398,6 +367,96 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
         .child(header)
         .child(div().flex_1().min_h(px(0.)).child(body))
         .into_any_element()
+}
+
+/// Number of poster columns that fit in `width`.
+fn columns(width: f32) -> usize {
+    (((width - 2. * PAD + TILE_GAP) / (POSTER_W + TILE_GAP)).floor() as usize).max(1)
+}
+
+/// The tab's films or shows, as a grid or a list: only the rows on screen
+/// are made, so a big library scrolls smoothly.
+fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let player = cx.entity().downgrade();
+    let VideosModel {
+        library,
+        tab,
+        layout,
+        progress,
+        frames,
+        order,
+        hits,
+        scroll,
+        width,
+        ..
+    } = model;
+    let per_row = match layout {
+        MusicLayout::Grid => columns(width),
+        MusicLayout::List => 1,
+    };
+    let lines = order.len().div_ceil(per_row);
+    // TheTVDB's credit, after them all.
+    let credit_line = library.from_tvdb.then_some(lines);
+    let (progress, frames, hits) = (Rc::new(progress), Rc::new(frames), Rc::new(hits));
+    uniform_list(
+        "videos-items",
+        lines + usize::from(credit_line.is_some()),
+        move |range: Range<usize>, _, _| {
+            range
+                .map(|line| {
+                    let row = div()
+                        .w_full()
+                        .px(px(PAD))
+                        .flex()
+                        .items_start()
+                        .gap(px(TILE_GAP))
+                        .h(px(match layout {
+                            MusicLayout::Grid => GRID_ROW_H,
+                            MusicLayout::List => LIST_ROW_H,
+                        }));
+                    if Some(line) == credit_line {
+                        return row.justify_center().child(credit());
+                    }
+                    let start = line * per_row;
+                    let end = (start + per_row).min(order.len());
+                    let row_items = order[start..end].iter().filter_map(|&i| match tab {
+                        VideosTab::Films => {
+                            let film = library.films.get(i)?;
+                            let progress = progress.get(&film.path).copied().unwrap_or_default();
+                            let frame = frames.get(&film.path).cloned();
+                            Some(film_item(i, film, progress, frame, layout, &player))
+                        }
+                        VideosTab::Tv => {
+                            let show = library.shows.get(i)?;
+                            Some(show_item(i, show, hits.get(&i), layout, &player))
+                        }
+                    });
+                    row.children(row_items)
+                })
+                .collect()
+        },
+    )
+    .track_scroll(&scroll)
+    .size_full()
+    .pb_6()
+    .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| view.videos_scrolled(ev, cx)))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|view, _, _, _| view.stop_videos_fling()),
+    )
+    .into_any_element()
+}
+
+/// A handler (for an item drawn in a virtual list, outside the player's
+/// own drawing) that calls `f` on the player.
+fn on_player<E: 'static>(
+    player: &WeakEntity<PlayerView>,
+    f: impl Fn(&mut PlayerView, &E, &mut Context<PlayerView>) + 'static,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+    let player = player.clone();
+    move |ev, _, cx| {
+        let _ = player.update(cx, |view, cx| f(view, ev, cx));
+    }
 }
 
 /// Films and TV, with how many of each.
@@ -470,7 +529,7 @@ fn empty(
 }
 
 /// "Information and pictures from TheTVDB", as TheTVDB asks.
-fn credit(cx: &mut Context<PlayerView>) -> impl IntoElement {
+fn credit() -> impl IntoElement {
     div().flex().justify_center().pb_6().child(
         div()
             .id("videos-credit")
@@ -479,7 +538,7 @@ fn credit(cx: &mut Context<PlayerView>) -> impl IntoElement {
             .cursor_pointer()
             .hover(|s| s.text_color(colors().muted))
             .child(t!("videos.credit"))
-            .on_click(cx.listener(|_, _, _, cx| cx.open_url(TVDB_URL))),
+            .on_click(|_, _, cx| cx.open_url(TVDB_URL)),
     )
 }
 
@@ -504,7 +563,7 @@ fn picture(
         .items_center()
         .justify_center()
         .map(|d| match image {
-            Some(path) => d.child(img(path).size_full().object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(cached_img(path).size_full().object_fit(ObjectFit::Cover)),
             None => d.child(
                 svg()
                     .path("icons/film.svg")
@@ -610,21 +669,23 @@ fn film_item(
     progress: Progress,
     frame: Option<PathBuf>,
     layout: MusicLayout,
-    cx: &mut Context<PlayerView>,
+    player: &WeakEntity<PlayerView>,
 ) -> AnyElement {
     let year = film.year.map(|y| y.to_string()).unwrap_or_default();
     let path = film.path.clone();
     let resume = progress.resume;
-    let open = cx.listener(move |view, _, _, cx| view.play_video_file(path.clone(), resume, cx));
+    let open = on_player(player, move |view, _, cx| {
+        view.play_video_file(path.clone(), resume, cx)
+    });
     let name = match &film.edition {
         Some(edition) => format!("{} · {edition}", film.title),
         None => film.title.clone(),
     };
     // Its details, after resting on it a moment.
-    let card = video_card::tooltip(cx.entity().downgrade(), Target::Film(film.path.clone()));
+    let card = video_card::tooltip(player.clone(), Target::Film(film.path.clone()));
     let menu = {
         let (target, name) = (Target::Film(film.path.clone()), name.clone());
-        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+        on_player(player, move |view, ev: &MouseDownEvent, cx| {
             cx.stop_propagation();
             view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
         })
@@ -676,6 +737,7 @@ fn film_item(
         }
     };
     div()
+        .when(layout == MusicLayout::List, |d| d.flex_1().min_w(px(0.)))
         .on_mouse_down(MouseButton::Right, menu)
         .child(item)
         .into_any_element()
@@ -704,23 +766,20 @@ fn show_item(
     show: &Show,
     hit: Option<&EpisodeHit>,
     layout: MusicLayout,
-    cx: &mut Context<PlayerView>,
+    player: &WeakEntity<PlayerView>,
 ) -> AnyElement {
     let key = show.key.clone();
     // Found by an episode: open at its season.
     let season = hit.map(|h| h.season);
-    let open = cx.listener(move |view, _, _, cx| view.open_show_at(key.clone(), season, cx));
+    let open = on_player(player, move |view, _, cx| {
+        view.open_show_at(key.clone(), season, cx)
+    });
     // The episode found, in place of the season count.
     let detail = hit.map_or_else(|| show_detail(show), |h| h.label.clone());
-    let card = || {
-        video_card::tooltip(
-            cx.entity().downgrade(),
-            Target::Show(show.override_key.clone()),
-        )
-    };
+    let card = || video_card::tooltip(player.clone(), Target::Show(show.override_key.clone()));
     let menu = {
         let (target, name) = (Target::Show(show.override_key.clone()), show.name.clone());
-        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+        on_player(player, move |view, ev: &MouseDownEvent, cx| {
             cx.stop_propagation();
             view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
         })
@@ -764,6 +823,7 @@ fn show_item(
         .into_any_element(),
     };
     div()
+        .when(layout == MusicLayout::List, |d| d.flex_1().min_w(px(0.)))
         .on_mouse_down(MouseButton::Right, menu)
         .child(item)
         .into_any_element()
@@ -911,7 +971,7 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
                         .children(chips)
                         .children(list),
                 )
-                .when(model.library.from_tvdb, |d| d.child(credit(cx))),
+                .when(model.library.from_tvdb, |d| d.child(credit())),
         )
         .into_any_element()
 }

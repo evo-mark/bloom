@@ -7,6 +7,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, div, prelude::*, px
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::inertia::{Inertial, ScrollArea};
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::shortcuts::{Group, SHORTCUTS, key_caps};
 use super::theme::colors;
@@ -50,6 +51,7 @@ pub(super) fn dialog(
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
+        .inertial(ScrollArea::Shortcuts, cx)
         .flex()
         .flex_col()
         .gap_4()

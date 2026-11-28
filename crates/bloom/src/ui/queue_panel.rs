@@ -8,12 +8,13 @@ use std::time::Instant;
 
 use gpui::{
     Anchor, AnyElement, Context, Div, ElementId, ObjectFit, ScrollEvent, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, anchored, deferred, div, img, point, prelude::*, px, svg,
+    UniformListScrollHandle, WeakEntity, anchored, deferred, div, point, prelude::*, px, svg,
     uniform_list,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::overlay::card;
 use super::theme::colors;
@@ -288,7 +289,7 @@ fn label(text: SharedString) -> Div {
 fn entry_row(entry: &QueueEntry, icon: &'static str, playing: bool) -> Div {
     let art = match &entry.cover {
         Some(cover) => div().flex_none().size(px(ART)).child(
-            img(cover.clone())
+            cached_img(cover.clone())
                 .size(px(ART))
                 .rounded_sm()
                 .object_fit(ObjectFit::Cover),

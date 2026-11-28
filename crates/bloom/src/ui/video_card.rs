@@ -9,11 +9,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, IntoElement, ObjectFit, Render, SharedString, WeakEntity, Window, div, img,
+    App, Context, IntoElement, ObjectFit, Render, SharedString, WeakEntity, Window, div,
     prelude::*, px, svg,
 };
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::theme::colors;
 use super::video_details::Target;
 
@@ -68,7 +69,11 @@ impl Render for CardView {
             .items_center()
             .justify_center()
             .map(|d| match &card.poster {
-                Some(path) => d.child(img(path.clone()).size_full().object_fit(ObjectFit::Cover)),
+                Some(path) => d.child(
+                    cached_img(path.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
                 None => d.child(
                     svg()
                         .path("icons/film.svg")

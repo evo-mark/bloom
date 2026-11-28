@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, SharedString, Stateful, anchored, deferred, div, img, prelude::*, px,
-    svg,
+    ObjectFit, Pixels, Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
+use super::inertia::{Inertial, ScrollArea};
 use super::music::duration;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::queue_panel::length;
@@ -281,11 +282,23 @@ impl Row {
 struct Summary {
     id: u64,
     name: String,
+    count: usize,
+    /// Songs' lengths, added up.
+    length_ms: u64,
+    /// The first picture among its items, and whether it's wide.
+    picture: (Option<PathBuf>, bool),
+    /// Its items, only for the playlist open (it's redrawn often while a
+    /// song plays: no copying every item of every playlist each time).
     rows: Vec<Row>,
 }
 
 impl Summary {
-    fn all(lists: &Playlists, kind: PlaylistKind, frames: &HashMap<PathBuf, PathBuf>) -> Vec<Self> {
+    fn all(
+        lists: &Playlists,
+        kind: PlaylistKind,
+        frames: &HashMap<PathBuf, PathBuf>,
+        open: Option<u64>,
+    ) -> Vec<Self> {
         match kind {
             PlaylistKind::Music => lists
                 .music
@@ -293,7 +306,14 @@ impl Summary {
                 .map(|p| Self {
                     id: p.id,
                     name: p.name.clone(),
-                    rows: p.items.iter().map(Row::song).collect(),
+                    count: p.items.len(),
+                    length_ms: p.items.iter().map(|s| s.duration_ms).sum(),
+                    picture: (p.items.iter().find_map(|s| s.cover.clone()), false),
+                    rows: if open == Some(p.id) {
+                        p.items.iter().map(Row::song).collect()
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
             PlaylistKind::Videos => lists
@@ -302,11 +322,25 @@ impl Summary {
                 .map(|p| Self {
                     id: p.id,
                     name: p.name.clone(),
-                    rows: p
+                    count: p.items.len(),
+                    length_ms: 0,
+                    picture: p
                         .items
                         .iter()
-                        .map(|v| Row::video(v, frames.get(&v.path)))
-                        .collect(),
+                        .find_map(|v| match (&v.picture, frames.get(&v.path)) {
+                            (Some(pic), _) => Some((Some(pic.clone()), v.wide)),
+                            (None, Some(frame)) => Some((Some(frame.clone()), true)),
+                            (None, None) => None,
+                        })
+                        .unwrap_or((None, false)),
+                    rows: if open == Some(p.id) {
+                        p.items
+                            .iter()
+                            .map(|v| Row::video(v, frames.get(&v.path)))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
         }
@@ -314,16 +348,15 @@ impl Summary {
 
     /// "12 songs · 48 min", "3 videos".
     fn detail(&self, kind: PlaylistKind) -> String {
-        let n = self.rows.len();
+        let n = self.count;
         let count = match (kind, n) {
             (PlaylistKind::Music, 1) => t!("playlists.songs.one", count = n),
             (PlaylistKind::Music, _) => t!("playlists.songs.other", count = n),
             (PlaylistKind::Videos, 1) => t!("playlists.videos.one", count = n),
             (PlaylistKind::Videos, _) => t!("playlists.videos.other", count = n),
         };
-        let ms: u64 = self.rows.iter().map(|r| r.duration_ms).sum();
-        if ms > 0 {
-            format!("{count} · {}", length(ms))
+        if self.length_ms > 0 {
+            format!("{count} · {}", length(self.length_ms))
         } else {
             count.into_owned()
         }
@@ -331,10 +364,7 @@ impl Summary {
 
     /// The first item's picture stands for the playlist.
     fn picture(&self) -> (Option<PathBuf>, bool) {
-        self.rows
-            .iter()
-            .find(|r| r.picture.is_some())
-            .map_or((None, false), |r| (r.picture.clone(), r.wide))
+        self.picture.clone()
     }
 }
 
@@ -360,7 +390,7 @@ fn picture(path: Option<PathBuf>, size: f32, stand_in: &'static str) -> Div {
         .items_center()
         .justify_center()
         .map(|d| match path {
-            Some(path) => d.child(img(path).size_full().object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(cached_img(path).size_full().object_fit(ObjectFit::Cover)),
             None => d.child(
                 svg()
                     .path(stand_in)
@@ -388,7 +418,7 @@ fn video_picture(path: Option<PathBuf>, wide: bool) -> Div {
         .items_center()
         .justify_center()
         .map(|d| match path {
-            Some(path) => d.child(img(path).size_full().object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(cached_img(path).size_full().object_fit(ObjectFit::Cover)),
             None => d.child(
                 svg()
                     .path("icons/film.svg")
@@ -399,7 +429,7 @@ fn video_picture(path: Option<PathBuf>, wide: bool) -> Div {
 }
 
 pub(super) fn page(model: PageModel, cx: &mut Context<PlayerView>) -> AnyElement {
-    let mut lists = Summary::all(model.lists, model.tab, model.frames);
+    let mut lists = Summary::all(model.lists, model.tab, model.frames, model.open);
     let open = model
         .open
         .and_then(|id| lists.iter().position(|p| p.id == id));
@@ -445,24 +475,28 @@ fn list_page(lists: Vec<Summary>, kind: PlaylistKind, cx: &mut Context<PlayerVie
             cx,
         )
     } else {
-        let rows = lists.into_iter().map(|list| {
-            let (art, _) = list.picture();
-            let id = list.id;
-            row_shell(ElementId::NamedInteger("playlist".into(), id))
-                .child(picture(art, LIST_ART, stand_in(kind)))
-                .child(two_lines(list.name.clone(), list.detail(kind)))
-                .child(
-                    svg()
-                        .path("icons/chevron-right.svg")
-                        .size(px(16.))
-                        .text_color(colors().muted),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| view.open_playlist(id, cx)))
-        });
+        let rows = lists
+            .into_iter()
+            .map(|list| {
+                let (art, _) = list.picture();
+                let id = list.id;
+                row_shell(ElementId::NamedInteger("playlist".into(), id))
+                    .child(picture(art, LIST_ART, stand_in(kind)))
+                    .child(two_lines(list.name.clone(), list.detail(kind)))
+                    .child(
+                        svg()
+                            .path("icons/chevron-right.svg")
+                            .size(px(16.))
+                            .text_color(colors().muted),
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_playlist(id, cx)))
+            })
+            .collect::<Vec<_>>();
         div()
             .id("playlists-list")
             .size_full()
             .overflow_y_scroll()
+            .inertial(ScrollArea::Playlists, cx)
             .px(px(PAD))
             .pb_6()
             .flex()
@@ -709,6 +743,7 @@ fn playlist_page(list: Summary, model: &PageModel, cx: &mut Context<PlayerView>)
         .id("playlist-page")
         .size_full()
         .overflow_y_scroll()
+        .inertial(ScrollArea::Playlist, cx)
         .px(px(PAD))
         .pt_6()
         .pb_12()
@@ -839,22 +874,25 @@ pub(super) fn picker(
             .collect(),
     };
     let has_lists = !entries.is_empty();
-    let rows = entries.into_iter().map(|(id, name, count, all_in)| {
-        let detail: SharedString = if all_in {
-            "✓".into()
-        } else {
-            count.to_string().into()
-        };
-        menu_item(
-            ElementId::NamedInteger("picker-playlist".into(), id),
-            name.into(),
-            detail,
-            !all_in,
-        )
-        .when(!all_in, |d| {
-            d.on_click(cx.listener(move |view, _, _, cx| view.add_to_playlist(id, cx)))
+    let rows = entries
+        .into_iter()
+        .map(|(id, name, count, all_in)| {
+            let detail: SharedString = if all_in {
+                "✓".into()
+            } else {
+                count.to_string().into()
+            };
+            menu_item(
+                ElementId::NamedInteger("picker-playlist".into(), id),
+                name.into(),
+                detail,
+                !all_in,
+            )
+            .when(!all_in, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| view.add_to_playlist(id, cx)))
+            })
         })
-    });
+        .collect::<Vec<_>>();
     let items = picker.items.clone();
     deferred(
         anchored().position(picker.at).snap_to_window().child(
@@ -876,6 +914,7 @@ pub(super) fn picker(
                         .id("playlist-picker-lists")
                         .max_h(px(320.))
                         .overflow_y_scroll()
+                        .inertial(ScrollArea::PlaylistPicker, cx)
                         .flex()
                         .flex_col()
                         .children(rows),

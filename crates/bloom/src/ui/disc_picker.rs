@@ -13,6 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::inertia::{Inertial, ScrollArea};
 use super::media_menu::language_name;
 use super::overlay::{backdrop, card, text_button};
 use super::player::format_time;
@@ -116,6 +117,7 @@ pub(super) fn dialog(model: PickerModel<'_>, cx: &mut Context<PlayerView>) -> im
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
+        .inertial(ScrollArea::Discs, cx)
         .flex()
         .flex_col()
         .gap_4()

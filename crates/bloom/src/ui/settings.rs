@@ -17,6 +17,7 @@ use rust_i18n::t;
 
 use super::PlayerView;
 use super::drop_prompt::Media;
+use super::inertia::{Inertial, ScrollArea};
 use super::overlay::{
     backdrop, card, close_button, danger_button, info_icon, secondary_button, text_button, tooltip,
 };
@@ -335,6 +336,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         .gap_0p5()
         .p_3()
         .overflow_y_scroll()
+        .inertial(ScrollArea::SettingsSidebar, cx)
         .bg(colors().sidebar)
         .child(div().px_2().pb_2().text_lg().child(t!("settings.title")))
         .children(SettingsPage::GROUPS.iter().map(|(heading, pages)| {
@@ -359,6 +361,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         .flex_1()
         // Long pages (Playback: keys) scroll inside the card.
         .overflow_y_scroll()
+        .inertial(ScrollArea::SettingsPage, cx)
         // Without this the pane is as wide as its longest unwrapped text,
         // which pushes controls past the card's edge.
         .min_w(px(0.))
@@ -2214,42 +2217,46 @@ fn multi_select(
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
 
     let list = open.then(|| {
-        let items = options.iter().enumerate().map(|(i, (label, value, on))| {
-            let value = value.clone();
-            div()
-                .id(("multi-select-option", i))
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_2()
-                .hover(|s| s.bg(colors().hover))
-                .child(
-                    div()
-                        .size(px(16.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if *on {
-                            colors().highlight
-                        } else {
-                            colors().border
-                        })
-                        .when(*on, |d| {
-                            d.bg(colors().accent)
-                                .text_color(colors().on_accent)
-                                .text_xs()
-                                .child("✓")
-                        }),
-                )
-                .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
-                .on_click(cx.listener(move |view, _, _, cx| on_toggle(view, &value, cx)))
-        });
+        let items = options
+            .iter()
+            .enumerate()
+            .map(|(i, (label, value, on))| {
+                let value = value.clone();
+                div()
+                    .id(("multi-select-option", i))
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .hover(|s| s.bg(colors().hover))
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if *on {
+                                colors().highlight
+                            } else {
+                                colors().border
+                            })
+                            .when(*on, |d| {
+                                d.bg(colors().accent)
+                                    .text_color(colors().on_accent)
+                                    .text_xs()
+                                    .child("✓")
+                            }),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                    .on_click(cx.listener(move |view, _, _, cx| on_toggle(view, &value, cx)))
+            })
+            .collect::<Vec<_>>();
         deferred(
             anchored()
                 .offset(point(px(0.), px(4.)))
@@ -2262,6 +2269,7 @@ fn multi_select(
                         .max_w(px(SELECT_LIST_MAX_W.max(width)))
                         .max_h(px(320.))
                         .overflow_y_scroll()
+                        .inertial(ScrollArea::SettingsOptions, cx)
                         .p_1()
                         .flex()
                         .flex_col()

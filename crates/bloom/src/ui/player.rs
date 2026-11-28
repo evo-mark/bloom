@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use rust_i18n::t;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,8 +23,8 @@ use bloom_media::{
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Div, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, NavigationDirection, ObjectFit, PathPromptOptions, Pixels, Point, RenderImage,
-    ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, Window, WindowHandle, div,
-    img, prelude::*, px, svg,
+    ScrollDelta, ScrollEvent, SharedString, Size, StyleRefinement, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, WindowHandle, div, img, prelude::*, px, svg,
 };
 use image::{Frame, RgbaImage};
 
@@ -39,7 +39,8 @@ use super::frames::{FrameQueue, Refresh, Shown};
 use super::framing::{self, AspectRatio, AutoCrop, Crop, CropMode};
 use super::home::{self, HomeModel};
 use super::hover::{self, HoverFilter};
-use super::inertia::Inertia;
+use super::image_cache::Pictures;
+use super::inertia::{Inertia, Scrollers};
 use super::key_toast::{self, KeyToast};
 use super::media_menu::{
     AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
@@ -53,6 +54,7 @@ use super::playlists::{
     self as playlist_ui, ItemMenu as PlaylistItemMenu, NameDialog, Naming, NewItems,
     Picker as PlaylistPicker,
 };
+use super::presence::Presence;
 use super::previews::SeekPreviews;
 use super::queue_panel::{QueueEntry, QueueKind, QueueModel, QueueScroll};
 use super::quick_menu::{self, QuickMenu};
@@ -331,6 +333,17 @@ pub struct PlayerView {
     /// Your playlists, and where they're kept.
     playlists: Playlists,
     playlists_path: Option<PathBuf>,
+    /// Pictures loaded from files, drawn through [`super::image_cache::cached_img`]: kept while
+    /// this is.
+    _pictures: Entity<Pictures>,
+    /// The page and a song's controller, as views of their own (made when
+    /// first drawn): see [`PageView`].
+    page_view: Option<Entity<PageView>>,
+    song_bar: Option<Entity<SongBar>>,
+    /// Whether the files the Home and Recent pages show are still there.
+    presence: Presence,
+    /// The Videos page's pictures, by film or episode: see [`ArtIndex`].
+    art_index: RefCell<Option<ArtIndex>>,
     /// Counts changes to the playlists, and the latest written (so an
     /// older write finishing late never wins).
     playlists_changes: u64,
@@ -483,7 +496,7 @@ pub struct PlayerView {
     /// The Videos page's search, and where its list is scrolled to.
     videos_search: String,
     videos_search_focus: FocusHandle,
-    videos_scroll: gpui::ScrollHandle,
+    videos_scroll: UniformListScrollHandle,
     /// The genre the films and the shows are narrowed to (`None`: all).
     films_genre: Option<String>,
     shows_genre: Option<String>,
@@ -728,6 +741,11 @@ impl PlayerView {
                 .map(Playlists::load)
                 .unwrap_or_default(),
             playlists_path: Playlists::default_path(),
+            _pictures: Pictures::install(cx),
+            page_view: None,
+            song_bar: None,
+            presence: Presence::default(),
+            art_index: RefCell::new(None),
             playlists_changes: 0,
             playlists_written: Default::default(),
             playlists_tab: PlaylistKind::default(),
@@ -807,7 +825,7 @@ impl PlayerView {
             music_search_focus: cx.focus_handle(),
             videos_search: String::new(),
             videos_search_focus: cx.focus_handle(),
-            videos_scroll: gpui::ScrollHandle::new(),
+            videos_scroll: UniformListScrollHandle::new(),
             films_genre: None,
             shows_genre: None,
             videos_show_scroll: gpui::ScrollHandle::new(),
@@ -2502,8 +2520,11 @@ impl PlayerView {
                         view.play_next_song(cx);
                         return false;
                     }
-                    if !song.player.paused() {
-                        cx.notify();
+                    if !song.player.paused()
+                        && let Some(bar) = &view.song_bar
+                    {
+                        // Only the controller moves on.
+                        bar.update(cx, |_, cx| cx.notify());
                     }
                     tick = view.song_tick();
                     true
@@ -2658,6 +2679,83 @@ impl PlayerView {
                 .border_color(colors().border)
                 .child(controls::controller(model, 1.0, cx)),
         )
+    }
+
+    /// What's playing, or the sidebar item's page: drawn by [`PageView`].
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Scrolled pages' flings (those drawn last time).
+        if cx.default_global::<Scrollers>().end_frame(true) {
+            window.request_animation_frame();
+        }
+        let playing = self.source.is_some();
+        let music_showing = self.sidebar_item == SidebarItem::Music && !playing;
+        // An artist's page, if one's open (and they're still in the library).
+        let artist = music_showing
+            .then(|| {
+                let (key, _) = self.music_nav.artist.as_ref()?;
+                self.music.artists.iter().find(|a| &a.key == key).cloned()
+            })
+            .flatten();
+        // The Music tab's grid or list, when it's the one showing.
+        let mut music_model = (music_showing && artist.is_none()).then(|| music::MusicModel {
+            config: self.config.music.clone(),
+            snapshot: self.music.clone(),
+            order: self.music_order(),
+            songs: self.music_songs(),
+            playing: self.song_path().map(Path::to_path_buf),
+            menu_for: self.song_menu_path().map(Path::to_path_buf),
+            status: self.library_status,
+            no_folders: self.config.audio.roots().is_empty(),
+            sort_open: self.open_select == Some(music::MUSIC_SORT),
+            search: self.music_search.clone().into(),
+            search_focus: self.music_search_focus.clone(),
+            search_focused: self.music_search_focus.is_focused(window),
+            width: f32::from(window.viewport_size().width) - self.rail_space,
+        });
+        let page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .map(|d| {
+                if playing {
+                    d.child(self.video(window, cx))
+                } else if let Some(artist) = &artist {
+                    d.child(music::artist_page(
+                        artist,
+                        &self.music,
+                        &self.music_nav,
+                        self.song_path(),
+                        self.song_menu_path(),
+                        &self.play_stats,
+                        cx,
+                    ))
+                } else if let Some(model) = music_model.take() {
+                    d.child(music::view(model, self.music_nav.items_nav(), cx))
+                } else if let Some(choice) = &self.choice {
+                    d.child(self.disc_chooser(choice, cx).into_any_element())
+                } else if self.sidebar_item == SidebarItem::Recent {
+                    d.child(recent::page(self.recent_model(), cx))
+                } else if self.sidebar_item == SidebarItem::Playlists {
+                    let model = playlist_ui::PageModel {
+                        tab: self.playlists_tab,
+                        lists: &self.playlists,
+                        open: self.playlist_open,
+                        playing: self.song_path().or(self.source.as_deref()),
+                        menu_for: self.playlist_item_menu.as_ref().map(|m| m.index),
+                        confirm_delete: self.playlist_confirm_delete,
+                        frames: &self.played_frames,
+                    };
+                    d.child(playlist_ui::page(model, cx))
+                } else if self.sidebar_item == SidebarItem::Videos {
+                    d.child(videos::page(self.videos_model(window), cx))
+                } else {
+                    d.child(home::page(self.home_model(window), cx))
+                }
+            })
+            .into_any_element();
+        self.check_presence(cx);
+        page
     }
 
     /// The path of the song playing, if any.
@@ -3904,7 +4002,7 @@ impl PlayerView {
                     })?),
                     SourceKind::Stream => None,
                     SourceKind::File | SourceKind::Folder => {
-                        e.source.exists().then_some(())?;
+                        self.presence.exists(&e.source).then_some(())?;
                         None
                     }
                 };
@@ -3975,7 +4073,7 @@ impl PlayerView {
     /// The picture for the video at `path`: from the Videos page, else a
     /// frame from it, if it's been played.
     fn video_art(&self, path: &Path) -> Option<VideoArt> {
-        self.library_art(path)
+        self.library_art(path, |p| self.presence.exists(p))
             .or_else(|| self.played_frames.get(path).cloned().map(VideoArt::Still))
     }
 
@@ -4002,7 +4100,7 @@ impl PlayerView {
         for source in sources {
             if !is_media_file(&source)
                 || self.played_frames.contains_key(&source)
-                || self.library_art(&source).is_some()
+                || self.library_art(&source, Path::is_file).is_some()
             {
                 continue;
             }
@@ -4057,24 +4155,40 @@ impl PlayerView {
 
     /// The Videos page's picture for the film or episode at `path`: an
     /// episode's still (else its show's poster), or a film's poster.
-    fn library_art(&self, path: &Path) -> Option<VideoArt> {
-        let poster = |p: &Option<PathBuf>| p.clone().filter(|p| p.is_file()).map(VideoArt::Poster);
-        if let Some(film) = self.videos.films.iter().find(|f| f.path == path) {
-            return poster(&film.poster);
+    /// (`there` says whether a picture's file is still there.)
+    fn library_art(&self, path: &Path, there: impl Fn(&Path) -> bool) -> Option<VideoArt> {
+        let mut index = self.art_index.borrow_mut();
+        if index
+            .as_ref()
+            .is_none_or(|i| !Arc::ptr_eq(&i.library, &self.videos))
+        {
+            *index = Some(ArtIndex::of(self.videos.clone()));
         }
-        self.videos.shows.iter().find_map(|show| {
-            let episode = show
-                .seasons
-                .iter()
-                .flat_map(|s| &s.episodes)
-                .find(|e| e.path == path)?;
-            episode
-                .still
-                .clone()
-                .filter(|p| p.is_file())
-                .map(VideoArt::Still)
-                .or_else(|| poster(&show.poster))
+        let (still, poster) = index.as_ref()?.art.get(path)?;
+        let there = |p: &Option<PathBuf>| p.clone().filter(|p| there(p));
+        there(still)
+            .map(VideoArt::Still)
+            .or_else(|| there(poster).map(VideoArt::Poster))
+    }
+
+    /// Check the files the page just drawn asked about, in the background.
+    fn check_presence(&mut self, cx: &mut Context<Self>) {
+        let due = self.presence.due(Instant::now());
+        if due.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move { Presence::check(due) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.presence.checked(results) {
+                    cx.notify();
+                }
+            });
         })
+        .detach();
     }
 
     /// The songs played lately that are still there, and when the latest
@@ -4091,7 +4205,7 @@ impl PlayerView {
             .songs()
             .iter()
             .filter(|s| !privacy.excludes(&s.song.path, Some(&s.song.title)))
-            .filter(|s| s.song.path.exists())
+            .filter(|s| self.presence.exists(&s.song.path))
             .take(limit)
             .collect();
         let latest = songs.iter().map(|s| s.played).max();
@@ -4100,7 +4214,7 @@ impl PlayerView {
             .map(|s| {
                 let mut song = s.song.clone();
                 // A cover that's gone shows the stand-in.
-                song.cover = song.cover.filter(|c| c.exists());
+                song.cover = song.cover.filter(|c| self.presence.exists(c));
                 SongItem {
                     song,
                     when: played_when(s.played).into(),
@@ -4339,6 +4453,7 @@ impl PlayerView {
             search_focus: self.videos_search_focus.clone(),
             search_focused: self.videos_search_focus.is_focused(window),
             scroll: self.videos_scroll.clone(),
+            width: f32::from(window.viewport_size().width) - self.rail_space,
             show_scroll: self.videos_show_scroll.clone(),
             library: self.videos.clone(),
             tab: self.videos_tab,
@@ -4831,7 +4946,7 @@ impl PlayerView {
             VideosTab::Tv => self.shows_genre = genre,
         }
         self.open_select = None;
-        self.videos_scroll.set_offset(gpui::Point::default());
+        self.videos_to_top();
         self.videos_inertia.stop();
         cx.notify();
     }
@@ -4850,7 +4965,7 @@ impl PlayerView {
             },
             cx,
         );
-        self.videos_scroll.set_offset(gpui::Point::default());
+        self.videos_to_top();
         self.videos_inertia.stop();
     }
 
@@ -5345,7 +5460,7 @@ impl PlayerView {
     fn search_changed(&mut self, which: SearchBox) {
         match which {
             SearchBox::Music => self.music_nav.scroll_to_top(),
-            SearchBox::Videos => self.videos_scroll.set_offset(gpui::Point::default()),
+            SearchBox::Videos => self.videos_to_top(),
         }
     }
 
@@ -5418,8 +5533,22 @@ impl PlayerView {
     }
 
     /// A click on the Videos page stops a fling.
+    /// Back to the top of the Videos page's grid or list.
+    fn videos_to_top(&self) {
+        self.videos_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::Point::default());
+    }
+
     pub(super) fn stop_videos_fling(&mut self) {
         self.videos_inertia.stop();
+    }
+
+    /// Settings → Controls → Mouse → "Inertial scrolling".
+    pub(super) fn inertial_scrolling(&self) -> bool {
+        self.config.controls.inertial_scrolling
     }
 
     /// A scroll over the queue panel's list (inertial, as the setting says).
@@ -9244,18 +9373,46 @@ const SONG_TICK: Duration = Duration::from_millis(250);
 /// The fastest it moves: about one display frame.
 const SONG_FRAME: Duration = Duration::from_millis(16);
 
+/// The page (what's playing, or the sidebar item's page), as a view of its
+/// own: gpui keeps what it drew from one frame to the next unless the player
+/// has changed since, so a song's controller moving on (which redraws the
+/// window around it) doesn't build the page again.
+pub(super) struct PageView {
+    player: WeakEntity<PlayerView>,
+    _player_changed: Subscription,
+}
+
+impl Render for PageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.player
+            .update(cx, |player, cx| player.page(window, cx))
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
+/// A song's controller, as a view of its own: what the song ticker
+/// redraws.
+pub(super) struct SongBar {
+    player: WeakEntity<PlayerView>,
+}
+
+impl Render for SongBar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.player
+            .update(cx, |player, cx| {
+                player.song_controls(cx).map(IntoElement::into_any_element)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| gpui::Empty.into_any_element())
+    }
+}
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = self.source.is_some();
         let music_showing = self.sidebar_item == SidebarItem::Music && !playing;
-        // An artist's page, if one's open (and they're still in the library).
-        let artist = music_showing
-            .then(|| {
-                let (key, _) = self.music_nav.artist.as_ref()?;
-                self.music.artists.iter().find(|a| &a.key == key).cloned()
-            })
-            .flatten();
-        // Their picture flying to or from it.
+        // An artist's picture flying to or from their page.
         let flight = music_showing
             .then(|| self.music_nav.flight_frame(Instant::now()))
             .flatten();
@@ -9269,33 +9426,32 @@ impl Render for PlayerView {
         // Whichever of the Videos page's list and a show's page shows.
         if self.sidebar_item == SidebarItem::Videos && !playing {
             let handle = if self.shown_show().is_some() {
-                &self.videos_show_scroll
+                self.videos_show_scroll.clone()
             } else {
-                &self.videos_scroll
+                self.videos_scroll.0.borrow().base_handle.clone()
             };
-            if self.videos_inertia.fling(handle, Instant::now()) {
+            if self.videos_inertia.fling(&handle, Instant::now()) {
                 window.request_animation_frame();
             }
         }
         if self.queue_open && self.queue_scroll.fling(Instant::now()) {
             window.request_animation_frame();
         }
-        // The Music tab's grid or list, when it's the one showing.
-        let mut music_model = (music_showing && artist.is_none()).then(|| music::MusicModel {
-            config: self.config.music.clone(),
-            snapshot: self.music.clone(),
-            order: self.music_order(),
-            songs: self.music_songs(),
-            playing: self.song_path().map(Path::to_path_buf),
-            menu_for: self.song_menu_path().map(Path::to_path_buf),
-            status: self.library_status,
-            no_folders: self.config.audio.roots().is_empty(),
-            sort_open: self.open_select == Some(music::MUSIC_SORT),
-            search: self.music_search.clone().into(),
-            search_focus: self.music_search_focus.clone(),
-            search_focused: self.music_search_focus.is_focused(window),
-            width: f32::from(window.viewport_size().width) - self.rail_space,
-        });
+        // Every other scrolled dialog (those drawn last time).
+        if cx.default_global::<Scrollers>().end_frame(false) {
+            window.request_animation_frame();
+        }
+        if self.page_view.is_none() {
+            let player = cx.entity();
+            self.page_view = Some(cx.new(|cx| PageView {
+                player: player.downgrade(),
+                _player_changed: cx.observe(&player, |_, _, cx| cx.notify()),
+            }));
+        }
+        if self.song_bar.is_none() {
+            let player = cx.weak_entity();
+            self.song_bar = Some(cx.new(|_| SongBar { player }));
+        }
         if std::mem::take(&mut self.refocus_player) {
             window.focus(&self.focus, cx);
         }
@@ -9339,8 +9495,9 @@ impl Render for PlayerView {
         if self.pointer_hidden() && cx.is_cursor_visible() {
             super::hide_pointer();
         }
-
-        let song_controls = self.song_controls(cx);
+        let song_showing = self.song.is_some() && !playing;
+        let page_view = self.page_view.clone();
+        let song_bar = self.song_bar.clone().filter(|_| song_showing);
         div()
             .id("player")
             .font_family(super::ui_font())
@@ -9470,63 +9627,11 @@ impl Render for PlayerView {
                             .min_w(px(0.))
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .map(|d| {
-                                        if playing {
-                                            d.child(self.video(window, cx))
-                                        } else if let Some(artist) = &artist {
-                                            d.child(music::artist_page(
-                                                artist,
-                                                &self.music,
-                                                &self.music_nav,
-                                                self.song_path(),
-                                                self.song_menu_path(),
-                                                &self.play_stats,
-                                                cx,
-                                            ))
-                                        } else if let Some(model) = music_model.take() {
-                                            d.child(music::view(
-                                                model,
-                                                self.music_nav.items_nav(),
-                                                cx,
-                                            ))
-                                        } else if let Some(choice) = &self.choice {
-                                            d.child(
-                                                self.disc_chooser(choice, cx).into_any_element(),
-                                            )
-                                        } else if self.sidebar_item == SidebarItem::Recent {
-                                            d.child(recent::page(self.recent_model(), cx))
-                                        } else if self.sidebar_item == SidebarItem::Playlists {
-                                            let model = playlist_ui::PageModel {
-                                                tab: self.playlists_tab,
-                                                lists: &self.playlists,
-                                                open: self.playlist_open,
-                                                playing: self
-                                                    .song_path()
-                                                    .or(self.source.as_deref()),
-                                                menu_for: self
-                                                    .playlist_item_menu
-                                                    .as_ref()
-                                                    .map(|m| m.index),
-                                                confirm_delete: self.playlist_confirm_delete,
-                                                frames: &self.played_frames,
-                                            };
-                                            d.child(playlist_ui::page(model, cx))
-                                        } else if self.sidebar_item == SidebarItem::Videos {
-                                            d.child(videos::page(self.videos_model(window), cx))
-                                        } else {
-                                            d.child(home::page(self.home_model(window), cx))
-                                        }
-                                    }),
-                            )
+                            .children(page_view.map(|page| {
+                                page.cached(StyleRefinement::default().flex_1().min_h(px(0.)))
+                            }))
                             // A song's controller stays at the bottom while it plays.
-                            .children(song_controls),
+                            .children(song_bar),
                     ),
             )
             .when_some(flight, |d, flight| d.child(music::flying_picture(flight)))
@@ -9886,6 +9991,32 @@ fn fit_shape((aw, ah): (f32, f32), aspect: f32) -> (f32, f32, f32, f32) {
         (aw, aw / aspect)
     };
     ((aw - w) / 2.0, (ah - h) / 2.0, w, h)
+}
+
+/// The Videos page's pictures, by the file of each film and episode: its
+/// still (episodes) and poster (a film's, or an episode's show's). Made
+/// again when the library changes.
+struct ArtIndex {
+    library: Arc<crate::videos::Library>,
+    art: HashMap<PathBuf, (Option<PathBuf>, Option<PathBuf>)>,
+}
+
+impl ArtIndex {
+    fn of(library: Arc<crate::videos::Library>) -> Self {
+        let mut art = HashMap::new();
+        for show in &library.shows {
+            for episode in show.seasons.iter().flat_map(|s| &s.episodes) {
+                // The first show with it, if more than one has.
+                art.entry(episode.path.clone())
+                    .or_insert_with(|| (episode.still.clone(), show.poster.clone()));
+            }
+        }
+        // A film's poster comes first.
+        for film in &library.films {
+            art.insert(film.path.clone(), (None, film.poster.clone()));
+        }
+        Self { library, art }
+    }
 }
 
 #[cfg(test)]

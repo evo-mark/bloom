@@ -13,6 +13,8 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::image_cache::cached_img;
+use super::inertia::{Inertial, ScrollArea};
 use super::music::layout_toggle;
 use super::overlay::text_button;
 use super::theme::colors;
@@ -148,6 +150,7 @@ pub(super) fn page(model: RecentModel, cx: &mut Context<PlayerView>) -> AnyEleme
             .id("recent-items")
             .size_full()
             .overflow_y_scroll()
+            .inertial(ScrollArea::Recent, cx)
             .px(px(PAD))
             .pb_6()
             .map(|d| match model.layout {
@@ -309,19 +312,19 @@ fn video_picture(item: &VideoItem, w: f32, h: f32, icon: f32) -> impl IntoElemen
         .map(|d| match (item.artwork.clone(), item.picture.clone()) {
             (Some(art), _) => d.child(img(art).size_full().object_fit(ObjectFit::Cover)),
             (None, Some(VideoArt::Still(still))) => {
-                d.child(img(still).size_full().object_fit(ObjectFit::Cover))
+                d.child(cached_img(still).size_full().object_fit(ObjectFit::Cover))
             }
             // A tall poster: whole, over a dimmed, filled copy of itself.
             (None, Some(VideoArt::Poster(poster))) => d
                 .child(
-                    img(poster.clone())
+                    cached_img(poster.clone())
                         .absolute()
                         .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                         .opacity(0.35),
                 )
-                .child(img(poster).h_full().object_fit(ObjectFit::Contain)),
+                .child(cached_img(poster).h_full().object_fit(ObjectFit::Contain)),
             (None, None) => d.child(
                 svg()
                     .path(item.icon)
@@ -357,7 +360,7 @@ fn song_cover(song: &SavedSong, size: f32, icon: f32) -> impl IntoElement + use<
         .items_center()
         .justify_center()
         .map(|d| match song.cover.clone() {
-            Some(path) => d.child(img(path).size_full().object_fit(ObjectFit::Cover)),
+            Some(path) => d.child(cached_img(path).size_full().object_fit(ObjectFit::Cover)),
             None => d.child(
                 svg()
                     .path("icons/music.svg")

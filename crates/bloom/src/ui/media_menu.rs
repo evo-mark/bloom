@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::inertia::{Inertial, ScrollArea};
 use super::overlay::card;
 use super::theme::colors;
 
@@ -324,6 +325,7 @@ fn audio_tab(
                 .id("audio-list")
                 .max_h(px(220.))
                 .overflow_y_scroll()
+                .inertial(ScrollArea::AudioTracks, cx)
                 .flex()
                 .flex_col()
                 .px_1()
@@ -372,6 +374,7 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
                 .id("subtitle-list")
                 .max_h(px(260.))
                 .overflow_y_scroll()
+                .inertial(ScrollArea::SubtitleTracks, cx)
                 .flex()
                 .flex_col()
                 .px_1()

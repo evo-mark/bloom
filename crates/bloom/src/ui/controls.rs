@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::image_cache::cached_img;
 use super::media_menu::{self, MediaAnchor, MediaMenuModel, MediaTab};
 use super::player::format_time;
 use super::queue_panel::{self, QueueModel};
@@ -410,7 +411,7 @@ fn now_playing(song: NowPlaying, cx: &mut Context<PlayerView>) -> impl IntoEleme
         .justify_center()
         .map(|d| match song.cover {
             Some(path) => d.child(
-                img(path)
+                cached_img(path)
                     .size_full()
                     .rounded_sm()
                     .object_fit(gpui::ObjectFit::Cover),
