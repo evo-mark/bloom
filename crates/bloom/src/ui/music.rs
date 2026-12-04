@@ -1251,7 +1251,7 @@ fn clickable_artist(
 }
 
 /// Art (or a stand-in icon) `size` square; round for artists.
-fn art(image: Option<&Path>, size: f32, round: bool, stand_in: &'static str) -> Div {
+pub(super) fn art(image: Option<&Path>, size: f32, round: bool, stand_in: &'static str) -> Div {
     let frame = div()
         .relative()
         .flex_none()
@@ -1345,7 +1345,7 @@ fn row(image: impl IntoElement, title: String, detail: String, count: String) ->
         )
 }
 
-fn tracks(n: usize) -> String {
+pub(super) fn tracks(n: usize) -> String {
     if n == 1 {
         t!("music.one_track").into_owned()
     } else {

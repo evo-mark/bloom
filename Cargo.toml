@@ -21,6 +21,7 @@ gpui = { git = "https://github.com/evo-mark/gpui", rev = "ff797d3e51e9dc43dc4b2f
 gpui_platform = { git = "https://github.com/evo-mark/gpui", rev = "ff797d3e51e9dc43dc4b2fbcac12f184aebf707e", features = ["wayland", "x11"] }
 ffmpeg-next = { version = "9.1", default-features = false, features = [
     "codec",
+    "device",
     "filter",
     "format",
     "software-scaling",

@@ -34,10 +34,14 @@ use ffmpeg_next as ffmpeg;
 
 use crate::audio::{AudioOutput, AudioQueue, OutputFormat};
 use crate::audio_decode::Resampler;
+use crate::cd;
 use crate::decode::to_90k;
 
 /// Decode at most this far ahead of what the device is playing.
 const AHEAD: Duration = Duration::from_millis(500);
+/// From a CD: further, to ride out the drive seeking (to get the next
+/// track ready) or spinning up again.
+const CD_AHEAD: Duration = Duration::from_secs(3);
 /// How much of the next song is decoded before it's needed.
 const PREPARED: Duration = Duration::from_secs(2);
 /// The shortest the decoder waits for a command while it has nothing to
@@ -285,6 +289,11 @@ impl Drop for MusicPlayer {
     }
 }
 
+/// Sector `sector`, as a timestamp in `time_base`.
+fn sector_pts(sector: u32, time_base: ffmpeg::Rational) -> i64 {
+    i64::from(sector).rescale((1, cd::SECTORS_PER_SEC as i32), time_base)
+}
+
 /// The file's length: the container's, else the audio stream's.
 fn file_duration(input: &Input, stream: &ffmpeg::Stream) -> Option<Duration> {
     let micros = if input.duration() > 0 {
@@ -314,22 +323,56 @@ struct Source {
     ready: VecDeque<ffmpeg::frame::Audio>,
     /// Out of packets, and everything the decoder held is in `ready`.
     drained: bool,
+    /// A track of a CD, read from the drive's audio for the whole disc.
+    cd: Option<CdReading>,
+}
+
+/// Where a CD track's audio is being read (in sectors).
+struct CdReading {
+    start: u32,
+    /// The sector the next packet holds.
+    next: u32,
+    /// The sector after the track's last.
+    end: u32,
 }
 
 impl Source {
     fn open(path: &Path, id: SongId) -> Result<Self, String> {
-        let input = ffmpeg::format::input(path).map_err(|e| e.to_string())?;
+        let (input, cd_track) = match cd::parse_track_path(path) {
+            Some((device, number)) => {
+                let track = cd::read_toc(&device)?
+                    .audio_tracks()
+                    .into_iter()
+                    .find(|t| t.number == number)
+                    .ok_or("no such track on the CD")?;
+                let mut input = cd::open_input(&device, false)?;
+                cd::seek(&mut input, track.start)?;
+                (input, Some(track))
+            }
+            None => (
+                ffmpeg::format::input(path).map_err(|e| e.to_string())?,
+                None,
+            ),
+        };
         let stream = input
             .streams()
             .best(media::Type::Audio)
             .ok_or("no audio in this file")?;
         let index = stream.index();
         let time_base = stream.time_base();
-        let first = match stream.start_time() {
-            ffmpeg::ffi::AV_NOPTS_VALUE => 0,
-            t => to_90k(t, time_base),
+        let (first, duration) = match cd_track {
+            Some(track) => (
+                to_90k(sector_pts(track.start, time_base), time_base),
+                Some(track.duration()),
+            ),
+            None => (
+                match stream.start_time() {
+                    ffmpeg::ffi::AV_NOPTS_VALUE => 0,
+                    t => to_90k(t, time_base),
+                },
+                file_duration(&input, &stream),
+            ),
         };
-        let duration = file_duration(&input, &stream);
         let decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
             .and_then(|c| c.decoder().audio())
             .map_err(|e| e.to_string())?;
@@ -344,7 +387,44 @@ impl Source {
             duration,
             ready: VecDeque::new(),
             drained: false,
+            cd: cd_track.map(|t| CdReading {
+                start: t.start,
+                next: t.start,
+                end: t.start + t.sectors,
+            }),
         })
+    }
+
+    /// The next packet (and its stream's index); `None` at the end (of a
+    /// CD track: its last sector).
+    fn read(&mut self) -> Option<(usize, ffmpeg::Packet)> {
+        if self.cd.as_ref().is_some_and(|cd| cd.next >= cd.end) {
+            return None;
+        }
+        let (stream, mut packet) = self.input.packets().next()?;
+        let index = stream.index();
+        if let Some(cd) = self.cd.as_mut().filter(|_| index == self.index) {
+            // The CD input doesn't time its packets: they're sectors, in
+            // order from where it was moved to.
+            let pts = sector_pts(cd.next, self.time_base);
+            packet.set_pts(Some(pts));
+            packet.set_dts(Some(pts));
+            cd.next += (packet.size() / cd::SECTOR_BYTES).max(1) as u32;
+        }
+        Some((index, packet))
+    }
+
+    /// Move to `to` into the song.
+    fn seek(&mut self, to: Duration) -> Result<(), String> {
+        if let Some(cd) = &mut self.cd {
+            let into = to.as_millis() * u128::from(cd::SECTORS_PER_SEC) / 1000;
+            let sector = (cd.start + u32::try_from(into).unwrap_or(u32::MAX)).min(cd.end);
+            cd::seek(&mut self.input, sector)?;
+            cd.next = sector;
+            return Ok(());
+        }
+        let ts = (to.as_micros() as i64).rescale((1, 1_000_000), rescale::TIME_BASE);
+        self.input.seek(ts, ..ts).map_err(|e| format!("seek: {e}"))
     }
 
     /// Open `path` and decode its first [`PREPARED`] (on its own thread),
@@ -380,9 +460,9 @@ impl Source {
                         .push_back(std::mem::replace(frame, ffmpeg::frame::Audio::empty()));
                 }
             };
-            match self.input.packets().next() {
+            match self.read() {
                 Some((stream, packet)) => {
-                    if stream.index() == self.index && self.decoder.send_packet(&packet).is_ok() {
+                    if stream == self.index && self.decoder.send_packet(&packet).is_ok() {
                         got(self, &mut frame);
                     }
                 }
@@ -449,7 +529,7 @@ impl<'a> Decoder<'a> {
         loop {
             self.collect_prepared();
             // Wait while there's nothing to do; act on commands either way.
-            let busy = !self.at_end && self.queue.buffered() < AHEAD;
+            let busy = !self.at_end && self.queue.buffered() < self.ahead();
             let command = if busy {
                 match commands.try_recv() {
                     Ok(c) => Some(c),
@@ -479,9 +559,18 @@ impl<'a> Decoder<'a> {
                 }
                 continue;
             }
-            if self.queue.buffered() < AHEAD {
+            if self.queue.buffered() < self.ahead() {
                 self.decode_some();
             }
+        }
+    }
+
+    /// How far ahead of the device to decode.
+    fn ahead(&self) -> Duration {
+        if self.source.cd.is_some() {
+            CD_AHEAD
+        } else {
+            AHEAD
         }
     }
 
@@ -494,7 +583,7 @@ impl<'a> Decoder<'a> {
         } else {
             self.queue
                 .buffered()
-                .saturating_sub(AHEAD - REFILL)
+                .saturating_sub(self.ahead() - REFILL)
                 .clamp(IDLE, MOST_IDLE)
         }
     }
@@ -580,11 +669,7 @@ impl<'a> Decoder<'a> {
             self.offset = offset;
             self.set_next(Some(following));
         }
-        let ts = (to.as_micros() as i64).rescale((1, 1_000_000), rescale::TIME_BASE);
-        self.source
-            .input
-            .seek(ts, ..ts)
-            .map_err(|e| format!("seek: {e}"))?;
+        self.source.seek(to)?;
         self.source.decoder.flush();
         self.source.ready.clear();
         self.source.drained = false;
@@ -614,14 +699,14 @@ impl<'a> Decoder<'a> {
             self.song_ended();
             return;
         }
-        let Some((stream, packet)) = self.source.input.packets().next() else {
+        let Some((stream, packet)) = self.source.read() else {
             // Out of packets: out with what the decoder holds.
             let _ = self.source.decoder.send_eof();
             self.receive();
             self.song_ended();
             return;
         };
-        if stream.index() != self.source.index {
+        if stream != self.source.index {
             return;
         }
         if let Err(e) = self.source.decoder.send_packet(&packet) {
@@ -855,6 +940,10 @@ const WAVEFORM_BLOCK: usize = 64;
 /// whole file, so run it off the UI thread (a few hundred milliseconds
 /// for a song).
 pub fn waveform(path: &Path, slices: usize) -> Result<Vec<f32>, String> {
+    // Not read twice over from a CD while it plays.
+    if cd::parse_track_path(path).is_some() {
+        return Err("no waveform for a CD".into());
+    }
     ffmpeg::init().map_err(|e| e.to_string())?;
     let mut input = ffmpeg::format::input(path).map_err(|e| e.to_string())?;
     let stream = input

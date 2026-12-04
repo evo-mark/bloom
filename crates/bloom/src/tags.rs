@@ -176,6 +176,57 @@ fn set(tag: &mut Tag, field: Field, value: &str) {
     }
 }
 
+/// Write the tags of a track imported from a CD (a new file, with no
+/// tags yet), and its cover.
+pub fn write_cd_tags(
+    path: &Path,
+    tags: &crate::audio_cd::Tags,
+    cover: Option<Vec<u8>>,
+) -> Result<(), String> {
+    use lofty::picture::{Picture, PictureType};
+    use lofty::tag::TagType;
+    let mut tag = Tag::new(TagType::VorbisComments);
+    tag.set_title(tags.title.clone());
+    tag.set_artist(tags.artist.clone());
+    tag.set_album(tags.album.clone());
+    tag.insert_text(ItemKey::AlbumArtist, tags.album_artist.clone());
+    tag.set_track(tags.track);
+    tag.set_track_total(tags.tracks);
+    tag.set_disk(tags.disc);
+    tag.set_disk_total(tags.discs);
+    if let Some(date) = &tags.date {
+        tag.insert_text(ItemKey::RecordingDate, date.clone());
+    }
+    let ids = [
+        (ItemKey::MusicBrainzReleaseId, &tags.release_id),
+        (ItemKey::MusicBrainzReleaseGroupId, &tags.release_group_id),
+        (ItemKey::MusicBrainzArtistId, &tags.artist_id),
+        (ItemKey::MusicBrainzReleaseArtistId, &tags.album_artist_id),
+        (ItemKey::MusicBrainzRecordingId, &tags.recording_id),
+        (ItemKey::MusicBrainzTrackId, &tags.track_id),
+    ];
+    for (key, id) in ids {
+        if let Some(id) = id {
+            tag.insert_text(key, id.clone());
+        }
+    }
+    if let Some(bytes) = cover {
+        match Picture::from_reader(&mut bytes.as_slice()) {
+            Ok(mut picture) => {
+                picture.set_pic_type(PictureType::CoverFront);
+                tag.push_picture(picture);
+            }
+            Err(e) => tracing::warn!(error = %e, "can't add the cover to an imported track"),
+        }
+    }
+    // Vorbis comments take any field: the disc's ID too.
+    let mut comments = lofty::ogg::VorbisComments::from(tag);
+    comments.push("MUSICBRAINZ_DISCID".into(), tags.disc_id.clone());
+    comments
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +255,51 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn writes_a_cd_tracks_tags() {
+        use lofty::file::AudioFile;
+        use lofty::ogg::OggPictureStorage;
+        let dir = scratch().join("cd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = flac(&dir);
+        let mut cover = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut cover),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let tags = crate::audio_cd::Tags {
+            title: "One".into(),
+            artist: "A".into(),
+            album: "Album".into(),
+            album_artist: "A".into(),
+            track: 3,
+            tracks: 12,
+            disc: 1,
+            discs: 1,
+            date: Some("1999-05-01".into()),
+            disc_id: "DISC-".into(),
+            release_id: Some("rel".into()),
+            ..Default::default()
+        };
+        write_cd_tags(&path, &tags, Some(cover)).unwrap();
+        let read_back = read(&path).unwrap();
+        assert_eq!(read_back.title, "One");
+        assert_eq!(read_back.track, "3");
+        assert_eq!(read_back.album_artist, "A");
+        let file = lofty::flac::FlacFile::read_from(
+            &mut std::fs::File::open(&path).unwrap(),
+            lofty::config::ParseOptions::new(),
+        )
+        .unwrap();
+        let comments = file.vorbis_comments().unwrap();
+        assert_eq!(comments.get("MUSICBRAINZ_DISCID"), Some("DISC-"));
+        assert_eq!(comments.get("MUSICBRAINZ_ALBUMID"), Some("rel"));
+        assert_eq!(file.pictures().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

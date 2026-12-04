@@ -208,6 +208,7 @@ fn drive_card(drive: &Drive, model: &PickerModel<'_>, cx: &mut Context<PlayerVie
             blu_ray_card(drive, label.as_deref(), probe, model, ejecting, cx).into_any_element()
         }
         Media::Empty => small_card(drive, t!("discs.empty").into(), None, ejecting, cx),
+        Media::AudioCd { .. } => small_card(drive, t!("discs.audio_cd").into(), None, ejecting, cx),
         Media::Other { kind } => {
             let what = match kind {
                 OtherKind::Dvd => t!("discs.dvd"),

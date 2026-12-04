@@ -16,6 +16,7 @@
 
 mod audio;
 mod audio_decode;
+pub mod cd;
 mod clock;
 mod control;
 mod decode;

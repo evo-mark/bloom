@@ -130,6 +130,7 @@ impl Inertia {
 pub(super) enum ScrollArea {
     Home,
     Recent,
+    AudioCd,
     Playlists,
     Playlist,
     PlaylistPicker,
@@ -150,7 +151,7 @@ impl ScrollArea {
     fn on_page(self) -> bool {
         matches!(
             self,
-            Self::Home | Self::Recent | Self::Playlists | Self::Playlist
+            Self::Home | Self::Recent | Self::AudioCd | Self::Playlists | Self::Playlist
         )
     }
 }

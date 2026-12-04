@@ -1,4 +1,4 @@
-//! Optical drives and the Blu-ray discs in them, read from udev's device
+//! Optical drives and the Blu-ray discs and audio CDs in them, read from udev's device
 //! database (`/run/udev/data`), so no libudev is needed.
 //!
 //! The kernel polls drives for media changes (every 2 s by default) and udev
@@ -33,24 +33,33 @@ impl DriveMedia {
     }
 }
 
-/// Reports Blu-rays as they're inserted.
+/// Reports Blu-rays as they're inserted, and which drives hold audio CDs.
 #[derive(Debug, Default)]
 pub struct InsertWatch {
     /// Drives holding a Blu-ray at the last poll.
     loaded: HashSet<PathBuf>,
     /// Those Blu-rays.
     media: Vec<DriveMedia>,
+    /// Drives holding an audio CD at the last poll.
+    audio_cds: Vec<PathBuf>,
 }
 
 impl InsertWatch {
     /// Starts from what's in the drives now: a disc already loaded when
     /// Bloom starts wasn't "inserted".
     pub fn new() -> Self {
-        let media = blu_rays();
+        let all = drives();
+        let media = blu_rays_in(&all);
         Self {
             loaded: media.iter().map(|m| m.device.clone()).collect(),
             media,
+            audio_cds: audio_cds_in(&all),
         }
+    }
+
+    /// The drives holding audio CDs at the last poll.
+    pub fn audio_cds(&self) -> &[PathBuf] {
+        &self.audio_cds
     }
 
     /// The Blu-rays in the drives at the last poll.
@@ -66,7 +75,9 @@ impl InsertWatch {
     /// Blu-rays inserted since the last poll, and drives whose Blu-ray was
     /// taken out (or ejected).
     pub fn poll(&mut self) -> (Vec<DriveMedia>, Vec<PathBuf>) {
-        let now = blu_rays();
+        let all = drives();
+        self.audio_cds = audio_cds_in(&all);
+        let now = blu_rays_in(&all);
         let inserted = now
             .iter()
             .filter(|m| !self.loaded.contains(&m.device))
@@ -99,6 +110,9 @@ pub enum Media {
     Empty,
     /// A Blu-ray (pressed, BD-R or BD-RE), with its file-system label.
     BluRay { label: Option<String> },
+    /// An audio CD (or a mixed one: audio and data), with how many audio
+    /// tracks it has.
+    AudioCd { tracks: u32 },
     /// A DVD, CD or other disc Bloom doesn't play.
     Other { kind: OtherKind },
 }
@@ -154,15 +168,27 @@ pub fn drives() -> Vec<Drive> {
 
 /// Every drive that holds a Blu-ray.
 pub fn blu_rays() -> Vec<DriveMedia> {
-    drives()
-        .into_iter()
-        .filter_map(|d| match d.media {
+    blu_rays_in(&drives())
+}
+
+fn blu_rays_in(drives: &[Drive]) -> Vec<DriveMedia> {
+    drives
+        .iter()
+        .filter_map(|d| match &d.media {
             Media::BluRay { label } => Some(DriveMedia {
-                device: d.device,
-                label,
+                device: d.device.clone(),
+                label: label.clone(),
             }),
             _ => None,
         })
+        .collect()
+}
+
+fn audio_cds_in(drives: &[Drive]) -> Vec<PathBuf> {
+    drives
+        .iter()
+        .filter(|d| matches!(d.media, Media::AudioCd { .. }))
+        .map(|d| d.device.clone())
         .collect()
 }
 
@@ -250,6 +276,7 @@ fn media_of(record: &str) -> Media {
     let mut blu_ray = false;
     let mut dvd = false;
     let mut cd = false;
+    let mut audio_tracks = 0;
     let mut label = None;
     for line in record.lines() {
         let Some((key, value)) = line.strip_prefix("E:").and_then(|l| l.split_once('=')) else {
@@ -265,6 +292,7 @@ fn media_of(record: &str) -> Media {
             }
             k if k.starts_with("ID_CDROM_MEDIA_CD") => cd |= on,
             "ID_FS_LABEL" => label = Some(value.to_string()),
+            "ID_CDROM_MEDIA_TRACK_COUNT_AUDIO" => audio_tracks = value.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -272,6 +300,10 @@ fn media_of(record: &str) -> Media {
         Media::Empty
     } else if blu_ray {
         Media::BluRay { label }
+    } else if cd && !dvd && audio_tracks > 0 {
+        Media::AudioCd {
+            tracks: audio_tracks,
+        }
     } else {
         Media::Other {
             kind: if dvd {
@@ -340,6 +372,14 @@ mod tests {
                 kind: OtherKind::Cd
             }
         );
+    }
+
+    #[test]
+    fn audio_cd() {
+        // As udev records the CD in the drive now.
+        let record = "E:ID_CDROM_MEDIA=1\nE:ID_CDROM_MEDIA_CD=1\n\
+                      E:ID_CDROM_MEDIA_TRACK_COUNT=12\nE:ID_CDROM_MEDIA_TRACK_COUNT_AUDIO=12\n";
+        assert_eq!(media_of(record), Media::AudioCd { tracks: 12 });
     }
 
     #[test]

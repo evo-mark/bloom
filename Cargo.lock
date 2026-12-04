@@ -891,10 +891,13 @@ dependencies = [
 name = "bloom-media"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bloom-engine",
  "cpal",
  "dolby_vision",
  "ffmpeg-next",
+ "libc",
+ "sha1_smol",
  "tracing",
  "tracing-subscriber",
 ]

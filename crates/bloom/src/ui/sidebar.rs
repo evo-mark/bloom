@@ -20,15 +20,18 @@ pub(super) enum SidebarItem {
     Home,
     Videos,
     Music,
+    /// While an audio CD's in a drive.
+    AudioCd,
     Playlists,
     Recent,
 }
 
 impl SidebarItem {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Home,
         Self::Videos,
         Self::Music,
+        Self::AudioCd,
         Self::Playlists,
         Self::Recent,
     ];
@@ -38,6 +41,7 @@ impl SidebarItem {
             Self::Home => "home",
             Self::Videos => "videos",
             Self::Music => "music",
+            Self::AudioCd => "audio-cd",
             Self::Playlists => "playlists",
             Self::Recent => "recent",
         }
@@ -48,6 +52,7 @@ impl SidebarItem {
             Self::Home => t!("sidebar.home"),
             Self::Videos => t!("sidebar.videos"),
             Self::Music => t!("sidebar.music"),
+            Self::AudioCd => t!("sidebar.audio_cd"),
             Self::Playlists => t!("sidebar.playlists"),
             Self::Recent => t!("sidebar.recent"),
         }
@@ -58,46 +63,54 @@ impl SidebarItem {
             Self::Home => "icons/home.svg",
             Self::Videos => "icons/folder-play.svg",
             Self::Music => "icons/folder-music.svg",
+            Self::AudioCd => "icons/disc.svg",
             Self::Playlists => "icons/playlist.svg",
             Self::Recent => "icons/history.svg",
         }
     }
 }
 
-/// The rail, `width` wide (less than [`RAIL_W`] while it slides). Its items
-/// scroll if the window is too short for them.
+/// The rail, `width` wide (less than [`RAIL_W`] while it slides), with the
+/// Audio CD item if `audio_cd`. Its items scroll if the window is too short
+/// for them.
 pub(super) fn rail(
     selected: SidebarItem,
     width: f32,
+    audio_cd: bool,
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
-    let items = SidebarItem::ALL.map(|item| {
-        let on = item == selected;
-        div()
-            .id(item.id())
-            .flex_none()
-            .size(px(ITEM))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .cursor_pointer()
-            // Tinted behind the selected section.
-            .map(|d| {
-                if on {
-                    d.bg(colors().highlight_tint)
+    let shown = SidebarItem::ALL
+        .into_iter()
+        .filter(|&item| item != SidebarItem::AudioCd || audio_cd);
+    let items: Vec<_> = shown
+        .map(|item| {
+            let on = item == selected;
+            div()
+                .id(item.id())
+                .flex_none()
+                .size(px(ITEM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                // Tinted behind the selected section.
+                .map(|d| {
+                    if on {
+                        d.bg(colors().highlight_tint)
+                    } else {
+                        d.hover(|s| s.bg(colors().hover))
+                    }
+                })
+                .child(svg().path(item.icon()).size(px(20.)).text_color(if on {
+                    colors().highlight
                 } else {
-                    d.hover(|s| s.bg(colors().hover))
-                }
-            })
-            .child(svg().path(item.icon()).size(px(20.)).text_color(if on {
-                colors().highlight
-            } else {
-                colors().muted
-            }))
-            .tooltip(super::overlay::tooltip(item.label()))
-            .on_click(cx.listener(move |view, _, _, cx| view.select_sidebar(item, cx)))
-    });
+                    colors().muted
+                }))
+                .tooltip(super::overlay::tooltip(item.label()))
+                .on_click(cx.listener(move |view, _, _, cx| view.select_sidebar(item, cx)))
+        })
+        .collect();
 
     div()
         .id("sidebar")

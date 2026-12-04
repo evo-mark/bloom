@@ -3,6 +3,7 @@
 mod add_key;
 mod app_menu;
 mod assets;
+mod audio_cd;
 mod breadcrumbs;
 mod controls;
 mod disc_picker;

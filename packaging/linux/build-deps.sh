@@ -11,7 +11,7 @@ DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y --no-install-recommends 
     build-essential pkg-config clang libclang-dev \
     ca-certificates curl git file \
     libbluray-dev libbluray-bdj \
-    libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+    libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev \
     libswscale-dev libswresample-dev \
     libasound2-dev libpipewire-0.3-dev \
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \

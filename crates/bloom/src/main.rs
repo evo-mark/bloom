@@ -1,10 +1,12 @@
 mod album_art;
+mod audio_cd;
 mod audio_files;
 mod bdplus;
 mod config;
 mod desktop;
 mod disc_probe;
 mod drives;
+mod gnudb;
 mod history;
 mod key_input;
 mod keys;

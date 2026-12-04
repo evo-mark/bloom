@@ -34,6 +34,8 @@ sidebar.videos:
   en-GB: "Videos"
 sidebar.music:
   en-GB: "Music"
+sidebar.audio_cd:
+  en-GB: "Audio CD"
 sidebar.playlists:
   en-GB: "Playlists"
 sidebar.recent:
@@ -805,6 +807,8 @@ discs.dvd:
   en-GB: "DVD"
 discs.cd:
   en-GB: "CD"
+discs.audio_cd:
+  en-GB: "Audio CD"
 discs.other:
   en-GB: "Unknown disc"
 discs.bluray_only:
@@ -1800,3 +1804,43 @@ playlists.already_in:
   en-GB: "Already in %{name}"
 playlists.missing:
   en-GB: "Nothing in this playlist can be found: its files may have moved."
+
+# The Audio CD page.
+cd.label:
+  en-GB: "Audio CD"
+cd.unknown_album:
+  en-GB: "Audio CD"
+cd.unknown_artist:
+  en-GB: "Unknown artist"
+cd.track:
+  en-GB: "Track %{n}"
+cd.play:
+  en-GB: "Play"
+cd.import:
+  en-GB: "Import"
+cd.eject:
+  en-GB: "Eject"
+cd.cancel:
+  en-GB: "Cancel"
+cd.looking_up:
+  en-GB: "Looking up the track names…"
+cd.lookup_failed:
+  en-GB: "Couldn't reach MusicBrainz or GnuDB for the track names"
+cd.try_again:
+  en-GB: "Try again"
+cd.importing:
+  en-GB: "Importing track %{n} of %{count} to %{folder}"
+cd.import_to:
+  en-GB: "Import to which folder?"
+cd.import_to_body:
+  en-GB: "The CD is saved as FLAC, in a folder for its artist and album."
+cd.no_folders:
+  en-GB: "Choose a music folder to import CDs to"
+cd.busy:
+  en-GB: "The CD is being imported"
+cd.imported:
+  en-GB: "Imported “%{album}”"
+cd.import_cancelled:
+  en-GB: "Import stopped"
+cd.import_failed:
+  en-GB: "Couldn't import the CD: %{error}"

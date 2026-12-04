@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bloom_disc::overlay::{OverlayUpdate, Plane, PlaneImage};
@@ -30,6 +31,7 @@ use image::{Frame, RgbaImage};
 
 use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
+use super::audio_cd::{self as audio_cd_ui, CdImport, ImportEvent};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
@@ -80,6 +82,7 @@ use super::video_menu::{self, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
 use super::*;
 use super::{insert_prompt, play_prompt};
+use crate::audio_cd::{self, AudioCd};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
@@ -342,6 +345,13 @@ pub struct PlayerView {
     song_bar: Option<Entity<SongBar>>,
     /// Whether the files the Home and Recent pages show are still there.
     presence: Presence,
+    /// Audio CDs in the drives, once read (the Audio CD page shows the
+    /// first), and the drives whose CD is being read.
+    audio_cds: Vec<AudioCd>,
+    cds_reading: std::collections::HashSet<PathBuf>,
+    /// A CD being imported, and asking which library folder to.
+    cd_import: Option<CdImport>,
+    cd_folder_dialog: bool,
     /// The Videos page's pictures, by film or episode: see [`ArtIndex`].
     art_index: RefCell<Option<ArtIndex>>,
     /// Counts changes to the playlists, and the latest written (so an
@@ -745,6 +755,10 @@ impl PlayerView {
             page_view: None,
             song_bar: None,
             presence: Presence::default(),
+            audio_cds: Vec::new(),
+            cds_reading: Default::default(),
+            cd_import: None,
+            cd_folder_dialog: false,
             art_index: RefCell::new(None),
             playlists_changes: 0,
             playlists_written: Default::default(),
@@ -2734,6 +2748,15 @@ impl PlayerView {
                     d.child(music::view(model, self.music_nav.items_nav(), cx))
                 } else if let Some(choice) = &self.choice {
                     d.child(self.disc_chooser(choice, cx).into_any_element())
+                } else if self.sidebar_item == SidebarItem::AudioCd
+                    && let Some(cd) = self.audio_cds.first()
+                {
+                    let model = audio_cd_ui::CdModel {
+                        cd,
+                        playing: self.song_path(),
+                        import: self.cd_import.as_ref().filter(|i| i.device == cd.device),
+                    };
+                    d.child(audio_cd_ui::page(model, cx))
                 } else if self.sidebar_item == SidebarItem::Recent {
                     d.child(recent::page(self.recent_model(), cx))
                 } else if self.sidebar_item == SidebarItem::Playlists {
@@ -6400,7 +6423,11 @@ impl PlayerView {
         self.sidebar_item = item;
         let leaves_film = matches!(
             item,
-            SidebarItem::Home | SidebarItem::Music | SidebarItem::Videos | SidebarItem::Playlists
+            SidebarItem::Home
+                | SidebarItem::Music
+                | SidebarItem::AudioCd
+                | SidebarItem::Videos
+                | SidebarItem::Playlists
         );
         if leaves_film && self.source.is_some() {
             self.save_session();
@@ -6447,7 +6474,8 @@ impl PlayerView {
     }
 
     fn overlay_open(&self) -> bool {
-        self.os_search.is_some()
+        self.cd_folder_dialog
+            || self.os_search.is_some()
             || self.song_menu.is_some()
             || self.tag_editor.is_some()
             || self.video_item_menu.is_some()
@@ -6474,7 +6502,9 @@ impl PlayerView {
 
     /// Close the topmost popover/dialog; `false` if none was open.
     fn close_topmost(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.shortcut_editor.is_some() {
+        if self.cd_folder_dialog {
+            self.close_cd_folder_dialog(cx);
+        } else if self.shortcut_editor.is_some() {
             self.close_shortcut_editor(cx);
         } else if self.reset_confirm {
             self.cancel_reset_settings(cx);
@@ -7224,11 +7254,398 @@ impl PlayerView {
         self.open(session.source, start, cx);
     }
 
+    /// The drives holding audio CDs now: read those put in (and look them
+    /// up), and forget those taken out.
+    fn audio_cds_changed(&mut self, devices: &[PathBuf], cx: &mut Context<Self>) {
+        let gone: Vec<PathBuf> = self
+            .audio_cds
+            .iter()
+            .map(|c| c.device.clone())
+            .filter(|d| !devices.contains(d))
+            .collect();
+        if !gone.is_empty() {
+            self.audio_cds.retain(|c| devices.contains(&c.device));
+            for device in &gone {
+                self.cd_removed(device, cx);
+            }
+            cx.notify();
+        }
+        self.cds_reading.retain(|d| devices.contains(d));
+        for device in devices {
+            if !self.audio_cds.iter().any(|c| &c.device == device)
+                && self.cds_reading.insert(device.clone())
+            {
+                self.read_cd(device.clone(), cx);
+            }
+        }
+    }
+
+    /// Read the CD in `device`, then ask MusicBrainz about it, then fetch
+    /// its cover (each in the background, shown as it comes).
+    fn read_cd(&mut self, device: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let reading = device.clone();
+            let read = cx
+                .background_spawn(async move { AudioCd::read(&reading) })
+                .await;
+            let cd = match read {
+                Ok(cd) => cd,
+                Err(e) => {
+                    // Not tried again until it's taken out and put back.
+                    tracing::warn!(device = %device.display(), error = %e, "can't read the CD");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |view, cx| {
+                // Taken out while it was read.
+                if !view.cds_reading.remove(&device) {
+                    return;
+                }
+                tracing::info!(device = %device.display(), disc = %cd.disc_id, tracks = cd.tracks.len(), "audio CD");
+                let disc_id = cd.disc_id.clone();
+                view.audio_cds.push(cd);
+                view.look_up_cd(disc_id, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ask MusicBrainz about the CD with `disc_id` (asking again, a few
+    /// times, while it's busy or can't be reached), then fetch its cover.
+    fn look_up_cd(&mut self, disc_id: String, cx: &mut Context<Self>) {
+        let Some(cd) = self.audio_cds.iter_mut().find(|c| c.disc_id == disc_id) else {
+            return;
+        };
+        cd.looking_up = true;
+        cd.lookup_failed = false;
+        let toc = cd.toc.clone();
+        cx.spawn(async move |this, cx| {
+            let mut result = Err(audio_cd::LookupError::Failed(String::new()));
+            for attempt in 0..CD_LOOKUP_TRIES {
+                let (id, toc) = (disc_id.clone(), toc.clone());
+                result = cx
+                    .background_spawn(async move { audio_cd::look_up(&id, &toc) })
+                    .await;
+                let wait = match &result {
+                    Ok(_) => break,
+                    // A little longer each time.
+                    Err(audio_cd::LookupError::Busy(after)) => {
+                        *after + Duration::from_secs(attempt.into())
+                    }
+                    Err(audio_cd::LookupError::Failed(_)) => Duration::from_secs(2 << attempt),
+                };
+                if let Err(e) = &result {
+                    tracing::debug!(error = %e, attempt, "CD lookup: asking again");
+                }
+                if attempt + 1 < CD_LOOKUP_TRIES {
+                    cx.background_executor().timer(wait).await;
+                }
+            }
+            let mut failed = result.is_err();
+            let mut release = result
+                .inspect_err(|e| tracing::warn!(error = %e, "can't look the CD up"))
+                .ok()
+                .flatten();
+            // MusicBrainz doesn't know it, or can't be reached: GnuDB.
+            if release.is_none() {
+                let (id, toc) = (disc_id.clone(), toc.clone());
+                match cx
+                    .background_spawn(async move { audio_cd::look_up_gnudb(&id, &toc) })
+                    .await
+                {
+                    Ok(found) => {
+                        if found.is_some() {
+                            tracing::info!("CD found on GnuDB");
+                            failed = false;
+                        }
+                        release = found;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "can't look the CD up on GnuDB");
+                        failed = true;
+                    }
+                }
+            }
+            let for_cover = release.clone();
+            let _ = this.update(cx, |view, cx| {
+                if let Some(cd) = view.audio_cds.iter_mut().find(|c| c.disc_id == disc_id) {
+                    cd.release = release;
+                    cd.looking_up = false;
+                    cd.lookup_failed = failed;
+                    cx.notify();
+                }
+            });
+            let Some(release) = for_cover else { return };
+            let id = disc_id.clone();
+            let cover = cx
+                .background_spawn(async move { audio_cd::cover(&id, &release) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(cd) = view.audio_cds.iter_mut().find(|c| c.disc_id == disc_id) {
+                    cd.cover = cover;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The Audio CD page's "Try again", after MusicBrainz couldn't be
+    /// asked.
+    pub(super) fn retry_cd_lookup(&mut self, cx: &mut Context<Self>) {
+        if let Some(disc_id) = self.audio_cds.first().map(|c| c.disc_id.clone()) {
+            self.look_up_cd(disc_id, cx);
+            cx.notify();
+        }
+    }
+
+    /// The CD in `device` was taken out: stop playing it, and leave its
+    /// page.
+    fn cd_removed(&mut self, device: &Path, cx: &mut Context<Self>) {
+        let from_cd =
+            |path: &Path| bloom_media::cd::parse_track_path(path).is_some_and(|(d, _)| d == device);
+        let queued = self.song_queue.len();
+        self.song_queue.retain(|s| !from_cd(&s.track.path));
+        if self.song.as_ref().is_some_and(|s| from_cd(&s.track.path)) {
+            self.stop_song(cx);
+        } else if self.song_queue.len() != queued {
+            self.queues_changed(cx);
+        }
+        if let Some(import) = self.cd_import.as_ref().filter(|i| i.device == device) {
+            import.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.audio_cds.is_empty() {
+            self.cd_folder_dialog = false;
+            if self.sidebar_item == SidebarItem::AudioCd {
+                self.sidebar_item = SidebarItem::Music;
+            }
+        }
+    }
+
+    /// Play the CD from track `from` (an index), the rest after it, as an
+    /// album.
+    pub(super) fn play_cd(&mut self, from: usize, cx: &mut Context<Self>) {
+        let Some(cd) = self.audio_cds.first() else {
+            return;
+        };
+        if self
+            .cd_import
+            .as_ref()
+            .is_some_and(|i| i.device == cd.device)
+        {
+            self.show_notice(t!("cd.busy"), cx);
+            return;
+        }
+        let (artist, album) = (audio_cd_ui::artist_name(cd), audio_cd_ui::album_name(cd));
+        let disc = cd.release.as_ref().map(|r| r.disc);
+        let songs: Vec<SongChoice> = cd
+            .tracks
+            .iter()
+            .enumerate()
+            .skip(from)
+            .map(|(i, t)| SongChoice {
+                track: TrackEntry {
+                    path: bloom_media::cd::track_path(&cd.device, t.number),
+                    title: audio_cd_ui::track_title(cd, i),
+                    number: Some(u32::from(t.number)),
+                    disc,
+                    duration_ms: t.duration().as_millis() as u64,
+                    artist: cd.guest_artist(i).map(str::to_string),
+                },
+                artist: artist.clone(),
+                album: album.clone(),
+                cover: cd.cover.clone(),
+                album_key: None,
+                from_album: i > from,
+            })
+            .collect();
+        let choice = PlayChoice::Songs(songs);
+        if self.song.is_some() {
+            self.choose_while_playing(choice, cx);
+        } else {
+            self.play_choice(choice, cx);
+        }
+    }
+
+    /// "Import": to the music folder, or ask which if there's more than
+    /// one.
+    pub(super) fn import_cd(&mut self, cx: &mut Context<Self>) {
+        if self.cd_import.is_some() {
+            return;
+        }
+        let roots = self.config.audio.roots();
+        match roots.as_slice() {
+            [] => {
+                self.show_notice(t!("cd.no_folders"), cx);
+                self.open_library_settings(cx);
+            }
+            [root] => self.start_cd_import(root.clone(), cx),
+            _ => {
+                self.cd_folder_dialog = true;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn close_cd_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        self.cd_folder_dialog = false;
+        cx.notify();
+    }
+
+    /// Import the CD to the library folder `root`, on a thread of its own.
+    pub(super) fn start_cd_import(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.cd_folder_dialog = false;
+        let Some(cd) = self.audio_cds.first() else {
+            return;
+        };
+        if self.cd_import.is_some() {
+            return;
+        }
+        let device = cd.device.clone();
+        let album = audio_cd_ui::album_name(cd);
+        let plan = audio_cd::Import::plan(
+            cd,
+            &root,
+            &t!("cd.unknown_artist"),
+            &t!("cd.unknown_album"),
+            |n| t!("cd.track", n = n).into_owned(),
+        );
+        // The drive can't play it and rip it at once.
+        let playing_it = self
+            .song
+            .as_ref()
+            .and_then(|s| bloom_media::cd::parse_track_path(&s.track.path))
+            .is_some_and(|(d, _)| d == device);
+        if playing_it {
+            self.stop_song(cx);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cd_import = Some(CdImport {
+            device: device.clone(),
+            folder: plan.folder.clone(),
+            track: 0,
+            fraction: 0.,
+            tracks: plan.rips.len(),
+            cancel: cancel.clone(),
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let spawned = std::thread::Builder::new()
+            .name("bloom-cd-import".into())
+            .spawn(move || {
+                let result = bloom_media::cd::rip(
+                    &device,
+                    &plan.rips,
+                    &mut |i, f| {
+                        let _ = tx.send_blocking(ImportEvent::Progress(i, f));
+                    },
+                    &mut |i| {
+                        if let Err(e) = plan.tag(i) {
+                            tracing::warn!(error = %e, "can't tag an imported track");
+                        }
+                    },
+                    &cancel,
+                );
+                if result.is_ok() {
+                    plan.place_cover();
+                }
+                let _ = tx.send_blocking(ImportEvent::Done(result));
+            });
+        if let Err(e) = spawned {
+            self.cd_import = None;
+            self.show_notice(t!("cd.import_failed", error = e), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.cd_import_event(event, &album, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cd_import_event(&mut self, event: ImportEvent, album: &str, cx: &mut Context<Self>) {
+        match event {
+            ImportEvent::Progress(track, fraction) => {
+                if let Some(import) = &mut self.cd_import {
+                    import.track = track;
+                    import.fraction = fraction;
+                }
+            }
+            ImportEvent::Done(result) => {
+                let Some(import) = self.cd_import.take() else {
+                    return;
+                };
+                match result {
+                    Ok(()) => {
+                        tracing::info!(folder = %import.folder.display(), "CD imported");
+                        self.show_notice(t!("cd.imported", album = album), cx);
+                    }
+                    Err(_) if import.cancel.load(Ordering::Relaxed) => {
+                        self.show_notice(t!("cd.import_cancelled"), cx);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "CD import failed");
+                        self.show_notice(t!("cd.import_failed", error = e), cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_cd_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(import) = &self.cd_import {
+            import.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    /// The Audio CD page's "Eject".
+    pub(super) fn eject_cd(&mut self, cx: &mut Context<Self>) {
+        let Some(device) = self.audio_cds.first().map(|c| c.device.clone()) else {
+            return;
+        };
+        if let Some(import) = self.cd_import.as_ref().filter(|i| i.device == device) {
+            import.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.spawn(async move |this, cx| {
+            let target = device.clone();
+            let result = cx
+                .background_spawn(async move { drives::eject(&target) })
+                .await;
+            if let Err(e) = result {
+                tracing::warn!(device = %device.display(), error = %e, "eject failed");
+                let _ = this.update(cx, |view, cx| {
+                    view.show_notice(
+                        t!("discs.eject_failed", device = device.display(), error = e),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Check the drives every couple of seconds (as often as the kernel looks
     /// for media changes) for Blu-rays being put in.
     fn watch_drives(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut watch = cx.background_spawn(async { InsertWatch::new() }).await;
+            // CDs already in.
+            let cds = watch.audio_cds().to_vec();
+            if this
+                .update(cx, |view, cx| view.audio_cds_changed(&cds, cx))
+                .is_err()
+            {
+                return;
+            }
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let (inserted, removed);
@@ -7239,6 +7656,7 @@ impl PlayerView {
                     })
                     .await;
                 let alive = this.update(cx, |view, cx| {
+                    view.audio_cds_changed(watch.audio_cds(), cx);
                     if view.loaded_discs != watch.media() {
                         view.loaded_discs = watch.media().to_vec();
                         cx.notify();
@@ -9368,6 +9786,10 @@ const VIDEO_FINISHED: Duration = Duration::from_secs(60);
 /// Most videos or songs a home page row shows (fewer as fit).
 const HOME_ITEMS: usize = 8;
 
+/// How many times MusicBrainz is asked about a CD before giving up (it's
+/// often busy for a moment).
+const CD_LOOKUP_TRIES: u32 = 5;
+
 /// How often the controller's time moves while a song plays, at slowest.
 const SONG_TICK: Duration = Duration::from_millis(250);
 /// The fastest it moves: about one display frame.
@@ -9618,7 +10040,12 @@ impl Render for PlayerView {
                     .flex()
                     .flex_row()
                     .when(self.rail_space > 0.0, |d| {
-                        d.child(sidebar::rail(self.sidebar_item, self.rail_space, cx))
+                        d.child(sidebar::rail(
+                            self.sidebar_item,
+                            self.rail_space,
+                            !self.audio_cds.is_empty(),
+                            cx,
+                        ))
                     })
                     .child(
                         div()
@@ -9663,6 +10090,9 @@ impl Render for PlayerView {
                 ))
             })
             .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
+            .when(self.cd_folder_dialog, |d| {
+                d.child(audio_cd_ui::folder_dialog(&self.config.audio.roots(), cx))
+            })
             .when_some(self.shortcut_editor.as_ref(), |d, editor| {
                 d.child(shortcut_editor::dialog(
                     editor,

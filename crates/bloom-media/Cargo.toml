@@ -11,6 +11,9 @@ ffmpeg-next.workspace = true
 cpal.workspace = true
 tracing.workspace = true
 dolby_vision = { version = "3.4", default-features = false }
+libc = "0.2"
+sha1_smol = "1"
+base64 = "0.23"
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
