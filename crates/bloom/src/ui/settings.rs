@@ -24,9 +24,9 @@ use super::overlay::{
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AUTO_REGION, AutoHide, ClickAction, Config, ContrastRecovery, ControlsConfig, Decryption,
-    DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction, Language,
-    MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
+    AUTO_REGION, AutoHide, CdImportMode, ClickAction, Config, ContrastRecovery, ControlsConfig,
+    Decryption, DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction,
+    Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
     UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
@@ -127,6 +127,7 @@ impl SettingsPage {
 pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
 pub(super) const WHILE_PLAYING: &str = "while-playing";
+pub(super) const CD_IMPORT: &str = "cd-import";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
@@ -987,6 +988,20 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         |view, on, cx| {
                             view.update_config(|c| c.audio.pause_for_other_players = on, cx)
                         },
+                        cx,
+                    ),
+                ))
+                .child(section_heading(t!("settings.audio_cds")))
+                .child(setting_row(
+                    "cd-import",
+                    t!("settings.cd_import"),
+                    t!("settings.cd_import_info"),
+                    select(
+                        CD_IMPORT,
+                        &CdImportMode::ALL.map(|v| (cd_import_label(v), v)),
+                        config.audio.cd_import,
+                        open_select == Some(CD_IMPORT),
+                        |view, value, cx| view.update_config(|c| c.audio.cd_import = value, cx),
                         cx,
                     ),
                 )),
@@ -2589,6 +2604,13 @@ fn play_on_insert_label(value: PlayOnInsert) -> Cow<'static, str> {
         PlayOnInsert::Never => t!("settings.restart.never"),
         PlayOnInsert::Ask => t!("settings.restart.ask"),
         PlayOnInsert::Always => t!("settings.restart.always"),
+    }
+}
+
+fn cd_import_label(value: CdImportMode) -> Cow<'static, str> {
+    match value {
+        CdImportMode::Secure => t!("settings.cd_import.secure"),
+        CdImportMode::Fast => t!("settings.cd_import.fast"),
     }
 }
 

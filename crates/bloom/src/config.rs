@@ -4,6 +4,7 @@
 //! their own libaacs `KEYDB.cfg`, or leave it unset to let libaacs search
 //! its default locations (`~/.config/aacs/KEYDB.cfg`, …).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -651,6 +652,28 @@ pub struct AudioConfig {
     /// While Bloom is in the mini-player or the tray, fade out and pause
     /// the music when another program starts playing.
     pub pause_for_other_players: bool,
+    /// How audio CDs are read when they're imported.
+    pub cd_import: CdImportMode,
+    /// Each CD drive's read offset in samples (by make and model), found
+    /// when a CD AccurateRip knows is imported.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub drive_offsets: BTreeMap<String, i32>,
+}
+
+/// How an audio CD is read when it's imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CdImportMode {
+    /// With error correction (libcdio-paranoia): read again where it's
+    /// unsure, so scratches don't become clicks. Slower.
+    #[default]
+    Secure,
+    /// Straight through, as fast as the drive goes.
+    Fast,
+}
+
+impl CdImportMode {
+    pub const ALL: [Self; 2] = [Self::Secure, Self::Fast];
 }
 
 impl Default for AudioConfig {
@@ -667,6 +690,8 @@ impl Default for AudioConfig {
             waveform: true,
             normalise: false,
             pause_for_other_players: false,
+            cd_import: CdImportMode::default(),
+            drive_offsets: BTreeMap::new(),
         }
     }
 }

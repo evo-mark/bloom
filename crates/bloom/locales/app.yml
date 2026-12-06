@@ -685,6 +685,16 @@ settings.sound_output:
   en-GB: "Device output"
 settings.output:
   en-GB: "Output"
+settings.audio_cds:
+  en-GB: "Audio CDs"
+settings.cd_import:
+  en-GB: "Import"
+settings.cd_import_info:
+  en-GB: "Secure reads the disc with error correction, reading again wherever it's unsure, so scratches don't turn into clicks; it takes around a quarter of an hour for a full CD. Fast reads straight through, in a few minutes, and suits clean discs."
+settings.cd_import.secure:
+  en-GB: "Secure"
+settings.cd_import.fast:
+  en-GB: "Fast"
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
 settings.while_playing:
@@ -1844,3 +1854,19 @@ cd.import_cancelled:
   en-GB: "Import stopped"
 cd.import_failed:
   en-GB: "Couldn't import the CD: %{error}"
+cd.preparing:
+  en-GB: "Getting ready to import to %{folder}"
+cd.finding_offset:
+  en-GB: "Measuring the drive's read offset (only the first time)"
+cd.rereading:
+  en-GB: "Reading track %{n} again carefully (%{k} of %{count})"
+cd.accurate:
+  en-GB: "Accurate: the same as %{n} other rips (AccurateRip)"
+cd.mismatch:
+  en-GB: "Doesn't match other rips: it may have been misread, or this pressing is new to AccurateRip"
+cd.unchecked:
+  en-GB: "Imported; there were no other rips to check it against"
+cd.imported_accurate:
+  en-GB: "Imported “%{album}”: every track matches other rips"
+cd.imported_mismatch:
+  en-GB: "Imported “%{album}”: %{n} of %{count} tracks don't match other rips"

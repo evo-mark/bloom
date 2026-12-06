@@ -11,9 +11,9 @@ use rust_i18n::t;
 use super::PlayerView;
 use super::inertia::{Inertial, ScrollArea};
 use super::music::{art, duration, tracks};
-use super::overlay::{backdrop, card, secondary_button, text_button};
+use super::overlay::{backdrop, card, explanation, secondary_button, text_button};
 use super::theme::colors;
-use crate::audio_cd::AudioCd;
+use crate::audio_cd::{AudioCd, TrackCheck};
 
 /// The cover's size.
 const COVER: f32 = 200.;
@@ -25,24 +25,51 @@ pub(super) struct CdImport {
     pub device: PathBuf,
     /// The album's folder.
     pub folder: PathBuf,
-    /// The track being ripped (an index), and how far through it is.
+    pub phase: ImportPhase,
+    /// The track being read (an index into those the phase reads), and
+    /// how far through it is.
     pub track: usize,
     pub fraction: f32,
     pub tracks: usize,
     pub cancel: Arc<AtomicBool>,
 }
 
+/// What an import is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ImportPhase {
+    /// Asking AccurateRip about the disc.
+    Preparing,
+    /// Reading a track to find the drive's read offset.
+    FindingOffset,
+    /// Ripping every track.
+    Ripping,
+    /// Reading these tracks (indexes) again with error correction: they
+    /// didn't match AccurateRip when read fast.
+    Rereading(Vec<usize>),
+}
+
 impl CdImport {
-    /// How far through the whole disc (0..=1).
-    fn overall(&self) -> f32 {
-        ((self.track as f32 + self.fraction) / self.tracks.max(1) as f32).clamp(0., 1.)
+    /// How far through the phase (0..=1); `None` while there's no telling.
+    fn overall(&self) -> Option<f32> {
+        let count = match &self.phase {
+            ImportPhase::Preparing | ImportPhase::FindingOffset => return None,
+            ImportPhase::Ripping => self.tracks,
+            ImportPhase::Rereading(again) => again.len(),
+        };
+        Some(((self.track as f32 + self.fraction) / count.max(1) as f32).clamp(0., 1.))
     }
 }
 
 /// What the import thread says.
 pub(super) enum ImportEvent {
-    /// Ripping track `.0` (an index), this far through it.
+    Phase(ImportPhase),
+    /// The phase's track `.0` (an index into those it reads), this far
+    /// through.
     Progress(usize, f32),
+    /// Track `.0` (an index) is in place, and checked out like this.
+    Checked(usize, TrackCheck),
+    /// The drive's read offset was found.
+    Offset(i32),
     Done(Result<(), String>),
 }
 
@@ -217,12 +244,23 @@ pub(super) fn page(model: CdModel, cx: &mut Context<PlayerView>) -> AnyElement {
 
 /// How the import's going, with a button to stop it.
 fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
-    let label = t!(
-        "cd.importing",
-        n = import.track + 1,
-        count = import.tracks,
-        folder = crate::screenshot::tilde(&import.folder)
-    );
+    let folder = crate::screenshot::tilde(&import.folder);
+    let label = match &import.phase {
+        ImportPhase::Preparing => t!("cd.preparing", folder = folder),
+        ImportPhase::FindingOffset => t!("cd.finding_offset"),
+        ImportPhase::Ripping => t!(
+            "cd.importing",
+            n = import.track + 1,
+            count = import.tracks,
+            folder = folder
+        ),
+        ImportPhase::Rereading(again) => t!(
+            "cd.rereading",
+            n = again.get(import.track).map_or(0, |i| i + 1),
+            k = import.track + 1,
+            count = again.len()
+        ),
+    };
     div()
         .flex_none()
         .flex()
@@ -260,7 +298,7 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
                     div()
                         .h_full()
                         .rounded_full()
-                        .w(relative(import.overall()))
+                        .w(relative(import.overall().unwrap_or(0.)))
                         .bg(colors().seek_fill),
                 ),
         )
@@ -268,7 +306,8 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
 }
 
 /// Track `i`: click to play the disc from there. The one playing is
-/// highlighted; those imported have a tick.
+/// highlighted; those imported have a tick (or a warning, if they don't
+/// match other rips).
 fn track_row(
     cd: &AudioCd,
     i: usize,
@@ -279,7 +318,8 @@ fn track_row(
     let track = cd.tracks[i];
     let path = bloom_media::cd::track_path(&cd.device, track.number);
     let on = playing == Some(path.as_path());
-    let imported = import.is_some_and(|im| i < im.track);
+    let _ = import;
+    let check = cd.checks.get(i).copied().flatten();
     let number = div()
         .w(px(28.))
         .flex_none()
@@ -334,14 +374,22 @@ fn track_row(
                         .child(artist.to_string())
                 })),
         )
-        .when(imported, |d| {
-            d.child(
-                svg()
-                    .path("icons/check.svg")
-                    .size(px(14.))
-                    .text_color(colors().highlight),
-            )
-        })
+        .children(check.map(|check| {
+            let (icon, colour, text) = match check {
+                TrackCheck::Accurate(n) => (
+                    "icons/check.svg",
+                    colors().highlight,
+                    t!("cd.accurate", n = n),
+                ),
+                TrackCheck::Mismatch => ("icons/warning.svg", colors().error, t!("cd.mismatch")),
+                TrackCheck::Unchecked => ("icons/check.svg", colors().muted, t!("cd.unchecked")),
+            };
+            div()
+                .id(ElementId::Name(format!("cd-check-{i}").into()))
+                .flex_none()
+                .child(svg().path(icon).size(px(14.)).text_color(colour))
+                .tooltip(explanation(text))
+        }))
         .child(
             div()
                 .flex_none()

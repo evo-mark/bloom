@@ -31,7 +31,7 @@ use image::{Frame, RgbaImage};
 
 use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
-use super::audio_cd::{self as audio_cd_ui, CdImport, ImportEvent};
+use super::audio_cd::{self as audio_cd_ui, CdImport, ImportEvent, ImportPhase};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
@@ -82,7 +82,7 @@ use super::video_menu::{self, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
 use super::*;
 use super::{insert_prompt, play_prompt};
-use crate::audio_cd::{self, AudioCd};
+use crate::audio_cd::{self, AudioCd, TrackCheck};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
@@ -583,6 +583,96 @@ pub struct PlayerView {
     hover: HoverFilter,
     /// Sends the hover once the pointer has rested (see `hover`).
     _hover_timer: Option<Task<()>>,
+}
+
+/// Import a CD (on the import thread): ask AccurateRip about it, find the
+/// drive's read offset if it's not known, rip every track (tagging each
+/// as it's done) and check it, then (if it was read fast) read again
+/// carefully any that don't match.
+fn import_cd(
+    device: &Path,
+    toc: &bloom_media::cd::Toc,
+    plan: &audio_cd::Import,
+    secure: bool,
+    known_offset: Option<i32>,
+    tx: &async_channel::Sender<ImportEvent>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    use bloom_media::{accuraterip, cd};
+    let pressings = audio_cd::accuraterip(toc).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "can't check the rip against AccurateRip");
+        Vec::new()
+    });
+    let mut offset = known_offset;
+    if offset.is_none() && !pressings.is_empty() {
+        let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::FindingOffset));
+        match cd::find_drive_offset(device, toc, &pressings, cancel) {
+            Ok(Some(found)) => {
+                offset = Some(found);
+                let _ = tx.send_blocking(ImportEvent::Offset(found));
+            }
+            Ok(None) => tracing::info!("couldn't find the CD drive's read offset"),
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err("cancelled".into()),
+            Err(e) => tracing::warn!(error = %e, "couldn't find the CD drive's read offset"),
+        }
+    }
+    let check = |i: usize, sums| {
+        if pressings.is_empty() {
+            TrackCheck::Unchecked
+        } else {
+            accuraterip::confidence(&pressings, i, sums)
+                .map_or(TrackCheck::Mismatch, TrackCheck::Accurate)
+        }
+    };
+    let finish = |i: usize, check: TrackCheck| {
+        if let Err(e) = plan.tag(i) {
+            tracing::warn!(error = %e, "can't tag an imported track");
+        }
+        let _ = tx.send_blocking(ImportEvent::Checked(i, check));
+    };
+    let offset = offset.unwrap_or(0);
+    let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::Ripping));
+    let mut mismatched = Vec::new();
+    cd::rip(
+        device,
+        cd::RipOptions { secure, offset },
+        &plan.rips,
+        &mut |i, f| {
+            let _ = tx.send_blocking(ImportEvent::Progress(i, f));
+        },
+        &mut |i, sums| {
+            let checked = check(i, sums);
+            if checked == TrackCheck::Mismatch {
+                mismatched.push(i);
+            }
+            finish(i, checked);
+        },
+        cancel,
+    )?;
+    if secure || mismatched.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(tracks = ?mismatched, "reading tracks that don't match AccurateRip again");
+    let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::Rereading(
+        mismatched.clone(),
+    )));
+    let rips: Vec<cd::Rip> = mismatched.iter().map(|&i| plan.rips[i].clone()).collect();
+    cd::rip(
+        device,
+        cd::RipOptions {
+            secure: true,
+            offset,
+        },
+        &rips,
+        &mut |j, f| {
+            let _ = tx.send_blocking(ImportEvent::Progress(j, f));
+        },
+        &mut |j, sums| {
+            let i = mismatched[j];
+            finish(i, check(i, sums));
+        },
+        cancel,
+    )
 }
 
 impl PlayerView {
@@ -7504,6 +7594,7 @@ impl PlayerView {
         }
         let device = cd.device.clone();
         let album = audio_cd_ui::album_name(cd);
+        let toc = cd.toc.clone();
         let plan = audio_cd::Import::plan(
             cd,
             &root,
@@ -7520,32 +7611,34 @@ impl PlayerView {
         if playing_it {
             self.stop_song(cx);
         }
+        let secure = self.config.audio.cd_import == crate::config::CdImportMode::Secure;
+        // The drive's offset, if it's been found before.
+        let model = drives::drives()
+            .into_iter()
+            .find(|d| d.device == device)
+            .and_then(|d| d.model);
+        let known_offset = model
+            .as_ref()
+            .and_then(|m| self.config.audio.drive_offsets.get(m).copied());
+        let count = plan.rips.len();
+        if let Some(cd) = self.audio_cds.iter_mut().find(|c| c.device == device) {
+            cd.checks = vec![None; count];
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cd_import = Some(CdImport {
             device: device.clone(),
             folder: plan.folder.clone(),
+            phase: ImportPhase::Preparing,
             track: 0,
             fraction: 0.,
-            tracks: plan.rips.len(),
+            tracks: count,
             cancel: cancel.clone(),
         });
         let (tx, rx) = async_channel::unbounded();
         let spawned = std::thread::Builder::new()
             .name("bloom-cd-import".into())
             .spawn(move || {
-                let result = bloom_media::cd::rip(
-                    &device,
-                    &plan.rips,
-                    &mut |i, f| {
-                        let _ = tx.send_blocking(ImportEvent::Progress(i, f));
-                    },
-                    &mut |i| {
-                        if let Err(e) = plan.tag(i) {
-                            tracing::warn!(error = %e, "can't tag an imported track");
-                        }
-                    },
-                    &cancel,
-                );
+                let result = import_cd(&device, &toc, &plan, secure, known_offset, &tx, &cancel);
                 if result.is_ok() {
                     plan.place_cover();
                 }
@@ -7559,7 +7652,9 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this
-                    .update(cx, |view, cx| view.cd_import_event(event, &album, cx))
+                    .update(cx, |view, cx| {
+                        view.cd_import_event(event, &album, model.as_deref(), cx)
+                    })
                     .is_err()
                 {
                     return;
@@ -7570,12 +7665,46 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn cd_import_event(&mut self, event: ImportEvent, album: &str, cx: &mut Context<Self>) {
+    fn cd_import_event(
+        &mut self,
+        event: ImportEvent,
+        album: &str,
+        drive: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         match event {
+            ImportEvent::Phase(phase) => {
+                if let Some(import) = &mut self.cd_import {
+                    import.phase = phase;
+                    import.track = 0;
+                    import.fraction = 0.;
+                }
+            }
             ImportEvent::Progress(track, fraction) => {
                 if let Some(import) = &mut self.cd_import {
                     import.track = track;
                     import.fraction = fraction;
+                }
+            }
+            ImportEvent::Checked(i, check) => {
+                let device = self.cd_import.as_ref().map(|im| im.device.clone());
+                if let Some(slot) = self
+                    .audio_cds
+                    .iter_mut()
+                    .find(|c| Some(&c.device) == device.as_ref())
+                    .and_then(|c| c.checks.get_mut(i))
+                {
+                    *slot = Some(check);
+                }
+            }
+            ImportEvent::Offset(offset) => {
+                tracing::info!(drive, offset, "found the CD drive's read offset");
+                if let Some(drive) = drive {
+                    self.config
+                        .audio
+                        .drive_offsets
+                        .insert(drive.to_string(), offset);
+                    self.save_settings();
                 }
             }
             ImportEvent::Done(result) => {
@@ -7585,7 +7714,31 @@ impl PlayerView {
                 match result {
                     Ok(()) => {
                         tracing::info!(folder = %import.folder.display(), "CD imported");
-                        self.show_notice(t!("cd.imported", album = album), cx);
+                        let checks: Vec<TrackCheck> = self
+                            .audio_cds
+                            .iter()
+                            .find(|c| c.device == import.device)
+                            .map(|c| c.checks.iter().flatten().copied().collect())
+                            .unwrap_or_default();
+                        let count = checks.len();
+                        let mismatched = checks
+                            .iter()
+                            .filter(|c| **c == TrackCheck::Mismatch)
+                            .count();
+                        let accurate = checks.iter().all(|c| matches!(c, TrackCheck::Accurate(_)));
+                        let notice = if mismatched > 0 {
+                            t!(
+                                "cd.imported_mismatch",
+                                album = album,
+                                n = mismatched,
+                                count = count
+                            )
+                        } else if accurate && count > 0 {
+                            t!("cd.imported_accurate", album = album)
+                        } else {
+                            t!("cd.imported", album = album)
+                        };
+                        self.show_notice(notice, cx);
                     }
                     Err(_) if import.cancel.load(Ordering::Relaxed) => {
                         self.show_notice(t!("cd.import_cancelled"), cx);

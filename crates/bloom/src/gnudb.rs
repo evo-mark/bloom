@@ -22,30 +22,13 @@ const HELLO_HOST: &str = "evomark.co.uk";
 const PROTO: &str = "6";
 const PREGAP: u32 = 150;
 
-/// The disc's CDDB (freedb) ID.
-pub fn disc_id(toc: &Toc) -> u32 {
-    let secs = |lba: u32| (lba + PREGAP) / SECTORS_PER_SEC;
-    let digits = |mut n: u32| {
-        let mut sum = 0;
-        while n > 0 {
-            sum += n % 10;
-            n /= 10;
-        }
-        sum
-    };
-    let n: u32 = toc.tracks.iter().map(|t| digits(secs(t.start))).sum();
-    let first = toc.tracks.first().map_or(0, |t| secs(t.start));
-    let length = secs(toc.lead_out).saturating_sub(first);
-    ((n % 0xff) << 24) | (length << 8) | toc.tracks.len() as u32
-}
-
 /// `cddb query`'s arguments: the ID, the tracks' starts and the disc's
 /// length in seconds.
 fn query_command(toc: &Toc) -> String {
     let mut parts = vec![
         "cddb".to_string(),
         "query".to_string(),
-        format!("{:08x}", disc_id(toc)),
+        format!("{:08x}", toc.cddb_id()),
         toc.tracks.len().to_string(),
     ];
     parts.extend(toc.tracks.iter().map(|t| (t.start + PREGAP).to_string()));
@@ -215,7 +198,7 @@ mod tests {
     #[test]
     fn makes_cddb_ids() {
         // 12 tracks, 2759 s from the first (at 2 s) to the lead-out.
-        let id = disc_id(&toc());
+        let id = toc().cddb_id();
         assert_eq!(id & 0xff, 12);
         assert_eq!((id >> 8) & 0xffff, 2759);
         let query = query_command(&toc());
@@ -274,7 +257,7 @@ mod tests {
     #[ignore]
     fn gnudb_live() {
         let toc = bloom_media::cd::read_toc(std::path::Path::new("/dev/sr0")).unwrap();
-        println!("{:08x} {}", disc_id(&toc), query_command(&toc));
+        println!("{:08x} {}", toc.cddb_id(), query_command(&toc));
         let entry = fetch(&toc).unwrap();
         println!("{entry}");
         println!("{:#?}", release(&entry, toc.audio_tracks().len()));

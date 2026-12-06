@@ -5,8 +5,8 @@
 //! Audio is read through FFmpeg's `libcdio` input (libavdevice), which
 //! gives the whole disc as one stream of 16-bit stereo PCM, a sector
 //! (1/75 s, 588 samples) a packet, timed in sectors from the disc's
-//! start. Ripping turns on libcdio-paranoia's error correction; playing
-//! doesn't (a click is better than a stall).
+//! start. Ripping can turn on libcdio-paranoia's error correction;
+//! playing doesn't (a click is better than a stall).
 
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
+
+use crate::accuraterip::{self, Checksum, Checksums, Pressing, SECTOR_SAMPLES};
 use ffmpeg::format::context::Input;
 use ffmpeg::{ChannelLayout, Dictionary, codec, format};
 use ffmpeg_next as ffmpeg;
@@ -65,7 +67,7 @@ impl CdTrack {
 impl Toc {
     /// The tracks MusicBrainz counts: all but an Enhanced CD's data
     /// session at the end.
-    fn counted(&self) -> (&[TocEntry], u32) {
+    pub(crate) fn counted(&self) -> (&[TocEntry], u32) {
         let mut tracks = self.tracks.as_slice();
         let mut lead_out = self.lead_out;
         while let Some((last, rest)) = tracks.split_last() {
@@ -101,6 +103,23 @@ impl Toc {
                 }
             })
             .collect()
+    }
+
+    /// The disc's CDDB (freedb) ID: every track, data too.
+    pub fn cddb_id(&self) -> u32 {
+        let secs = |lba: u32| (lba + PREGAP) / SECTORS_PER_SEC;
+        let digits = |mut n: u32| {
+            let mut sum = 0;
+            while n > 0 {
+                sum += n % 10;
+                n /= 10;
+            }
+            sum
+        };
+        let n: u32 = self.tracks.iter().map(|t| digits(secs(t.start))).sum();
+        let first = self.tracks.first().map_or(0, |t| secs(t.start));
+        let length = secs(self.lead_out).saturating_sub(first);
+        ((n % 0xff) << 24) | (length << 8) | self.tracks.len() as u32
     }
 
     /// The disc's MusicBrainz disc ID (as libdiscid makes it).
@@ -252,28 +271,46 @@ pub(crate) fn seek(input: &mut Input, sector: u32) -> Result<(), String> {
 pub struct Rip {
     pub track: CdTrack,
     pub out: PathBuf,
+    /// The disc's first or last audio track (whose checksums leave out
+    /// their ends).
+    pub first: bool,
+    pub last: bool,
+}
+
+/// How tracks are ripped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RipOptions {
+    /// With libcdio-paranoia's error correction.
+    pub secure: bool,
+    /// The drive's read offset, in samples: how far on from where the
+    /// drive says a track starts it really does (AccurateRip's figure).
+    pub offset: i32,
 }
 
 /// Rip `tracks` from `device` to FLAC, one after another, calling
 /// `progress` with the track being ripped (an index into `tracks`) and how
-/// far through it is (0..=1), and `finished` with each once its file is in
-/// place. Each file is written beside its place and moved in once it's
-/// whole. Stops (leaving nothing half-written) if `cancel` is set. Slow:
-/// not on the UI thread.
+/// far through it is (0..=1), and `finished` with each (and its
+/// AccurateRip checksums) once its file is in place. Each file is written
+/// beside its place and moved in once it's whole. Stops (leaving nothing
+/// half-written) if `cancel` is set. Slow: not on the UI thread.
 pub fn rip(
     device: &Path,
+    options: RipOptions,
     tracks: &[Rip],
     progress: &mut dyn FnMut(usize, f32),
-    finished: &mut dyn FnMut(usize),
+    finished: &mut dyn FnMut(usize, Checksums),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
-    let mut input = open_input(device, true)?;
-    let index = input
-        .streams()
-        .best(ffmpeg::media::Type::Audio)
-        .ok_or("no audio on the CD")?
-        .index();
+    // Past the last track's end (and before the disc's start) the drive
+    // has nothing: an offset reads silence there.
+    let end = tracks
+        .iter()
+        .filter(|r| r.last)
+        .map(|r| r.track.start + r.track.sectors)
+        .min()
+        .unwrap_or(u32::MAX);
+    let mut reader = DiscReader::open(device, options.secure, end)?;
     for (i, rip) in tracks.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
@@ -283,59 +320,213 @@ pub fn rip(
         }
         let part = rip.out.with_extension("flac.part");
         let result = rip_track(
-            &mut input,
-            index,
-            rip.track,
+            &mut reader,
+            rip,
+            options.offset,
             &part,
             &mut |f| progress(i, f),
             cancel,
         )
-        .and_then(|()| std::fs::rename(&part, &rip.out).map_err(|e| e.to_string()));
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&part);
-            return Err(e);
+        .and_then(|sums| {
+            std::fs::rename(&part, &rip.out).map_err(|e| e.to_string())?;
+            Ok(sums)
+        });
+        match result {
+            Ok(sums) => finished(i, sums),
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
         }
-        finished(i);
     }
     Ok(())
 }
 
 fn rip_track(
-    input: &mut Input,
-    index: usize,
-    track: CdTrack,
+    reader: &mut DiscReader,
+    rip: &Rip,
+    offset: i32,
     out: &Path,
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<Checksums, String> {
     let mut flac = FlacWriter::create(out)?;
-    seek(input, track.start)?;
-    let total = track.sectors as usize * SECTOR_BYTES;
+    let samples = rip.track.sectors as usize * SECTOR_SAMPLES;
+    let mut sum = Checksum::new(samples as u32, rip.first, rip.last);
+    let from = i64::from(rip.track.start) * SECTOR_SAMPLES as i64 + i64::from(offset);
     let mut done = 0;
     let mut last_report = 0;
-    while done < total {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        let Some((stream, packet)) = input.packets().next() else {
-            return Err("the CD ended early".into());
-        };
-        if stream.index() != index {
-            continue;
-        }
-        let data = packet.data().unwrap_or_default();
-        let take = data.len().min(total - done);
-        flac.push(&data[..take])?;
-        done += take;
-        // Every second's worth.
-        if done - last_report >= SECTOR_BYTES * SECTORS_PER_SEC as usize {
-            last_report = done;
-            progress(done as f32 / total as f32);
-        }
-    }
+    reader.read(
+        from,
+        samples,
+        &mut |pcm| {
+            flac.push(pcm)?;
+            sum.push(pcm);
+            done += pcm.len() / 4;
+            // Every second's worth.
+            if done - last_report >= RATE as usize {
+                last_report = done;
+                progress(done as f32 / samples as f32);
+            }
+            Ok(())
+        },
+        cancel,
+    )?;
     flac.finish()?;
     progress(1.0);
-    Ok(())
+    Ok(sum.sums())
+}
+
+/// How far either way a drive's read offset is looked for (in samples).
+const OFFSET_RANGE: usize = 3000;
+/// How many tracks are tried when looking for it.
+const OFFSET_TRIES: usize = 3;
+
+/// The drive's read offset (see [`RipOptions::offset`]), found by reading
+/// a track (the shortest that isn't first or last) and finding where its
+/// checksum matches one of `pressings`. `None` if none did (the disc's
+/// too short, too scratched, or a pressing AccurateRip doesn't have). Slow
+/// (a track read at full speed): not on the UI thread.
+pub fn find_drive_offset(
+    device: &Path,
+    toc: &Toc,
+    pressings: &[Pressing],
+    cancel: &AtomicBool,
+) -> Result<Option<i32>, String> {
+    ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+    let tracks = toc.audio_tracks();
+    let Some(end) = tracks.last().map(|t| t.start + t.sectors) else {
+        return Ok(None);
+    };
+    let mut middle: Vec<(usize, CdTrack)> = tracks
+        .iter()
+        .copied()
+        .enumerate()
+        .skip(1)
+        .take(tracks.len().saturating_sub(2))
+        .collect();
+    middle.sort_by_key(|(_, t)| t.sectors);
+    let mut reader = None;
+    let mut tries = 0;
+    for (index, track) in middle {
+        let wanted: Vec<u32> = pressings
+            .iter()
+            .filter_map(|p| p.tracks.get(index))
+            .filter(|t| t.confidence > 0)
+            .map(|t| t.checksum)
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let reader = match &mut reader {
+            Some(reader) => reader,
+            None => reader.insert(DiscReader::open(device, false, end)?),
+        };
+        let len = track.sectors as usize * SECTOR_SAMPLES;
+        let from = i64::from(track.start) * SECTOR_SAMPLES as i64 - OFFSET_RANGE as i64;
+        let mut samples = Vec::with_capacity(len + 2 * OFFSET_RANGE);
+        reader.read(
+            from,
+            len + 2 * OFFSET_RANGE,
+            &mut |pcm| {
+                samples.extend(
+                    pcm.chunks_exact(4)
+                        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                );
+                Ok(())
+            },
+            cancel,
+        )?;
+        if let Some(offset) = accuraterip::find_offset(&samples, OFFSET_RANGE, len, &wanted) {
+            return Ok(Some(offset));
+        }
+        tries += 1;
+        if tries == OFFSET_TRIES {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The disc's audio, read a sector at a time, seeking only when it must.
+struct DiscReader {
+    input: Input,
+    index: usize,
+    /// The sector after the audio: there, and before the disc's start,
+    /// there's only silence.
+    end: u32,
+    /// The sector the input gives next, if that's known.
+    next: Option<u32>,
+}
+
+impl DiscReader {
+    fn open(device: &Path, secure: bool, end: u32) -> Result<Self, String> {
+        let input = open_input(device, secure)?;
+        let index = input
+            .streams()
+            .best(ffmpeg::media::Type::Audio)
+            .ok_or("no audio on the CD")?
+            .index();
+        Ok(Self {
+            input,
+            index,
+            end,
+            next: None,
+        })
+    }
+
+    /// Sector `sector` (counted from the disc's start) into `buf`.
+    fn sector(&mut self, sector: i64, buf: &mut [u8; SECTOR_BYTES]) -> Result<(), String> {
+        let Some(wanted) = u32::try_from(sector).ok().filter(|&s| s < self.end) else {
+            buf.fill(0);
+            return Ok(());
+        };
+        if self.next != Some(wanted) {
+            self.next = None;
+            seek(&mut self.input, wanted)?;
+        }
+        loop {
+            let Some((stream, packet)) = self.input.packets().next() else {
+                self.next = None;
+                return Err("the CD ended early".into());
+            };
+            if stream.index() != self.index {
+                continue;
+            }
+            let data = packet.data().unwrap_or_default();
+            let n = data.len().min(SECTOR_BYTES);
+            buf[..n].copy_from_slice(&data[..n]);
+            buf[n..].fill(0);
+            self.next = Some(wanted + 1);
+            return Ok(());
+        }
+    }
+
+    /// `count` samples from sample `from` (counted from the disc's start),
+    /// to `sink` a piece at a time.
+    fn read(
+        &mut self,
+        from: i64,
+        count: usize,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let per_sector = SECTOR_SAMPLES as i64;
+        let mut buf = [0u8; SECTOR_BYTES];
+        let end = from + count as i64;
+        let mut at = from;
+        while at < end {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            self.sector(at.div_euclid(per_sector), &mut buf)?;
+            let within = at.rem_euclid(per_sector) as usize;
+            let take = (SECTOR_SAMPLES - within).min((end - at) as usize);
+            sink(&buf[within * 4..(within + take) * 4])?;
+            at += take as i64;
+        }
+        Ok(())
+    }
 }
 
 /// A FLAC file being written from 16-bit stereo PCM.
@@ -531,12 +722,18 @@ mod tests {
         let started = std::time::Instant::now();
         rip(
             Path::new("/dev/sr0"),
+            RipOptions {
+                secure: true,
+                offset: 0,
+            },
             &[Rip {
                 track,
                 out: out.clone(),
+                first: true,
+                last: false,
             }],
             &mut |_, f| println!("{:.0}%", f * 100.),
-            &mut |_| {},
+            &mut |_, sums| println!("{sums:?}"),
             &AtomicBool::new(false),
         )
         .unwrap();

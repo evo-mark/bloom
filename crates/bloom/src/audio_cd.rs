@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bloom_media::accuraterip::{self, Pressing};
 use bloom_media::cd::{CdTrack, Rip, Toc};
 use serde_json::Value;
 
@@ -31,6 +32,22 @@ pub struct AudioCd {
     pub looking_up: bool,
     /// MusicBrainz couldn't be asked (busy, or offline).
     pub lookup_failed: bool,
+    /// How each track's import checked out against AccurateRip, once it's
+    /// been imported (by index).
+    pub checks: Vec<Option<TrackCheck>>,
+}
+
+/// How an imported track compares with other people's rips (AccurateRip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackCheck {
+    /// The same as this many others'.
+    Accurate(u32),
+    /// Different from every rip AccurateRip knows of (read badly, or a
+    /// pressing it hasn't seen).
+    Mismatch,
+    /// Nothing to check it against (AccurateRip doesn't know the disc, or
+    /// couldn't be reached).
+    Unchecked,
 }
 
 /// Why MusicBrainz couldn't be asked.
@@ -94,6 +111,7 @@ impl AudioCd {
             cover: None,
             looking_up: true,
             lookup_failed: false,
+            checks: Vec::new(),
         })
     }
 
@@ -137,6 +155,30 @@ fn agent() -> ureq::Agent {
 
 fn user_agent() -> String {
     format!("Bloom/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// AccurateRip's checksums for the disc (none if it doesn't know it).
+/// Asked afresh each time: it learns from every rip. Slow: not on the UI
+/// thread.
+pub fn accuraterip(toc: &Toc) -> Result<Vec<Pressing>, String> {
+    let mut resp = agent()
+        .get(accuraterip::url(toc))
+        .header("User-Agent", user_agent())
+        .call()
+        .map_err(|e| format!("AccurateRip: {e}"))?;
+    match resp.status().as_u16() {
+        200 => {
+            let record = resp
+                .body_mut()
+                .with_config()
+                .limit(1 << 20)
+                .read_to_vec()
+                .map_err(|e| format!("AccurateRip: {e}"))?;
+            Ok(accuraterip::parse(&record, toc))
+        }
+        404 => Ok(Vec::new()),
+        s => Err(format!("AccurateRip answered HTTP {s}")),
+    }
 }
 
 /// What MusicBrainz knows about the disc with `disc_id` (`None`: nothing),
@@ -449,6 +491,8 @@ impl Import {
                 let rip = Rip {
                     track: *track,
                     out: folder.join(name),
+                    first: i == 0,
+                    last: i + 1 == cd.tracks.len(),
                 };
                 (rip, tags)
             })
@@ -583,6 +627,7 @@ mod tests {
             cover: None,
             looking_up: false,
             lookup_failed: false,
+            checks: Vec::new(),
         };
         let plan = Import::plan(&cd, Path::new("/music"), "?", "?", |n| format!("Track {n}"));
         assert_eq!(plan.folder, PathBuf::from("/music/A & B/Album _ Live"));
@@ -622,6 +667,51 @@ mod tests {
             cd.tracks.len(),
         );
         println!("{} → {release:#?}", cd.disc_id);
+    }
+
+    /// Checks the CD in /dev/sr0 against AccurateRip: finds the drive's
+    /// offset, then rips its second track (to `BLOOM_TEST_OUT`) and
+    /// compares. `BLOOM_TEST_OUT=/tmp/t2.flac cargo test -p bloom
+    /// accuraterip_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn accuraterip_live() {
+        use std::sync::atomic::AtomicBool;
+        let out = PathBuf::from(std::env::var("BLOOM_TEST_OUT").expect("BLOOM_TEST_OUT"));
+        let device = Path::new("/dev/sr0");
+        let cd = AudioCd::read(device).unwrap();
+        println!("{}", accuraterip::url(&cd.toc));
+        let pressings = accuraterip(&cd.toc).unwrap();
+        println!("{} pressings", pressings.len());
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let offset = bloom_media::cd::find_drive_offset(device, &cd.toc, &pressings, &cancel)
+            .unwrap()
+            .expect("an offset");
+        println!("offset {offset} in {:?}", started.elapsed());
+        let rip = Rip {
+            track: cd.tracks[1],
+            out,
+            first: false,
+            last: false,
+        };
+        let mut found = None;
+        bloom_media::cd::rip(
+            device,
+            bloom_media::cd::RipOptions {
+                secure: false,
+                offset,
+            },
+            &[rip],
+            &mut |_, _| {},
+            &mut |_, sums| found = Some(sums),
+            &cancel,
+        )
+        .unwrap();
+        let sums = found.unwrap();
+        let confidence = accuraterip::confidence(&pressings, 1, sums);
+        println!("{sums:x?} → {confidence:?} in {:?}", started.elapsed());
+        assert!(confidence.is_some());
     }
 
     #[test]

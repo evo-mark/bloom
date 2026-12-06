@@ -14,6 +14,7 @@
 //! data and frames are discarded, the FFmpeg input sees EOF, and decoding
 //! restarts with a fresh demuxer for the new segment.
 
+pub mod accuraterip;
 mod audio;
 mod audio_decode;
 pub mod cd;
