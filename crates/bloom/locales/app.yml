@@ -1854,6 +1854,22 @@ cd.import_cancelled:
   en-GB: "Import stopped"
 cd.import_failed:
   en-GB: "Couldn't import the CD: %{error}"
+cd.importing_some:
+  en-GB: "Importing track %{n} (%{k} of %{count}) to %{folder}"
+cd.play_from_here:
+  en-GB: "Play from here"
+cd.play_selected:
+  en-GB: "Play the selected tracks"
+cd.import_track:
+  en-GB: "Import track"
+cd.import_tracks:
+  en-GB: "Import %{count} tracks"
+cd.select_all:
+  en-GB: "Select all"
+cd.imported_track:
+  en-GB: "Imported “%{title}”"
+cd.imported_tracks:
+  en-GB: "Imported %{count} tracks from “%{album}”"
 cd.preparing:
   en-GB: "Getting ready to import to %{folder}"
 cd.finding_offset:

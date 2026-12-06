@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use rust_i18n::t;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use image::{Frame, RgbaImage};
 
 use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
-use super::audio_cd::{self as audio_cd_ui, CdImport, ImportEvent, ImportPhase};
+use super::audio_cd::{self as audio_cd_ui, CdImport, CdMenu, ImportEvent, ImportPhase};
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
@@ -352,6 +352,13 @@ pub struct PlayerView {
     /// A CD being imported, and asking which library folder to.
     cd_import: Option<CdImport>,
     cd_folder_dialog: bool,
+    /// The Audio CD page's selected tracks (indexes), and the last one
+    /// clicked (where a Shift-click's run starts).
+    cd_selected: BTreeSet<usize>,
+    cd_anchor: Option<usize>,
+    cd_menu: Option<CdMenu>,
+    /// The tracks (indexes) to import once a folder's chosen.
+    cd_import_tracks: Vec<usize>,
     /// The Videos page's pictures, by film or episode: see [`ArtIndex`].
     art_index: RefCell<Option<ArtIndex>>,
     /// Counts changes to the playlists, and the latest written (so an
@@ -589,21 +596,38 @@ pub struct PlayerView {
 /// drive's read offset if it's not known, rip every track (tagging each
 /// as it's done) and check it, then (if it was read fast) read again
 /// carefully any that don't match.
-fn import_cd(
-    device: &Path,
-    toc: &bloom_media::cd::Toc,
-    plan: &audio_cd::Import,
+/// What [`import_cd`] imports, and how.
+struct CdImportJob {
+    device: PathBuf,
+    toc: bloom_media::cd::Toc,
+    plan: audio_cd::Import,
+    /// The tracks to import (indexes).
+    tracks: Vec<usize>,
     secure: bool,
+    /// The drive's read offset, if it's been found before.
     known_offset: Option<i32>,
+}
+
+fn import_cd(
+    job: &CdImportJob,
     tx: &async_channel::Sender<ImportEvent>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let CdImportJob {
+        device,
+        toc,
+        plan,
+        tracks,
+        secure,
+        known_offset,
+    } = job;
+    let (device, secure) = (device.as_path(), *secure);
     use bloom_media::{accuraterip, cd};
     let pressings = audio_cd::accuraterip(toc).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "can't check the rip against AccurateRip");
         Vec::new()
     });
-    let mut offset = known_offset;
+    let mut offset = *known_offset;
     if offset.is_none() && !pressings.is_empty() {
         let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::FindingOffset));
         match cd::find_drive_offset(device, toc, &pressings, cancel) {
@@ -633,14 +657,16 @@ fn import_cd(
     let offset = offset.unwrap_or(0);
     let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::Ripping));
     let mut mismatched = Vec::new();
+    let rips: Vec<cd::Rip> = tracks.iter().map(|&i| plan.rips[i].clone()).collect();
     cd::rip(
         device,
         cd::RipOptions { secure, offset },
-        &plan.rips,
-        &mut |i, f| {
-            let _ = tx.send_blocking(ImportEvent::Progress(i, f));
+        &rips,
+        &mut |j, f| {
+            let _ = tx.send_blocking(ImportEvent::Progress(j, f));
         },
-        &mut |i, sums| {
+        &mut |j, sums| {
+            let i = tracks[j];
             let checked = check(i, sums);
             if checked == TrackCheck::Mismatch {
                 mismatched.push(i);
@@ -849,6 +875,10 @@ impl PlayerView {
             cds_reading: Default::default(),
             cd_import: None,
             cd_folder_dialog: false,
+            cd_selected: BTreeSet::new(),
+            cd_anchor: None,
+            cd_menu: None,
+            cd_import_tracks: Vec::new(),
             art_index: RefCell::new(None),
             playlists_changes: 0,
             playlists_written: Default::default(),
@@ -2845,6 +2875,7 @@ impl PlayerView {
                         cd,
                         playing: self.song_path(),
                         import: self.cd_import.as_ref().filter(|i| i.device == cd.device),
+                        selected: &self.cd_selected,
                     };
                     d.child(audio_cd_ui::page(model, cx))
                 } else if self.sidebar_item == SidebarItem::Recent {
@@ -6565,6 +6596,7 @@ impl PlayerView {
 
     fn overlay_open(&self) -> bool {
         self.cd_folder_dialog
+            || self.cd_menu.is_some()
             || self.os_search.is_some()
             || self.song_menu.is_some()
             || self.tag_editor.is_some()
@@ -6594,6 +6626,8 @@ impl PlayerView {
     fn close_topmost(&mut self, cx: &mut Context<Self>) -> bool {
         if self.cd_folder_dialog {
             self.close_cd_folder_dialog(cx);
+        } else if self.cd_menu.is_some() {
+            self.close_cd_menu(cx);
         } else if self.shortcut_editor.is_some() {
             self.close_shortcut_editor(cx);
         } else if self.reset_confirm {
@@ -7507,6 +7541,9 @@ impl PlayerView {
         }
         if self.audio_cds.is_empty() {
             self.cd_folder_dialog = false;
+            self.cd_menu = None;
+            self.cd_selected.clear();
+            self.cd_anchor = None;
             if self.sidebar_item == SidebarItem::AudioCd {
                 self.sidebar_item = SidebarItem::Music;
             }
@@ -7516,6 +7553,12 @@ impl PlayerView {
     /// Play the CD from track `from` (an index), the rest after it, as an
     /// album.
     pub(super) fn play_cd(&mut self, from: usize, cx: &mut Context<Self>) {
+        let count = self.audio_cds.first().map_or(0, |cd| cd.tracks.len());
+        self.play_cd_tracks((from..count).collect(), cx);
+    }
+
+    /// Play these of the CD's tracks (indexes), in order, as an album.
+    fn play_cd_tracks(&mut self, tracks: Vec<usize>, cx: &mut Context<Self>) {
         let Some(cd) = self.audio_cds.first() else {
             return;
         };
@@ -7529,12 +7572,11 @@ impl PlayerView {
         }
         let (artist, album) = (audio_cd_ui::artist_name(cd), audio_cd_ui::album_name(cd));
         let disc = cd.release.as_ref().map(|r| r.disc);
-        let songs: Vec<SongChoice> = cd
-            .tracks
+        let songs: Vec<SongChoice> = tracks
             .iter()
             .enumerate()
-            .skip(from)
-            .map(|(i, t)| SongChoice {
+            .filter_map(|(k, &i)| Some((k, i, cd.tracks.get(i)?)))
+            .map(|(k, i, t)| SongChoice {
                 track: TrackEntry {
                     path: bloom_media::cd::track_path(&cd.device, t.number),
                     title: audio_cd_ui::track_title(cd, i),
@@ -7547,9 +7589,12 @@ impl PlayerView {
                 album: album.clone(),
                 cover: cd.cover.clone(),
                 album_key: None,
-                from_album: i > from,
+                from_album: k > 0,
             })
             .collect();
+        if songs.is_empty() {
+            return;
+        }
         let choice = PlayChoice::Songs(songs);
         if self.song.is_some() {
             self.choose_while_playing(choice, cx);
@@ -7561,9 +7606,17 @@ impl PlayerView {
     /// "Import": to the music folder, or ask which if there's more than
     /// one.
     pub(super) fn import_cd(&mut self, cx: &mut Context<Self>) {
-        if self.cd_import.is_some() {
+        let count = self.audio_cds.first().map_or(0, |cd| cd.tracks.len());
+        self.import_cd_tracks((0..count).collect(), cx);
+    }
+
+    /// Import these of the CD's tracks (indexes): to the music folder, or
+    /// ask which if there's more than one.
+    fn import_cd_tracks(&mut self, tracks: Vec<usize>, cx: &mut Context<Self>) {
+        if self.cd_import.is_some() || tracks.is_empty() {
             return;
         }
+        self.cd_import_tracks = tracks;
         let roots = self.config.audio.roots();
         match roots.as_slice() {
             [] => {
@@ -7583,6 +7636,76 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// A CD track clicked: Ctrl toggles it in the selection, Shift selects
+    /// the run from the last clicked; a plain click plays from it.
+    pub(super) fn click_cd_track(
+        &mut self,
+        i: usize,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if modifiers.shift {
+            let from = self.cd_anchor.unwrap_or(i);
+            if !modifiers.control {
+                self.cd_selected.clear();
+            }
+            self.cd_selected.extend(from.min(i)..=from.max(i));
+        } else if modifiers.control {
+            if !self.cd_selected.remove(&i) {
+                self.cd_selected.insert(i);
+            }
+            self.cd_anchor = Some(i);
+        } else {
+            self.cd_selected.clear();
+            self.cd_anchor = Some(i);
+            self.play_cd(i, cx);
+        }
+        cx.notify();
+    }
+
+    /// A CD track right-clicked: the menu for the selection (just this
+    /// track, if it's not in it).
+    pub(super) fn open_cd_track_menu(
+        &mut self,
+        i: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cd_selected.contains(&i) {
+            self.cd_selected = BTreeSet::from([i]);
+            self.cd_anchor = Some(i);
+        }
+        self.cd_menu = Some(CdMenu { at });
+        self.song_menu = None;
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_cd_menu(&mut self, cx: &mut Context<Self>) {
+        self.cd_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn play_selected_cd_tracks(&mut self, cx: &mut Context<Self>) {
+        let tracks: Vec<usize> = self.cd_selected.iter().copied().collect();
+        match tracks.as_slice() {
+            [only] => self.play_cd(*only, cx),
+            _ => self.play_cd_tracks(tracks, cx),
+        }
+    }
+
+    pub(super) fn import_selected_cd_tracks(&mut self, cx: &mut Context<Self>) {
+        let tracks = self.cd_selected.iter().copied().collect();
+        self.import_cd_tracks(tracks, cx);
+    }
+
+    pub(super) fn select_all_cd_tracks(&mut self, cx: &mut Context<Self>) {
+        let count = self.audio_cds.first().map_or(0, |cd| cd.tracks.len());
+        self.cd_selected = (0..count).collect();
+        cx.notify();
+    }
+
     /// Import the CD to the library folder `root`, on a thread of its own.
     pub(super) fn start_cd_import(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.cd_folder_dialog = false;
@@ -7595,6 +7718,12 @@ impl PlayerView {
         let device = cd.device.clone();
         let album = audio_cd_ui::album_name(cd);
         let toc = cd.toc.clone();
+        let tracks_on_disc = cd.tracks.len();
+        let mut indexes = std::mem::take(&mut self.cd_import_tracks);
+        indexes.retain(|&i| i < tracks_on_disc);
+        if indexes.is_empty() {
+            indexes = (0..tracks_on_disc).collect();
+        }
         let plan = audio_cd::Import::plan(
             cd,
             &root,
@@ -7620,27 +7749,41 @@ impl PlayerView {
         let known_offset = model
             .as_ref()
             .and_then(|m| self.config.audio.drive_offsets.get(m).copied());
-        let count = plan.rips.len();
         if let Some(cd) = self.audio_cds.iter_mut().find(|c| c.device == device) {
-            cd.checks = vec![None; count];
+            cd.checks.resize(tracks_on_disc, None);
+            for &i in &indexes {
+                cd.checks[i] = None;
+            }
         }
+        self.cd_selected.clear();
+        self.cd_anchor = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cd_import = Some(CdImport {
             device: device.clone(),
             folder: plan.folder.clone(),
+            indexes: indexes.clone(),
             phase: ImportPhase::Preparing,
             track: 0,
             fraction: 0.,
-            tracks: count,
+            tracks: indexes.len(),
+            tracks_on_disc,
             cancel: cancel.clone(),
         });
+        let job = CdImportJob {
+            device,
+            toc,
+            plan,
+            tracks: indexes,
+            secure,
+            known_offset,
+        };
         let (tx, rx) = async_channel::unbounded();
         let spawned = std::thread::Builder::new()
             .name("bloom-cd-import".into())
             .spawn(move || {
-                let result = import_cd(&device, &toc, &plan, secure, known_offset, &tx, &cancel);
+                let result = import_cd(&job, &tx, &cancel);
                 if result.is_ok() {
-                    plan.place_cover();
+                    job.plan.place_cover();
                 }
                 let _ = tx.send_blocking(ImportEvent::Done(result));
             });
@@ -7714,12 +7857,17 @@ impl PlayerView {
                 match result {
                     Ok(()) => {
                         tracing::info!(folder = %import.folder.display(), "CD imported");
-                        let checks: Vec<TrackCheck> = self
-                            .audio_cds
-                            .iter()
-                            .find(|c| c.device == import.device)
-                            .map(|c| c.checks.iter().flatten().copied().collect())
+                        let cd = self.audio_cds.iter().find(|c| c.device == import.device);
+                        let checks: Vec<TrackCheck> = cd
+                            .map(|c| {
+                                import
+                                    .indexes
+                                    .iter()
+                                    .filter_map(|&i| c.checks.get(i).copied().flatten())
+                                    .collect()
+                            })
                             .unwrap_or_default();
+                        let some = import.indexes.len() < import.tracks_on_disc;
                         let count = checks.len();
                         let mismatched = checks
                             .iter()
@@ -7733,8 +7881,21 @@ impl PlayerView {
                                 n = mismatched,
                                 count = count
                             )
-                        } else if accurate && count > 0 {
+                        } else if accurate && count > 0 && !some {
                             t!("cd.imported_accurate", album = album)
+                        } else if let (true, [only], Some(cd)) =
+                            (some, import.indexes.as_slice(), cd)
+                        {
+                            t!(
+                                "cd.imported_track",
+                                title = audio_cd_ui::track_title(cd, *only)
+                            )
+                        } else if some {
+                            t!(
+                                "cd.imported_tracks",
+                                album = album,
+                                count = import.indexes.len()
+                            )
                         } else {
                             t!("cd.imported", album = album)
                         };
@@ -10245,6 +10406,31 @@ impl Render for PlayerView {
             .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
             .when(self.cd_folder_dialog, |d| {
                 d.child(audio_cd_ui::folder_dialog(&self.config.audio.roots(), cx))
+            })
+            .when_some(self.cd_menu.as_ref(), |d, menu| {
+                let count = self.audio_cds.first().map_or(0, |cd| cd.tracks.len());
+                d.child(
+                    overlay::backdrop(
+                        "cd-menu-backdrop",
+                        false,
+                        |view, cx| view.close_cd_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_cd_menu(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(audio_cd_ui::track_menu(
+                    menu,
+                    &self.cd_selected,
+                    count,
+                    self.cd_import.is_some(),
+                    cx,
+                ))
             })
             .when_some(self.shortcut_editor.as_ref(), |d, editor| {
                 d.child(shortcut_editor::dialog(

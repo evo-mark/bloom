@@ -1,11 +1,15 @@
 //! The Audio CD page (in the sidebar while a CD's in a drive): the disc's
 //! tracks, to play, and importing it to the music library as FLAC.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui::{AnyElement, Context, ElementId, SharedString, div, prelude::*, px, relative, svg};
+use gpui::{
+    AnyElement, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, anchored, deferred, div, prelude::*, px, relative, svg,
+};
 use rust_i18n::t;
 
 use super::PlayerView;
@@ -13,6 +17,7 @@ use super::inertia::{Inertial, ScrollArea};
 use super::music::{art, duration, tracks};
 use super::overlay::{backdrop, card, explanation, secondary_button, text_button};
 use super::theme::colors;
+use super::video_menu::item;
 use crate::audio_cd::{AudioCd, TrackCheck};
 
 /// The cover's size.
@@ -25,12 +30,16 @@ pub(super) struct CdImport {
     pub device: PathBuf,
     /// The album's folder.
     pub folder: PathBuf,
+    /// The tracks being imported (indexes), in order.
+    pub indexes: Vec<usize>,
     pub phase: ImportPhase,
     /// The track being read (an index into those the phase reads), and
     /// how far through it is.
     pub track: usize,
     pub fraction: f32,
     pub tracks: usize,
+    /// How many tracks the disc has.
+    pub tracks_on_disc: usize,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -79,6 +88,14 @@ pub(super) struct CdModel<'a> {
     pub playing: Option<&'a Path>,
     /// This disc being imported.
     pub import: Option<&'a CdImport>,
+    /// The tracks selected (indexes).
+    pub selected: &'a BTreeSet<usize>,
+}
+
+/// The right-click menu for the selected tracks.
+pub(super) struct CdMenu {
+    /// Its top left corner (window coordinates).
+    pub at: Point<Pixels>,
 }
 
 /// The album's name, or "Audio CD" if it's not known.
@@ -222,7 +239,7 @@ pub(super) fn page(model: CdModel, cx: &mut Context<PlayerView>) -> AnyElement {
                 .child(actions),
         );
     let rows: Vec<AnyElement> = (0..cd.tracks.len())
-        .map(|i| track_row(cd, i, model.playing, model.import, cx))
+        .map(|i| track_row(cd, i, model.playing, model.selected.contains(&i), cx))
         .collect();
     div()
         .id("audio-cd-page")
@@ -248,9 +265,16 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
     let label = match &import.phase {
         ImportPhase::Preparing => t!("cd.preparing", folder = folder),
         ImportPhase::FindingOffset => t!("cd.finding_offset"),
-        ImportPhase::Ripping => t!(
+        ImportPhase::Ripping if import.indexes.len() == import.tracks_on_disc => t!(
             "cd.importing",
             n = import.track + 1,
+            count = import.tracks,
+            folder = folder
+        ),
+        ImportPhase::Ripping => t!(
+            "cd.importing_some",
+            n = import.indexes.get(import.track).map_or(0, |i| i + 1),
+            k = import.track + 1,
             count = import.tracks,
             folder = folder
         ),
@@ -305,20 +329,20 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
         .into_any_element()
 }
 
-/// Track `i`: click to play the disc from there. The one playing is
-/// highlighted; those imported have a tick (or a warning, if they don't
-/// match other rips).
+/// Track `i`: click to play the disc from there, Ctrl-click or
+/// Shift-click to select it (or a run of tracks), right-click for a menu.
+/// The one playing is highlighted; those imported have a tick (or a
+/// warning, if they don't match other rips).
 fn track_row(
     cd: &AudioCd,
     i: usize,
     playing: Option<&Path>,
-    import: Option<&CdImport>,
+    selected: bool,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let track = cd.tracks[i];
     let path = bloom_media::cd::track_path(&cd.device, track.number);
     let on = playing == Some(path.as_path());
-    let _ = import;
     let check = cd.checks.get(i).copied().flatten();
     let number = div()
         .w(px(28.))
@@ -349,7 +373,17 @@ fn track_row(
         .text_sm()
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
-        .on_click(cx.listener(move |view, _, _, cx| view.play_cd(i, cx)))
+        .when(selected, |d| d.bg(colors().highlight_tint))
+        .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
+            view.click_cd_track(i, ev.modifiers(), cx)
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.open_cd_track_menu(i, ev.position, cx);
+            }),
+        )
         .child(number)
         .child(
             div()
@@ -467,4 +501,81 @@ pub(super) fn folder_dialog(roots: &[PathBuf], cx: &mut Context<PlayerView>) -> 
                 ),
             ),
     )
+}
+
+/// The menu for the selected tracks (`selected`, of the disc's `count`):
+/// play them, import them, or select every track. `importing`: an import's
+/// under way, so another can't start.
+pub(super) fn track_menu(
+    menu: &CdMenu,
+    selected: &BTreeSet<usize>,
+    count: usize,
+    importing: bool,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let n = selected.len();
+    let play = if n == 1 {
+        t!("cd.play_from_here")
+    } else {
+        t!("cd.play_selected")
+    };
+    let import = if n == 1 {
+        t!("cd.import_track")
+    } else {
+        t!("cd.import_tracks", count = n)
+    };
+    let separator = || div().my_1().h(px(1.)).bg(colors().border);
+    deferred(
+        anchored().position(menu.at).snap_to_window().child(
+            card("cd-track-menu")
+                .w(px(240.))
+                .flex_col()
+                .p_1()
+                .child(
+                    item(
+                        "cdm-play",
+                        play.into(),
+                        SharedString::default(),
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.close_cd_menu(cx);
+                        view.play_selected_cd_tracks(cx);
+                    })),
+                )
+                .child(
+                    item(
+                        "cdm-import",
+                        import.into(),
+                        SharedString::default(),
+                        !importing,
+                        false,
+                    )
+                    .when(!importing, |d| {
+                        d.on_click(cx.listener(|view, _, _, cx| {
+                            view.close_cd_menu(cx);
+                            view.import_selected_cd_tracks(cx);
+                        }))
+                    }),
+                )
+                .child(separator())
+                .child(
+                    item(
+                        "cdm-select-all",
+                        t!("cd.select_all").into(),
+                        SharedString::default(),
+                        n < count,
+                        false,
+                    )
+                    .when(n < count, |d| {
+                        d.on_click(cx.listener(|view, _, _, cx| {
+                            view.close_cd_menu(cx);
+                            view.select_all_cd_tracks(cx);
+                        }))
+                    }),
+                ),
+        ),
+    )
+    .with_priority(1)
 }
