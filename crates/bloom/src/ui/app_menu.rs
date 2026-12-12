@@ -110,6 +110,11 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
         t!("about.lib.java").into(),
     ));
     system.push((
+        "libcdio-paranoia".into(),
+        t!("about.system").into(),
+        t!("about.lib.cdio").into(),
+    ));
+    system.push((
         "PipeWire / ALSA".into(),
         t!("about.system").into(),
         t!("about.lib.audio").into(),
@@ -168,6 +173,26 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                     "OpenSubtitles".into(),
                     "opensubtitles.com".into(),
                     t!("about.service.opensubtitles").into(),
+                ),
+                (
+                    "MusicBrainz".into(),
+                    "musicbrainz.org".into(),
+                    t!("about.service.musicbrainz").into(),
+                ),
+                (
+                    "Cover Art Archive".into(),
+                    "coverartarchive.org".into(),
+                    t!("about.service.coverartarchive").into(),
+                ),
+                (
+                    "GnuDB".into(),
+                    "gnudb.org".into(),
+                    t!("about.service.gnudb").into(),
+                ),
+                (
+                    "AccurateRip".into(),
+                    "accuraterip.com".into(),
+                    t!("about.service.accuraterip").into(),
                 ),
             ],
         ));

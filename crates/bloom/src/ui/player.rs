@@ -604,6 +604,7 @@ struct CdImportJob {
     /// The tracks to import (indexes).
     tracks: Vec<usize>,
     secure: bool,
+    format: bloom_media::cd::AudioFormat,
     /// The drive's read offset, if it's been found before.
     known_offset: Option<i32>,
 }
@@ -619,9 +620,10 @@ fn import_cd(
         plan,
         tracks,
         secure,
+        format,
         known_offset,
     } = job;
-    let (device, secure) = (device.as_path(), *secure);
+    let (device, secure, format) = (device.as_path(), *secure, *format);
     use bloom_media::{accuraterip, cd};
     let pressings = audio_cd::accuraterip(toc).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "can't check the rip against AccurateRip");
@@ -660,7 +662,11 @@ fn import_cd(
     let rips: Vec<cd::Rip> = tracks.iter().map(|&i| plan.rips[i].clone()).collect();
     cd::rip(
         device,
-        cd::RipOptions { secure, offset },
+        cd::RipOptions {
+            secure,
+            offset,
+            format,
+        },
         &rips,
         &mut |j, f| {
             let _ = tx.send_blocking(ImportEvent::Progress(j, f));
@@ -688,6 +694,7 @@ fn import_cd(
         cd::RipOptions {
             secure: true,
             offset,
+            format,
         },
         &rips,
         &mut |j, f| {
@@ -7502,8 +7509,11 @@ impl PlayerView {
             });
             let Some(release) = for_cover else { return };
             let id = disc_id.clone();
+            let theaudiodb = this
+                .update(cx, |view, _| view.config.audio.download_art)
+                .unwrap_or(false);
             let cover = cx
-                .background_spawn(async move { audio_cd::cover(&id, &release) })
+                .background_spawn(async move { audio_cd::cover(&id, &release, theaudiodb) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if let Some(cd) = view.audio_cds.iter_mut().find(|c| c.disc_id == disc_id) {
@@ -7724,9 +7734,11 @@ impl PlayerView {
         if indexes.is_empty() {
             indexes = (0..tracks_on_disc).collect();
         }
+        let format = self.config.audio.cd_format.audio_format();
         let plan = audio_cd::Import::plan(
             cd,
             &root,
+            format.extension(),
             &t!("cd.unknown_artist"),
             &t!("cd.unknown_album"),
             |n| t!("cd.track", n = n).into_owned(),
@@ -7775,6 +7787,7 @@ impl PlayerView {
             plan,
             tracks: indexes,
             secure,
+            format,
             known_offset,
         };
         let (tx, rx) = async_channel::unbounded();
@@ -10405,7 +10418,11 @@ impl Render for PlayerView {
             })
             .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
             .when(self.cd_folder_dialog, |d| {
-                d.child(audio_cd_ui::folder_dialog(&self.config.audio.roots(), cx))
+                d.child(audio_cd_ui::folder_dialog(
+                    &self.config.audio.roots(),
+                    self.config.audio.cd_format,
+                    cx,
+                ))
             })
             .when_some(self.cd_menu.as_ref(), |d, menu| {
                 let count = self.audio_cds.first().map_or(0, |cd| cd.tracks.len());

@@ -24,10 +24,10 @@ use super::overlay::{
 use super::theme::colors;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AUTO_REGION, AutoHide, CdImportMode, ClickAction, Config, ContrastRecovery, ControlsConfig,
-    Decryption, DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing, HorizontalScrollAction,
-    Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback, ScrollAction, Theme, ToneMapping,
-    UnlockDrive, WhilePlaying,
+    AUTO_REGION, AutoHide, CdFormat, CdImportMode, ClickAction, Config, ContrastRecovery,
+    ControlsConfig, Decryption, DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing,
+    HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback,
+    ScrollAction, Theme, ToneMapping, UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::mmbd;
@@ -128,6 +128,7 @@ pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
 pub(super) const WHILE_PLAYING: &str = "while-playing";
 pub(super) const CD_IMPORT: &str = "cd-import";
+pub(super) const CD_FORMAT: &str = "cd-format";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
@@ -1002,6 +1003,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         config.audio.cd_import,
                         open_select == Some(CD_IMPORT),
                         |view, value, cx| view.update_config(|c| c.audio.cd_import = value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "cd-format",
+                    t!("settings.cd_format"),
+                    t!("settings.cd_format_info"),
+                    select(
+                        CD_FORMAT,
+                        &CdFormat::ALL.map(|v| (cd_format_label(v), v)),
+                        config.audio.cd_format,
+                        open_select == Some(CD_FORMAT),
+                        |view, value, cx| view.update_config(|c| c.audio.cd_format = value, cx),
                         cx,
                     ),
                 )),
@@ -2604,6 +2618,14 @@ fn play_on_insert_label(value: PlayOnInsert) -> Cow<'static, str> {
         PlayOnInsert::Never => t!("settings.restart.never"),
         PlayOnInsert::Ask => t!("settings.restart.ask"),
         PlayOnInsert::Always => t!("settings.restart.always"),
+    }
+}
+
+fn cd_format_label(value: CdFormat) -> Cow<'static, str> {
+    match value {
+        CdFormat::Flac => t!("settings.cd_format.flac"),
+        CdFormat::Mp3Cbr320 => t!("settings.cd_format.mp3_320"),
+        CdFormat::Mp3V0 => t!("settings.cd_format.mp3_v0"),
     }
 }
 

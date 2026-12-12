@@ -277,17 +277,40 @@ pub struct Rip {
     pub last: bool,
 }
 
+/// What ripped tracks are written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioFormat {
+    /// FLAC: lossless.
+    #[default]
+    Flac,
+    /// MP3 at a constant 320 kbit/s.
+    Mp3Cbr320,
+    /// MP3 at LAME's best variable bit rate (V0, around 245 kbit/s).
+    Mp3V0,
+}
+
+impl AudioFormat {
+    /// The files' extension.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Flac => "flac",
+            Self::Mp3Cbr320 | Self::Mp3V0 => "mp3",
+        }
+    }
+}
+
 /// How tracks are ripped.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RipOptions {
     /// With libcdio-paranoia's error correction.
     pub secure: bool,
+    pub format: AudioFormat,
     /// The drive's read offset, in samples: how far on from where the
     /// drive says a track starts it really does (AccurateRip's figure).
     pub offset: i32,
 }
 
-/// Rip `tracks` from `device` to FLAC, one after another, calling
+/// Rip `tracks` from `device` (to FLAC or MP3), one after another, calling
 /// `progress` with the track being ripped (an index into `tracks`) and how
 /// far through it is (0..=1), and `finished` with each (and its
 /// AccurateRip checksums) once its file is in place. Each file is written
@@ -318,11 +341,13 @@ pub fn rip(
         if let Some(dir) = rip.out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let part = rip.out.with_extension("flac.part");
+        let part = rip
+            .out
+            .with_extension(format!("{}.part", options.format.extension()));
         let result = rip_track(
             &mut reader,
             rip,
-            options.offset,
+            options,
             &part,
             &mut |f| progress(i, f),
             cancel,
@@ -345,12 +370,13 @@ pub fn rip(
 fn rip_track(
     reader: &mut DiscReader,
     rip: &Rip,
-    offset: i32,
+    options: RipOptions,
     out: &Path,
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Checksums, String> {
-    let mut flac = FlacWriter::create(out)?;
+    let offset = options.offset;
+    let mut file = AudioWriter::create(out, options.format)?;
     let samples = rip.track.sectors as usize * SECTOR_SAMPLES;
     let mut sum = Checksum::new(samples as u32, rip.first, rip.last);
     let from = i64::from(rip.track.start) * SECTOR_SAMPLES as i64 + i64::from(offset);
@@ -360,7 +386,7 @@ fn rip_track(
         from,
         samples,
         &mut |pcm| {
-            flac.push(pcm)?;
+            file.push(pcm)?;
             sum.push(pcm);
             done += pcm.len() / 4;
             // Every second's worth.
@@ -372,7 +398,7 @@ fn rip_track(
         },
         cancel,
     )?;
-    flac.finish()?;
+    file.finish()?;
     progress(1.0);
     Ok(sum.sums())
 }
@@ -529,9 +555,11 @@ impl DiscReader {
     }
 }
 
-/// A FLAC file being written from 16-bit stereo PCM.
-struct FlacWriter {
+/// An audio file (FLAC or MP3) being written from 16-bit stereo PCM.
+struct AudioWriter {
     output: format::context::Output,
+    /// The encoder takes each channel separately (MP3).
+    planar: bool,
     encoder: ffmpeg::encoder::Audio,
     /// Samples (per channel) a frame takes.
     frame_size: usize,
@@ -542,21 +570,44 @@ struct FlacWriter {
     stream_time_base: ffmpeg::Rational,
 }
 
-impl FlacWriter {
-    fn create(path: &Path) -> Result<Self, String> {
-        let codec = ffmpeg::encoder::find(codec::Id::FLAC).ok_or("no FLAC encoder")?;
-        let mut output = format::output_as(path, "flac").map_err(|e| e.to_string())?;
+impl AudioWriter {
+    fn create(path: &Path, audio: AudioFormat) -> Result<Self, String> {
+        let (codec, muxer) = match audio {
+            AudioFormat::Flac => (
+                ffmpeg::encoder::find(codec::Id::FLAC).ok_or("no FLAC encoder")?,
+                "flac",
+            ),
+            AudioFormat::Mp3Cbr320 | AudioFormat::Mp3V0 => (
+                ffmpeg::encoder::find_by_name("libmp3lame")
+                    .ok_or("this FFmpeg can't write MP3 (no LAME encoder)")?,
+                "mp3",
+            ),
+        };
+        let planar = audio != AudioFormat::Flac;
+        let mut output = format::output_as(path, muxer).map_err(|e| e.to_string())?;
         let mut encoder = codec::context::Context::new_with_codec(codec)
             .encoder()
             .audio()
             .map_err(|e| e.to_string())?;
         encoder.set_rate(RATE);
-        encoder.set_format(format::Sample::I16(format::sample::Type::Packed));
+        encoder.set_format(format::Sample::I16(if planar {
+            format::sample::Type::Planar
+        } else {
+            format::sample::Type::Packed
+        }));
         encoder.set_channel_layout(ChannelLayout::STEREO);
         encoder.set_time_base((1, RATE));
         let mut options = Dictionary::new();
-        // Smallest files: ripping waits on the drive, not the encoder.
-        options.set("compression_level", "8");
+        match audio {
+            // Smallest files: ripping waits on the drive, not the encoder.
+            AudioFormat::Flac => options.set("compression_level", "8"),
+            AudioFormat::Mp3Cbr320 => encoder.set_bit_rate(320_000),
+            AudioFormat::Mp3V0 => {
+                // Variable bit rate at quality 0 (`-q:a 0`).
+                encoder.set_flags(codec::Flags::QSCALE);
+                encoder.set_quality(0);
+            }
+        }
         let encoder = encoder.open_with(options).map_err(|e| e.to_string())?;
         let frame_size = match encoder.frame_size() {
             0 => 4608,
@@ -571,6 +622,7 @@ impl FlacWriter {
         let stream_time_base = output.stream(0).ok_or("no stream")?.time_base();
         Ok(Self {
             output,
+            planar,
             encoder,
             frame_size,
             pending: Vec::new(),
@@ -592,14 +644,26 @@ impl FlacWriter {
 
     fn encode(&mut self, pcm: &[u8]) -> Result<(), String> {
         let samples = pcm.len() / 4;
-        let mut frame = ffmpeg::frame::Audio::new(
-            format::Sample::I16(format::sample::Type::Packed),
-            samples,
-            ChannelLayout::STEREO,
-        );
+        let kind = if self.planar {
+            format::sample::Type::Planar
+        } else {
+            format::sample::Type::Packed
+        };
+        let mut frame =
+            ffmpeg::frame::Audio::new(format::Sample::I16(kind), samples, ChannelLayout::STEREO);
         frame.set_rate(RATE as u32);
         frame.set_pts(Some(self.sent));
-        frame.data_mut(0)[..pcm.len()].copy_from_slice(pcm);
+        if self.planar {
+            // Left samples to the first plane, right to the second.
+            for channel in 0..2 {
+                let plane = frame.data_mut(channel);
+                for (i, sample) in pcm.chunks_exact(4).enumerate() {
+                    plane[i * 2..i * 2 + 2].copy_from_slice(&sample[channel * 2..channel * 2 + 2]);
+                }
+            }
+        } else {
+            frame.data_mut(0)[..pcm.len()].copy_from_slice(pcm);
+        }
         self.sent += samples as i64;
         self.encoder.send_frame(&frame).map_err(|e| e.to_string())?;
         self.write_packets()
@@ -690,6 +754,53 @@ mod tests {
         assert_eq!(parse_track_path(Path::new("/music/a#b.flac")), None);
     }
 
+    /// Two seconds of a tone, written in each format, read back.
+    #[test]
+    fn writes_each_format() {
+        // `BLOOM_TEST_KEEP`: a folder to leave the files in.
+        let keep = std::env::var_os("BLOOM_TEST_KEEP").map(PathBuf::from);
+        let dir = keep.clone().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("bloom-cd-formats-{}", std::process::id()))
+        });
+        std::fs::create_dir_all(&dir).unwrap();
+        let pcm: Vec<u8> = (0..2 * RATE)
+            .flat_map(|i| {
+                let v =
+                    ((i as f32 * 440. * std::f32::consts::TAU / RATE as f32).sin() * 8000.) as i16;
+                // Left louder than right.
+                [v.to_le_bytes(), (v / 2).to_le_bytes()].concat()
+            })
+            .collect();
+        for format in [
+            AudioFormat::Flac,
+            AudioFormat::Mp3Cbr320,
+            AudioFormat::Mp3V0,
+        ] {
+            let path = dir.join(format!("tone-{format:?}.{}", format.extension()));
+            let mut file = AudioWriter::create(&path, format).unwrap();
+            // In odd-sized pieces, as sectors come.
+            for piece in pcm.chunks(SECTOR_BYTES) {
+                file.push(piece).unwrap();
+            }
+            file.finish().unwrap();
+            let input = format::input(&path).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+            let params = stream.parameters();
+            let expected = match format {
+                AudioFormat::Flac => codec::Id::FLAC,
+                _ => codec::Id::MP3,
+            };
+            assert_eq!(params.id(), expected, "{format:?}");
+            let seconds = input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
+            assert!((seconds - 2.).abs() < 0.1, "{format:?}: {seconds} s");
+            let bytes = std::fs::metadata(&path).unwrap().len();
+            println!("{format:?}: {bytes} bytes, {seconds:.3} s");
+        }
+        if keep.is_none() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     /// Needs an audio CD in /dev/sr0: `cargo test -p bloom-media reads_a_cd
     /// -- --ignored --nocapture`.
     #[test]
@@ -725,6 +836,8 @@ mod tests {
             RipOptions {
                 secure: true,
                 offset: 0,
+                format: std::env::var("BLOOM_TEST_MP3")
+                    .map_or(AudioFormat::Flac, |_| AudioFormat::Mp3V0),
             },
             &[Rip {
                 track,

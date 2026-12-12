@@ -219,6 +219,22 @@ pub fn write_cd_tags(
             Err(e) => tracing::warn!(error = %e, "can't add the cover to an imported track"),
         }
     }
+    let is_mp3 = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    if is_mp3 {
+        use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
+        let mut id3 = Id3v2Tag::from(tag);
+        // The disc's ID, as MusicBrainz Picard writes it.
+        id3.insert(Frame::UserText(ExtendedTextFrame::new(
+            lofty::TextEncoding::UTF8,
+            "MusicBrainz Disc Id",
+            tags.disc_id.clone(),
+        )));
+        return id3
+            .save_to_path(path, WriteOptions::default())
+            .map_err(|e| e.to_string());
+    }
     // Vorbis comments take any field: the disc's ID too.
     let mut comments = lofty::ogg::VorbisComments::from(tag);
     comments.push("MUSICBRAINZ_DISCID".into(), tags.disc_id.clone());
@@ -299,6 +315,40 @@ mod tests {
         assert_eq!(comments.get("MUSICBRAINZ_DISCID"), Some("DISC-"));
         assert_eq!(comments.get("MUSICBRAINZ_ALBUMID"), Some("rel"));
         assert_eq!(file.pictures().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_an_mp3_cd_tracks_tags() {
+        use lofty::file::TaggedFileExt;
+        let dir = scratch().join("cd-mp3");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A few silent MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz:
+        // 417 bytes each).
+        let path = dir.join("01 One.mp3");
+        let mut frame = vec![0xFF, 0xFB, 0x90, 0x64];
+        frame.resize(417, 0);
+        std::fs::write(&path, frame.repeat(8)).unwrap();
+        let tags = crate::audio_cd::Tags {
+            title: "One".into(),
+            artist: "A".into(),
+            album: "Album".into(),
+            album_artist: "A".into(),
+            track: 3,
+            tracks: 12,
+            disc: 1,
+            discs: 1,
+            disc_id: "DISC-".into(),
+            ..Default::default()
+        };
+        write_cd_tags(&path, &tags, None).unwrap();
+        let read_back = read(&path).unwrap();
+        assert_eq!(read_back.title, "One");
+        assert_eq!(read_back.track, "3");
+        assert_eq!(read_back.album, "Album");
+        let file = lofty::read_from_path(&path).unwrap();
+        let id3 = file.primary_tag().unwrap();
+        assert_eq!(id3.tag_type(), lofty::tag::TagType::Id3v2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

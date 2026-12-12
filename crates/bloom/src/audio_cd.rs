@@ -1,6 +1,6 @@
 //! Audio CDs: what's on one (from its table of contents, and from
 //! MusicBrainz by its disc ID, with the cover from the Cover Art Archive),
-//! and importing it to the music library as FLAC.
+//! and importing it to the music library (as FLAC or MP3).
 //!
 //! MusicBrainz's answer and the cover are kept at
 //! `$XDG_CACHE_HOME/bloom/cds/`, so a disc put in again isn't looked up
@@ -341,9 +341,10 @@ pub fn look_up_gnudb(disc_id: &str, toc: &Toc) -> Result<Option<Release>, String
 }
 
 /// The disc's front cover (kept once downloaded): the Cover Art Archive's
-/// for a MusicBrainz release, else TheAudioDB's for the album by name.
-/// Slow: not on the UI thread.
-pub fn cover(disc_id: &str, release: &Release) -> Option<PathBuf> {
+/// for a MusicBrainz release, else (if `theaudiodb`: Download missing
+/// artwork is on) TheAudioDB's for the album by name. Slow: not on the UI
+/// thread.
+pub fn cover(disc_id: &str, release: &Release, theaudiodb: bool) -> Option<PathBuf> {
     if let Some(id) = &release.id
         && let Some(path) = cover_art_archive(id)
     {
@@ -352,6 +353,9 @@ pub fn cover(disc_id: &str, release: &Release) -> Option<PathBuf> {
     let path = cache_dir()?.join(format!("{disc_id}.jpg"));
     if path.is_file() {
         return Some(path);
+    }
+    if !theaudiodb {
+        return None;
     }
     let client = crate::theaudiodb::Client::new();
     let album = client
@@ -430,11 +434,12 @@ pub struct Tags {
 impl Import {
     /// Importing `cd` into the library folder `root`: to
     /// `root/Artist/Album/01 Title.flac` (the album's discs told apart by
-    /// their number, "2-01 Title.flac"). `unknown`: names for what's not
-    /// known (artist, album, track `n`).
+    /// their number, "2-01 Title.flac"; `extension` the format's).
+    /// `unknown`: names for what's not known (artist, album, track `n`).
     pub fn plan(
         cd: &AudioCd,
         root: &Path,
+        extension: &str,
         unknown_artist: &str,
         unknown_album: &str,
         track_name: impl Fn(u8) -> String,
@@ -463,9 +468,9 @@ impl Import {
                     .unwrap_or_else(|| track_name(track.number));
                 let n = i as u32 + 1;
                 let name = if discs > 1 {
-                    format!("{disc}-{n:02} {}.flac", file_name(&title))
+                    format!("{disc}-{n:02} {}.{extension}", file_name(&title))
                 } else {
-                    format!("{n:02} {}.flac", file_name(&title))
+                    format!("{n:02} {}.{extension}", file_name(&title))
                 };
                 let tags = Tags {
                     artist: known
@@ -629,7 +634,9 @@ mod tests {
             lookup_failed: false,
             checks: Vec::new(),
         };
-        let plan = Import::plan(&cd, Path::new("/music"), "?", "?", |n| format!("Track {n}"));
+        let plan = Import::plan(&cd, Path::new("/music"), "flac", "?", "?", |n| {
+            format!("Track {n}")
+        });
         assert_eq!(plan.folder, PathBuf::from("/music/A & B/Album _ Live"));
         assert_eq!(
             plan.rips[1].out,
@@ -640,12 +647,12 @@ mod tests {
         assert_eq!(cd.guest_artist(1), Some("C"));
         assert_eq!(cd.year(), Some("1999"));
         cd.release = None;
-        let plan = Import::plan(&cd, Path::new("/music"), "Unknown", "CD", |n| {
+        let plan = Import::plan(&cd, Path::new("/music"), "mp3", "Unknown", "CD", |n| {
             format!("Track {n}")
         });
         assert_eq!(
             plan.rips[0].out,
-            PathBuf::from("/music/Unknown/CD/01 Track 1.flac")
+            PathBuf::from("/music/Unknown/CD/01 Track 1.mp3")
         );
     }
 
@@ -701,6 +708,7 @@ mod tests {
             bloom_media::cd::RipOptions {
                 secure: false,
                 offset,
+                format: bloom_media::cd::AudioFormat::Flac,
             },
             &[rip],
             &mut |_, _| {},

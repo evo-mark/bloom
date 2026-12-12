@@ -690,11 +690,21 @@ settings.audio_cds:
 settings.cd_import:
   en-GB: "Import"
 settings.cd_import_info:
-  en-GB: "Secure reads the disc with error correction, reading again wherever it's unsure, so scratches don't turn into clicks; it takes around a quarter of an hour for a full CD. Fast reads straight through, in a few minutes, and suits clean discs."
+  en-GB: "Secure reads the disc with error correction, reading again wherever it's unsure, so scratches don't turn into clicks; it takes around a quarter of an hour for a full CD. Fast reads straight through, in a few minutes, and suits clean discs: any track that doesn't match other people's rips (AccurateRip) is read again securely."
 settings.cd_import.secure:
   en-GB: "Secure"
 settings.cd_import.fast:
   en-GB: "Fast"
+settings.cd_format:
+  en-GB: "Format"
+settings.cd_format_info:
+  en-GB: "FLAC keeps every detail of the CD, at about half its size. MP3 files are smaller and play almost anywhere: 320 kbit/s is MP3's highest constant rate, and V0 sounds just as good in smaller files by giving each moment only what it needs."
+settings.cd_format.flac:
+  en-GB: "FLAC (lossless)"
+settings.cd_format.mp3_320:
+  en-GB: "MP3, 320 kbit/s"
+settings.cd_format.mp3_v0:
+  en-GB: "MP3, V0 (variable)"
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
 settings.while_playing:
@@ -1451,6 +1461,8 @@ about.lib.java:
   en-GB: "BD-J menus"
 about.lib.audio:
   en-GB: "Audio output"
+about.lib.cdio:
+  en-GB: "Reading audio CDs, with error correction (through libavdevice)"
 about.crate.gpui:
   en-GB: "User interface"
 about.crate.libbluray-sys:
@@ -1494,6 +1506,14 @@ about.service.thetvdb:
   en-GB: "Film and TV posters, episode names and descriptions for the Videos page, made by its community. Only used when Download film and TV information is on."
 about.service.opensubtitles:
   en-GB: "Subtitles to download for what's playing, made by its community. Only used when you choose Search OpenSubtitles…"
+about.service.musicbrainz:
+  en-GB: "Album, artist and track names for audio CDs, made by its community. Asked when a CD is put in."
+about.service.coverartarchive:
+  en-GB: "Covers for audio CDs that MusicBrainz knows."
+about.service.gnudb:
+  en-GB: "Track names for audio CDs that MusicBrainz doesn't know, made by its community."
+about.service.accuraterip:
+  en-GB: "Checks imported CD tracks against other people's rips of the same disc. Asked when a CD is imported."
 notify.pause:
   en-GB: "Pause"
 notify.skip:
@@ -1672,6 +1692,22 @@ music.month.12:
   en-GB: "Dec"
 about.crate.jiff:
   en-GB: "Showing dates and times in your time zone"
+about.crate.ureq:
+  en-GB: "Online services"
+about.crate.serde_json:
+  en-GB: "Online services' answers"
+about.crate.zbus:
+  en-GB: "Desktop integration: media controls, notifications, one window at a time"
+about.crate.ksni:
+  en-GB: "System tray icon"
+about.crate.resvg:
+  en-GB: "Drawing the tray icon"
+about.crate.subparse:
+  en-GB: "Subtitle files"
+about.crate.isolang:
+  en-GB: "Language names"
+about.crate.dolby_vision:
+  en-GB: "Dolby Vision metadata"
 tray.show:
   en-GB: "Show Bloom"
 tray.play:
@@ -1843,7 +1879,7 @@ cd.importing:
 cd.import_to:
   en-GB: "Import to which folder?"
 cd.import_to_body:
-  en-GB: "The CD is saved as FLAC, in a folder for its artist and album."
+  en-GB: "The CD is saved as %{format}, in a folder for its artist and album."
 cd.no_folders:
   en-GB: "Choose a music folder to import CDs to"
 cd.busy:

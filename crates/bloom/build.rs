@@ -24,6 +24,14 @@ const CRATES: &[&str] = &[
     "notify",
     "rayon",
     "jiff",
+    "ureq",
+    "serde_json",
+    "zbus",
+    "ksni",
+    "resvg",
+    "subparse",
+    "isolang",
+    "dolby_vision",
 ];
 
 fn main() {

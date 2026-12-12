@@ -654,6 +654,8 @@ pub struct AudioConfig {
     pub pause_for_other_players: bool,
     /// How audio CDs are read when they're imported.
     pub cd_import: CdImportMode,
+    /// What imported CD tracks are written as.
+    pub cd_format: CdFormat,
     /// Each CD drive's read offset in samples (by make and model), found
     /// when a CD AccurateRip knows is imported.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -676,6 +678,34 @@ impl CdImportMode {
     pub const ALL: [Self; 2] = [Self::Secure, Self::Fast];
 }
 
+/// What imported CD tracks are written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CdFormat {
+    /// Lossless.
+    #[default]
+    #[serde(rename = "flac")]
+    Flac,
+    /// MP3 at a constant 320 kbit/s.
+    #[serde(rename = "mp3-320")]
+    Mp3Cbr320,
+    /// MP3 at LAME's best variable bit rate.
+    #[serde(rename = "mp3-v0")]
+    Mp3V0,
+}
+
+impl CdFormat {
+    pub const ALL: [Self; 3] = [Self::Flac, Self::Mp3Cbr320, Self::Mp3V0];
+
+    pub fn audio_format(self) -> bloom_media::cd::AudioFormat {
+        use bloom_media::cd::AudioFormat;
+        match self {
+            Self::Flac => AudioFormat::Flac,
+            Self::Mp3Cbr320 => AudioFormat::Mp3Cbr320,
+            Self::Mp3V0 => AudioFormat::Mp3V0,
+        }
+    }
+}
+
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
@@ -691,6 +721,7 @@ impl Default for AudioConfig {
             normalise: false,
             pause_for_other_players: false,
             cd_import: CdImportMode::default(),
+            cd_format: CdFormat::default(),
             drive_offsets: BTreeMap::new(),
         }
     }

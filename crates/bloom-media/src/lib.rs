@@ -54,6 +54,7 @@ pub fn ffmpeg_versions() -> Vec<(&'static str, String)> {
         ("libavutil", v(ffmpeg::util::version())),
         ("libswscale", v(ffmpeg::software::scaling::version())),
         ("libswresample", v(ffmpeg::software::resampling::version())),
+        ("libavdevice", v(ffmpeg::device::version())),
     ]
 }
 

@@ -1,5 +1,6 @@
 //! The Audio CD page (in the sidebar while a CD's in a drive): the disc's
-//! tracks, to play, and importing it to the music library as FLAC.
+//! tracks, to play, and importing it to the music library (as FLAC or
+//! MP3).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -434,7 +435,11 @@ fn track_row(
 }
 
 /// Which library folder to import to, when there's more than one.
-pub(super) fn folder_dialog(roots: &[PathBuf], cx: &mut Context<PlayerView>) -> impl IntoElement {
+pub(super) fn folder_dialog(
+    roots: &[PathBuf],
+    format: crate::config::CdFormat,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
     let folders: Vec<AnyElement> = roots
         .iter()
         .enumerate()
@@ -486,12 +491,13 @@ pub(super) fn folder_dialog(roots: &[PathBuf], cx: &mut Context<PlayerView>) -> 
             .p_6()
             .text_color(colors().text)
             .child(div().text_lg().child(t!("cd.import_to")))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(colors().muted)
-                    .child(t!("cd.import_to_body")),
-            )
+            .child(div().text_sm().text_color(colors().muted).child(t!(
+                "cd.import_to_body",
+                format = match format {
+                    crate::config::CdFormat::Flac => "FLAC",
+                    _ => "MP3",
+                }
+            )))
             .child(div().flex().flex_col().gap_2().children(folders))
             .child(
                 div().flex().justify_end().child(
