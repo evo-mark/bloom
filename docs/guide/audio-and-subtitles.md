@@ -28,7 +28,7 @@ To change where the sound plays, go to **Settings → Media → Audio** and choo
 
 ### Disc subtitles
 
-Pick any of the disc's subtitle tracks from the Subtitles tab, or turn them off.
+Pick any of the disc's subtitle tracks from the Subtitles tab, or turn them off. <kbd>S</kbd> moves on to the next one (and round to off), naming it in the top-right corner.
 
 ### Subtitle files
 

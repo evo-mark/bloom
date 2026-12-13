@@ -13,7 +13,7 @@ These are the shortcuts Bloom starts with. You can change any of them: press <kb
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>/</kbd> | Edit keyboard shortcuts |
 | <kbd>F11</kbd> | Fullscreen on or off |
-| <kbd>S</kbd> | Take a screenshot |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Take a screenshot |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
 
 ## Playback
@@ -26,6 +26,7 @@ When you use one of these, a note in the top-right corner briefly shows what it 
 | <kbd>Esc</kbd> | Stop (or first close the open menu or dialog, or leave fullscreen) |
 | <kbd>Page Up</kbd> | Previous chapter |
 | <kbd>Page Down</kbd> | Next chapter |
+| <kbd>S</kbd> | Next subtitles: each track in turn, a subtitle file if you've added one, then off (the note names the one chosen) |
 | <kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Micro skip back or forward (3 seconds) |
 | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Short skip back or forward (10 seconds) |
 | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Medium skip back or forward (1 minute) |

@@ -383,17 +383,15 @@ fn titles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElemen
 fn angle_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
     let enabled = model.playing && !model.blocked.blocks(Uo::AngleChange);
     let open = enabled && model.sub == VideoSub::Angle;
-    let row = submenu_row("vm-angle", t!("playback.angle").into(), open, enabled).when(
-        enabled,
-        |d| {
+    let row =
+        submenu_row("vm-angle", t!("playback.angle").into(), open, enabled).when(enabled, |d| {
             d.on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if *hovered {
                     view.set_video_sub(VideoSub::Angle, cx);
                 }
             }))
             .on_click(cx.listener(|view, _, _, cx| view.set_video_sub(VideoSub::Angle, cx)))
-        },
-    );
+        });
     let rows = (0..u32::from(model.angles))
         .map(|a| {
             choice(

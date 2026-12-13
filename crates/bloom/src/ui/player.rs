@@ -123,6 +123,12 @@ use crate::{bdplus, keys};
 const FRAME_W: f32 = 1920.0;
 const FRAME_H: f32 = 1080.0;
 const HEADER_H: f32 = 36.0;
+/// How long a click on the film waits before playing / pausing, while a
+/// double-click does something else (fullscreen): long enough for most
+/// double-clicks, short enough not to feel slow.
+const CLICK_WAIT: Duration = Duration::from_millis(250);
+/// The longest gap between a double-click's clicks (gpui's on Linux).
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Touchpad scrolling (in pixels) that counts as one wheel step.
 const SCROLL_STEP_PX: f32 = 40.0;
 /// Volume change per scroll step (of the slider's 0..=1).
@@ -505,6 +511,10 @@ pub struct PlayerView {
     /// The playback command a shortcut just ran, shown briefly.
     key_toast: Option<KeyToast>,
     _key_toast_timer: Option<Task<()>>,
+    /// The subtitles the Cycle Subtitles shortcut last chose, and when: the
+    /// next press goes on from there (the engine confirms later), and the
+    /// toast names it.
+    cycled_subtitles: Option<(SubtitlePick, SharedString, Instant)>,
     _keystrokes: Subscription,
     /// Media keys, the panel's media controls, keeping the screen on.
     desktop: Desktop,
@@ -602,6 +612,12 @@ pub struct PlayerView {
     hover: HoverFilter,
     /// Sends the hover once the pointer has rested (see `hover`).
     _hover_timer: Option<Task<()>>,
+    /// A click on the film, waiting to play / pause in case it's the first
+    /// of a double-click (dropping it cancels).
+    click_pending: Option<Task<()>>,
+    /// When a click on the film last played / paused, so a slow
+    /// double-click can undo it.
+    click_toggled: Option<Instant>,
 }
 
 /// Import a CD (on the import thread): ask AccurateRip about it, find the
@@ -971,6 +987,7 @@ impl PlayerView {
             main_left_for_pip: false,
             key_toast: None,
             _key_toast_timer: None,
+            cycled_subtitles: None,
             _keystrokes,
             desktop,
             _media_commands,
@@ -1027,6 +1044,8 @@ impl PlayerView {
             last_mouse: None,
             hover: HoverFilter::default(),
             _hover_timer: None,
+            click_pending: None,
+            click_toggled: None,
         }
     }
 
@@ -3507,6 +3526,57 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// The Cycle Subtitles shortcut: the next subtitles the disc allows
+    /// (off, each track, then a subtitle file), round again after the last.
+    fn cycle_subtitles(&mut self, cx: &mut Context<Self>) {
+        // Pressed again before the engine's confirmed the last: from that.
+        let recent = self.cycled_subtitles_recent();
+        self.cycled_subtitles = None;
+        if self.source.is_none() || self.overlay_open() {
+            return;
+        }
+        let choices = self.subtitle_choices();
+        let current = match &recent {
+            Some(pick) => choices.iter().position(|c| c.pick == *pick),
+            None => choices.iter().position(|c| c.checked),
+        }
+        .unwrap_or(0);
+        let Some(next) = (1..choices.len())
+            .map(|step| &choices[(current + step) % choices.len()])
+            .find(|c| c.enabled)
+        else {
+            // Nothing else to choose: say so.
+            self.cycled_subtitles = Some((
+                choices.get(current).map_or(SubtitlePick::Off, |c| c.pick),
+                t!("toast.no_subtitles").into(),
+                Instant::now(),
+            ));
+            return;
+        };
+        let name: SharedString = match next.pick {
+            SubtitlePick::Off => t!("toast.subtitles_off").into(),
+            _ => match &next.detail {
+                Some(detail) => t!(
+                    "toast.subtitles",
+                    name = format!("{} ({detail})", next.label)
+                ),
+                None => t!("toast.subtitles", name = next.label),
+            }
+            .into(),
+        };
+        let pick = next.pick;
+        self.pick_subtitle(pick, cx);
+        self.cycled_subtitles = Some((pick, name, Instant::now()));
+    }
+
+    /// What Cycle Subtitles chose, if it was only just now.
+    fn cycled_subtitles_recent(&self) -> Option<SubtitlePick> {
+        self.cycled_subtitles
+            .as_ref()
+            .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(pick, _, _)| *pick)
+    }
+
     fn external_file_choice(&self) -> Option<SavedSubtitles> {
         let path = self.external_subs.as_ref()?.path.clone()?;
         Some(SavedSubtitles::File { path })
@@ -4016,6 +4086,13 @@ impl PlayerView {
             // the engine confirms, later: for now it's the state before.
             "play_pause" if self.paused => t!("toast.playing"),
             "play_pause" => t!("toast.paused"),
+            // What it chose (nothing to say if it didn't run).
+            "cycle_subtitles" => match &self.cycled_subtitles {
+                Some((_, name, at)) if at.elapsed() < Duration::from_secs(1) => {
+                    Cow::Owned(name.to_string())
+                }
+                _ => return,
+            },
             id => match shortcuts::skip_of(id) {
                 Some((length, _)) => t!(
                     "toast.skip",
@@ -9390,13 +9467,30 @@ impl PlayerView {
             let play_pause = controls.click == ClickAction::PlayPause;
             match (ev.click_count, controls.double_click) {
                 (2, DoubleClickAction::Fullscreen) => {
-                    // The pair's first click already played / paused: undo it.
-                    if play_pause {
+                    // The first click's play / pause hasn't happened yet:
+                    // drop it. A slower pair's has: undo it.
+                    if self.click_pending.take().is_none()
+                        && self
+                            .click_toggled
+                            .take()
+                            .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
+                    {
                         self.toggle_pause(cx);
                     }
                     self.toggle_fullscreen(window, cx);
                 }
                 (n, DoubleClickAction::Fullscreen) if n > 2 => {}
+                // A double-click does something: wait to see if this is one.
+                (_, DoubleClickAction::Fullscreen) if play_pause => {
+                    self.click_pending = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CLICK_WAIT).await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.click_pending = None;
+                            view.click_toggled = Some(Instant::now());
+                            view.toggle_pause(cx);
+                        });
+                    }));
+                }
                 _ if play_pause => self.toggle_pause(cx),
                 _ => {}
             }
@@ -10502,6 +10596,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
             .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
+            .on_action(cx.listener(|this, _: &CycleSubtitles, _, cx| this.cycle_subtitles(cx)))
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
             .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {

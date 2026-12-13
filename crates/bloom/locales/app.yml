@@ -1118,6 +1118,8 @@ shortcut.edit_shortcuts:
   en-GB: "Edit keyboard shortcuts"
 shortcut.fullscreen:
   en-GB: "Toggle fullscreen"
+shortcut.cycle_subtitles:
+  en-GB: "Next subtitles"
 shortcut.screenshot:
   en-GB: "Take screenshot"
 shortcut.quit:
@@ -1556,6 +1558,12 @@ notify.skip:
   en-GB: "Skip"
 toast.minutes:
   en-GB: "%{n} min"
+toast.subtitles:
+  en-GB: "Subtitles: %{name}"
+toast.subtitles_off:
+  en-GB: "Subtitles off"
+toast.no_subtitles:
+  en-GB: "No subtitles"
 toast.paused:
   en-GB: "Paused"
 toast.playing:

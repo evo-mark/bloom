@@ -69,6 +69,7 @@ actions!(
         EditShortcuts,
         TogglePause,
         TakeScreenshot,
+        CycleSubtitles,
         ToggleFullscreen,
         NextChapter,
         PreviousChapter,

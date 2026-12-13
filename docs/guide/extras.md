@@ -2,7 +2,7 @@
 
 ## Screenshots
 
-Press <kbd>S</kbd> while watching, or right-click the picture and choose **Take Screenshot**, to save the current picture as a PNG image. Subtitles and disc menus are left out.
+Press <kbd>Ctrl</kbd>+<kbd>S</kbd> while watching, or right-click the picture and choose **Take Screenshot**, to save the current picture as a PNG image. Subtitles and disc menus are left out.
 
 Screenshots go into a **Bloom** folder inside your Pictures folder. To save them somewhere else, go to **Settings → System → Recording** and click **Change…** next to **Screenshot folder**.
 
