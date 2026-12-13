@@ -1,3 +1,7 @@
+---
+description: "Bloom as a Linux music player: add your music folders and browse artists, albums and songs, with gapless playback, playlists and artwork."
+---
+
 # Music
 
 The **Music** tab in the sidebar shows the artists, albums and songs in your music folders. To play a CD, see [Audio CDs](./audio-cds).

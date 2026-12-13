@@ -1,3 +1,7 @@
+---
+description: "Fixes for common problems playing Blu-rays, 4K UHD discs and DVDs in Bloom on Linux: keys, regions, Java menus, sound and picture."
+---
+
 # Troubleshooting
 
 ## The top bar shows what the disc needs
@@ -37,9 +41,18 @@ The disc uses Java menus. Bloom comes with the Java they need, so this usually m
 
 If you built Bloom yourself, install Java 17 (on Ubuntu, `sudo apt install openjdk-17-jre`).
 
-## "No Blu-ray found"
+## "No Blu-ray or DVD found"
 
-Bloom looks for a folder called `BDMV` containing `index.bdmv`, up to two folders deep inside the folder you chose. Check that you chose the disc's folder and that the copy is complete.
+Bloom looks for a folder called `BDMV` containing `index.bdmv` (a Blu-ray) or `VIDEO_TS` (a DVD), up to two folders deep inside the folder you chose. Check that you chose the disc's folder and that the copy is complete.
+
+## A DVD won't play
+
+- **"This DVD is encrypted (CSS)…"**: Bloom couldn't find libdvdcss. It comes with Bloom's downloads; if you built Bloom yourself, install it from your distribution (on Ubuntu, the `libdvd-pkg` package) and open the disc again.
+- **"Playing DVDs needs libdvdnav…"**: install libdvdnav from your distribution (on Ubuntu, `sudo apt install libdvdnav4`). The AppImage and tarball include it, and the `.deb` installs it with Bloom.
+
+## A DVD skips a few seconds
+
+Where part of a DVD can't be read, Bloom skips past it rather than stopping, as a DVD player does. A scratch or dirt can cause it, so try cleaning the disc. Some discs have a fault from when they were made, often where the disc changes layer partway through the film; those skip at the same moment every time, in every player.
 
 ## There's no sound
 

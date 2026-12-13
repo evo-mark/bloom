@@ -1,3 +1,7 @@
+---
+description: "Every keyboard shortcut in Bloom, the Blu-ray, DVD and music player for Linux, and how to change them to suit you."
+---
+
 # Keyboard shortcuts
 
 These are the shortcuts Bloom starts with. You can change any of them: press <kbd>Ctrl</kbd>+<kbd>/</kbd>, or go to **Settings → App → Controls → Edit Keyboard Shortcuts**, then click a shortcut and press the keys you want instead. Keys can only do one thing, so giving a shortcut keys that another one uses moves them. **Use default** puts one shortcut back, and **Reset all shortcuts** in Settings puts them all back.

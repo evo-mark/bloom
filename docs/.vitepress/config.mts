@@ -8,9 +8,12 @@ type PageData = TransformContext["pageData"];
 
 const SITE_URL = "https://evo-mark.github.io/bloom";
 const SITE_NAME = "Bloom Media Player";
+// The meta description for pages that don't set their own (and the home
+// page's): what search results show under the title. About 150 characters.
 const SITE_DESCRIPTION =
-  "A Linux-native media player written in Rust which puts your DVD/Blu-Ray/CD/video/audio media at your fingertips";
+  "Bloom is a free Blu-ray, 4K UHD and DVD player for Linux with full disc menus, plus a music player, audio CD ripping and a film and TV library.";
 const REPOSITORY_URL = "https://github.com/evo-mark/bloom";
+const DOWNLOAD_URL = `${REPOSITORY_URL}/releases/latest`;
 // The link preview for pages that don't set their own `image`: 1200 × 630.
 const DEFAULT_IMAGE = "og-image.png";
 const DEFAULT_IMAGE_ALT =
@@ -125,11 +128,19 @@ function seoTags(pageData: PageData): HeadConfig[] {
     ? {
         "@type": "SoftwareApplication",
         name: SITE_NAME,
+        alternateName: "Bloom",
         description,
         url,
+        image,
         applicationCategory: "MultimediaApplication",
+        applicationSubCategory: "Media player",
         operatingSystem: "Linux",
+        downloadUrl: DOWNLOAD_URL,
+        isAccessibleForFree: true,
+        offers: { "@type": "Offer", price: "0", priceCurrency: "GBP" },
         license: "https://www.gnu.org/licenses/gpl-3.0.html",
+        inLanguage: "en-GB",
+        publisher: { "@type": "Organization", name: "Evo Mark Ltd" },
         sameAs: [REPOSITORY_URL],
       }
     : {
@@ -137,6 +148,8 @@ function seoTags(pageData: PageData): HeadConfig[] {
         headline: title,
         description,
         url,
+        image,
+        inLanguage: "en-GB",
         isPartOf: { "@type": "WebSite", name: SITE_NAME, url: `${SITE_URL}/` },
         // Only when `lastUpdated` is turned on in the config.
         ...(pageData.lastUpdated
@@ -152,8 +165,14 @@ function seoTags(pageData: PageData): HeadConfig[] {
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
   title: "Bloom",
-  description: "Your media at your fingertips",
+  // Every page's <title> is "<page> | Bloom Media Player" (the home page
+  // sets its own in full); the site title, "Bloom", stays in the nav bar.
+  titleTemplate: `:title | ${SITE_NAME}`,
+  description: SITE_DESCRIPTION,
   lang: "en-GB",
+  // "Last updated" on each page, and <lastmod> in the sitemap (from git:
+  // docs:deploy builds from a full checkout).
+  lastUpdated: true,
   base,
   head: [
     ["link", { rel: "icon", type: "image/svg+xml", href: `${base}logo.svg` }],
@@ -170,10 +189,7 @@ export default defineConfig({
 
     nav: [
       { text: "Guide", link: "/guide/getting-started" },
-      {
-        text: "Download",
-        link: "https://github.com/evo-mark/bloom/releases/latest",
-      },
+      { text: "Download", link: DOWNLOAD_URL },
     ],
 
     sidebar: [

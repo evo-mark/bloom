@@ -1,3 +1,7 @@
+---
+description: "Play audio CDs on Linux with Bloom, and rip them to FLAC or MP3 with MusicBrainz track names, covers and AccurateRip verification."
+---
+
 # Audio CDs
 
 Put a music CD in your drive and **Audio CD** appears in the sidebar. Click it to see the CD's tracks.

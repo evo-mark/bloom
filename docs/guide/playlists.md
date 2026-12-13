@@ -1,3 +1,7 @@
+---
+description: "Bloom's home page, recently played and continue watching lists, and playlists for your music and videos."
+---
+
 # Home, recent and playlists
 
 ## The home page

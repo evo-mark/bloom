@@ -1,3 +1,7 @@
+---
+description: "Take screenshots of films in Bloom, and keep watching in a picture-in-picture mini-player while you use other apps."
+---
+
 # Screenshots and the mini-player
 
 ## Screenshots

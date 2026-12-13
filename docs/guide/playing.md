@@ -1,8 +1,14 @@
+---
+description: "Play Blu-rays, 4K UHD discs and DVDs on Linux with Bloom: from a drive, a folder or a disc image, with disc menus, titles, angles and resume."
+---
+
 # Playing a disc
+
+Bloom plays Blu-rays, 4K UHD discs and DVDs, from a drive, from copies saved as folders, or from disc images.
 
 ## Opening a disc
 
-To play a disc in your drive, click **Open Disc** on the [home page](./playlists#the-home-page) (<kbd>Ctrl</kbd>+<kbd>D</kbd>), then **Play** beside it. Each drive shows what's in it: the disc's name and length, whether it's a 4K UHD disc, whether it has menus (and Java menus), and whether Bloom found the keys to unlock it. If it didn't, you can copy the disc's ID or add a key for it there (see [Adding your keys](./keys)). A disc you've played before shows **Resume at** the time you stopped.
+To play a disc in your drive, click **Open Disc** on the [home page](./playlists#the-home-page) (<kbd>Ctrl</kbd>+<kbd>D</kbd>), then **Play** beside it. Each drive shows what's in it: the disc's name and length, whether it's a 4K UHD disc or a DVD, whether it has menus (and Java menus), and whether Bloom found the keys to unlock it (or, for a DVD, whether it's encrypted). If it didn't, you can copy the disc's ID or add a key for it there (see [Adding your keys](./keys)). A disc you've played before shows **Resume at** the time you stopped.
 
 To have discs start by themselves, set **Play disc on insert** in **Settings → Media → Playback** to **Always**, or **Ask** to be asked each time you put one in.
 
@@ -11,7 +17,8 @@ To open a folder instead, click **Open Folder** on the home page, or choose **Op
 | To play… | Choose… |
 |---|---|
 | A disc in your drive | The disc's folder once your desktop has mounted it (usually under `/media/` with your user name) |
-| A copy of a disc saved on your computer | The folder that contains the `BDMV` folder, or the `BDMV` folder itself |
+| A copy of a Blu-ray saved on your computer | The folder that contains the `BDMV` folder, or the `BDMV` folder itself |
+| A copy of a DVD saved on your computer | The folder that contains the `VIDEO_TS` folder, or the `VIDEO_TS` folder itself |
 | A disc image (`.iso`) | Open the `.iso` with your file manager first (most mount it when you double-click), then choose the mounted folder |
 | A box set saved as several discs | The folder that holds them. Bloom lists the discs it finds so you can pick one |
 
@@ -40,10 +47,18 @@ Discs start the way they would in a living-room player: usually with trailers or
 - **Mouse:** point at a menu button to select it and click to press it. Some discs, often 4K ones, only respond to the keyboard: their menus ignore the mouse.
 - **Keyboard:** use the arrow keys to move and <kbd>Enter</kbd> to press.
 - **Main menu:** press <kbd>M</kbd> at any time to go to the disc's main (top) menu.
-- **Pop-up menu:** press <kbd>P</kbd> during the film to open the disc's pop-up menu, if it has one.
+- **Pop-up menu:** press <kbd>P</kbd> during the film to open the disc's pop-up menu, if it has one. On a DVD, <kbd>P</kbd> opens the disc's menu for the film playing (its root menu), where it has one.
 - **Coloured buttons:** some discs ask you to press red, green, yellow or blue. Use <kbd>F1</kbd>, <kbd>F2</kbd>, <kbd>F3</kbd> and <kbd>F4</kbd>.
 
-To skip the menus and go straight to the main film, switch on **Skip menus on Blu-ray** or **Skip menus on 4K UHD** in **Settings → Media → Playback**. Press <kbd>M</kbd> to get the menus back.
+To skip the menus and go straight to the main film, switch on **Skip menus on Blu-ray**, **Skip menus on 4K UHD** or **Skip menus on DVD** in **Settings → Media → Playback**. Press <kbd>M</kbd> to get the menus back.
+
+### DVDs
+
+DVDs play with their menus, the same as Blu-rays, and from any region. Encrypted DVDs are unlocked by libdvdcss, which comes with Bloom, so they need no keys.
+
+A DVD's picture is much smaller than today's screens, so Bloom enlarges it on your graphics card with a sharper filter than usual, and smooths out banding in skies and shadows. To compare, set **SD upscaling** in **Settings → Media → Video** to **Standard**.
+
+If part of a DVD can't be read, because of a scratch or a fault in how the disc was made, Bloom skips past it the way a DVD player does, rather than stopping.
 
 ## The playback controls
 

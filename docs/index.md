@@ -1,13 +1,15 @@
 ---
 layout: home
+title: "Bloom: Blu-ray, DVD and music player for Linux"
+titleTemplate: false
 
 hero:
   name: "Bloom"
-  text: "Your media at your fingertips"
-  tagline: Play Blu-rays and 4K UHD discs with full menu support, import your CDs, and keep your music and films in one place.
+  text: "The Blu-ray, DVD and music player for Linux"
+  tagline: Your media at your fingertips. Play Blu-rays, 4K UHD discs and DVDs with full menu support, rip your CDs, and keep your music and films in one place. Free and open source.
   image:
     src: /logo.svg
-    alt: Bloom
+    alt: The Bloom logo
   actions:
     - theme: brand
       text: Get started
@@ -22,13 +24,13 @@ features:
       width: 28
       height: 28
     title: Full disc menus
-    details: Blu-ray and 4K UHD discs play with their own menus, including the Java (BD-J) menus many discs use, and 4K films are fitted to your screen, Dolby Vision included.
+    details: Blu-ray, 4K UHD and DVD discs play with their own menus, including the Java (BD-J) menus many Blu-rays use. 4K films are fitted to your screen, Dolby Vision included, and DVDs are sharpened for today's screens.
   - icon:
       src: /icons/disc.svg
       width: 28
       height: 28
     title: Audio CDs
-    details: Play a CD straight from the drive, or import it to FLAC or MP3 with track names and covers, checked against other people's rips.
+    details: Play a CD straight from the drive, or rip it to FLAC or MP3 with track names and covers, checked against other people's rips.
   - icon:
       src: /icons/music.svg
       width: 28
@@ -46,7 +48,7 @@ features:
       width: 28
       height: 28
     title: Your keys, your discs
-    details: Bloom doesn't come with decryption keys. Add your own key file once and Bloom keeps a private copy.
+    details: Bloom doesn't come with Blu-ray decryption keys. Add your own key file once and Bloom keeps a private copy. Encrypted DVDs play as they are.
   - icon:
       src: /icons/subtitles.svg
       width: 28

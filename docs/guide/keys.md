@@ -1,8 +1,16 @@
+---
+description: "How to add your own AACS keys, BD+ files and keys for single discs, so Bloom can play copy-protected Blu-ray and 4K UHD discs on Linux."
+---
+
 # Adding your keys
 
 Almost every Blu-ray you can buy is copy-protected with **AACS**, and some also use a second layer called **BD+**. To play them, Bloom needs keys that you provide. Bloom doesn't include any keys, and doesn't download them for you.
 
 You add keys once, and Bloom keeps its own private copy, readable only by you. After that you can move or delete the original files.
+
+::: tip DVDs don't need keys
+DVDs use an older protection, CSS, which Bloom unlocks by itself with libdvdcss (included with Bloom). There's nothing to add for them.
+:::
 
 ## AACS key file
 

@@ -1,3 +1,7 @@
+---
+description: "Bloom's films and TV library for Linux: add your video folders, get posters and episode names from TheTVDB, and carry on where you stopped."
+---
+
 # Films and TV
 
 The **Videos** page in the sidebar shows the films and TV shows in your video folders, on two tabs: **Films** and **TV**.

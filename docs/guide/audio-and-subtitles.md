@@ -1,3 +1,7 @@
+---
+description: "Choose audio tracks and subtitles in Bloom: a disc's own subtitle tracks, subtitle files and OpenSubtitles search, plus picture and sound details."
+---
+
 # Audio and subtitles
 
 The **Audio** (waveform) and **Subtitles** buttons on the control bar open a panel with three tabs: **Video**, **Audio** and **Subtitles**.

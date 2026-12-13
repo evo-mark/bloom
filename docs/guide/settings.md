@@ -1,3 +1,7 @@
+---
+description: "Every Bloom setting explained: interface, controls, playback, video (HDR tone mapping and SD upscaling), audio, library and updates."
+---
+
 # Settings
 
 Open Settings from the **⋯** menu at the top left, or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. Settings are grouped into pages down the left, under **App**, **Media** and **System**. Point at the **ⓘ** beside a setting to see what it does.
@@ -12,7 +16,8 @@ Changes take effect straight away and are saved automatically. Some settings are
 |---|---|
 | **Language** | The language Bloom's menus are shown in: English (British) or English (US). |
 | **Theme** | **Dark**, **Light**, or **System** to follow your desktop's light or dark setting. |
-| **Check for updates automatically** | When Bloom starts, look online for a newer version and tell you if there is one. Nothing is downloaded or installed without asking. Off by default. |
+| **Check for updates automatically** | Under **Updates**. When Bloom starts, look online for a newer version and tell you if there is one. Nothing is downloaded or installed without asking. Off by default. |
+| **Version** | Under **Updates**. Which version of Bloom you have. **Check now** looks for a newer one; when there is one, **Show update** says what's new and installs it. See [Updating Bloom](./getting-started#updating-bloom). Not shown in the Flatpak, which Flatpak updates. |
 | **Reset all settings** | Under **Advanced Options**. Puts every setting back to how it was when you first installed Bloom, after asking. Your keys, your history and your OpenSubtitles key are kept. |
 
 ### Interface
@@ -66,11 +71,11 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 | Setting | What it does |
 |---|---|
 | **Restart playback** | Whether Bloom carries on with what you were playing when it opens: **Always**, **Ask** (you choose each time) or **Never**. Unless it's **Never**, your queues are kept too: the song you were listening to comes back paused where you left it, with the songs queued after it, and a restored film brings back the discs and folders queued after it. |
-| **Play disc on insert** | Start playing a Blu-ray when you put it in the drive: **Always**, **Ask** or **Never**. |
+| **Play disc on insert** | Start playing a Blu-ray or DVD when you put it in the drive: **Always**, **Ask** or **Never**. |
 | **When something is playing** | What choosing another song while one plays, or another disc or video while a film plays, does: **Play immediately**, **Add to queue** (the default: it plays next, after anything already queued), **Ask** (you choose each time) or **Ignore**. Songs and videos have separate queues. |
 | **Queue entire album** | When you play a song from an album, queue the rest of the album after it, so the album plays on from there. Songs you've queued yourself play after the album. On by default. |
 | **Blu-ray region** | The region Bloom tells Blu-ray discs it's in. **Automatic** (the default) starts with your country's region; if a disc stops at a region warning, Bloom plays it again in the next region and remembers which one the disc needs. Or choose **A** (the Americas, East Asia), **B** (Europe, Africa, Oceania) or **C** (Central and South Asia, China, Russia). 4K discs have no region. Takes effect the next time you open a disc. |
-| **Skip menus on Blu-ray** and **Skip menus on 4K UHD** | Start the main film straight away when you open a disc. Press <kbd>M</kbd> to get the disc's menus back. |
+| **Skip menus on Blu-ray**, **Skip menus on 4K UHD** and **Skip menus on DVD** | Start the main film straight away when you open a disc (on a DVD, its longest title). Press <kbd>M</kbd> to get the disc's menus back. |
 | **AACS key file** and **BD+ files** | Your decryption keys. See [Adding your keys](./keys). |
 | **Decrypt with MakeMKV** | Decrypt discs with your MakeMKV installation instead of your key files. See [Decrypting with MakeMKV](./keys#decrypting-with-makemkv). |
 | **Unlock drive for 4K discs** | When a 4K disc can't be read because the drive isn't in LibreDrive mode, switch it on with MakeMKV and carry on: **Always**, **Ask** (you choose each time) or **Never**. Needs MakeMKV installed. See [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode). |
@@ -80,6 +85,7 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 | Setting | What it does |
 |---|---|
 | **Smooth motion** | Makes movement look smoother, especially when the camera pans across a scene. Turn it off if the picture looks blurry to you. |
+| **SD upscaling** | How DVDs and other standard-definition video are enlarged to fill the screen. **High quality** (the default) enlarges them on your graphics card with a sharper filter and smooths out banding; **Standard** leaves your screen to stretch them. |
 | **HDR tone mapping** | 4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and colour to your display, so they don't look washed out. **Automatic** suits most films; **Filmic** and **Bright (BT.2446a)** are softer and brighter alternatives, and there are others for the curious. **Off (clip)** cuts off anything brighter than your screen. |
 
 Under **Advanced Options**:
