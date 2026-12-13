@@ -20,6 +20,13 @@ Bloom does **not** include decryption keys. Encrypted discs are opened by `libaa
 
 The user guide is at **[evo-mark.github.io/bloom](https://evo-mark.github.io/bloom)**. See this for installation and usage instructions and an exploration of the settings and features available in Bloom.
 
+## Roadmap
+
+The following features are planned, but not yet implemented into Bloom:
+
+- HDR output (currently mapped to SDR on all screens)
+- Translations (currently on English and US English are available)
+
 ## Download
 
 Each [release](https://github.com/evo-mark/bloom/releases) has, for x86_64 and aarch64:

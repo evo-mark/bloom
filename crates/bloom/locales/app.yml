@@ -311,6 +311,12 @@ playback.next_chapter:
   en-GB: "Next Chapter"
 playback.screenshot:
   en-GB: "Take Screenshot"
+playback.titles:
+  en-GB: "Titles"
+playback.angle:
+  en-GB: "Angle"
+playback.angle_n:
+  en-GB: "Angle %{n}"
 playback.top_menu:
   en-GB: "Top Menu"
 playback.fullscreen:

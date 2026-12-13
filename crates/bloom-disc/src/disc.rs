@@ -237,6 +237,8 @@ pub struct PlaylistInfo {
     /// Chapter start times on the playlist timeline.
     pub chapters: Vec<Duration>,
     pub clips: Vec<ClipTiming>,
+    /// Camera angles (1 if it has only the one).
+    pub angle_count: u8,
 }
 
 impl PlaylistInfo {
@@ -506,9 +508,20 @@ impl Disc {
             duration: ticks(info.duration),
             chapters,
             clips,
+            angle_count: info.angle_count.max(1),
         };
         unsafe { ffi::bd_free_title_info(raw) };
         Some(result)
+    }
+
+    /// Switch to camera angle `angle` (0-based, as in `Event::Angle`). Takes
+    /// effect as the disc allows: at once where the angles are seamless,
+    /// else at the next angle change point.
+    pub fn select_angle(&mut self, angle: u32) -> Result<()> {
+        check(
+            unsafe { ffi::bd_select_angle(self.bd.as_ptr(), angle) },
+            "bd_select_angle",
+        )
     }
 
     /// Seek to a chapter (0-based; `Event::Chapter` numbers are 1-based).
@@ -1041,6 +1054,7 @@ mod tests {
             playlist: 100,
             duration: Duration::from_secs(20),
             chapters: vec![],
+            angle_count: 1,
             clips: vec![
                 ClipTiming {
                     start_time: 0,

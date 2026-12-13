@@ -1,6 +1,6 @@
 //! The video's right-click menu: transport controls, Video (Aspect Ratio
-//! and Crop), screenshot, Top Menu and fullscreen, opened where the
-//! pointer is.
+//! and Crop), a disc's Titles and camera Angles, screenshot, Top Menu and
+//! fullscreen, opened where the pointer is.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Pixels, Point, SharedString, Stateful, anchored, deferred,
@@ -9,6 +9,7 @@ use gpui::{
 use rust_i18n::t;
 use std::borrow::Cow;
 
+use bloom_engine::DiscTitle;
 use bloom_engine::disc::{Uo, UoMask};
 
 use super::PlayerView;
@@ -30,6 +31,15 @@ pub(super) struct VideoMenuModel {
     pub sub: VideoSub,
     pub aspect: AspectRatio,
     pub crop: CropMode,
+    /// A disc is playing (not a file): it has titles and maybe angles.
+    pub disc: bool,
+    /// The disc's titles (`None` while they're being listed).
+    pub titles: Option<Vec<DiscTitle>>,
+    /// The playlist playing, to tick its title.
+    pub current_playlist: Option<u32>,
+    /// Camera angles of what's playing, and the one shown (0-based).
+    pub angles: u8,
+    pub angle: u32,
 }
 
 /// The menu's submenus open: Video, and then one of its own.
@@ -40,17 +50,22 @@ pub(super) enum VideoSub {
     Video,
     Aspect,
     Crop,
+    Titles,
+    Angle,
 }
 
 impl VideoSub {
     fn video_open(self) -> bool {
-        self != Self::None
+        matches!(self, Self::Video | Self::Aspect | Self::Crop)
     }
 }
 
 const MENU_W: f32 = 240.;
 const SUB_W: f32 = 200.;
 const CHOICES_W: f32 = 160.;
+const TITLES_W: f32 = 300.;
+/// Tallest the Titles list grows before it scrolls.
+const TITLES_MAX_H: f32 = 420.;
 const MENU_PAD: f32 = 4.;
 
 type Action = fn(&mut PlayerView, &mut gpui::Window, &mut Context<PlayerView>);
@@ -178,8 +193,15 @@ pub(super) fn menu(
             }
         })
         .collect();
-    items.insert(video_at, video_row(&model, cx));
-    items.insert(video_at + 1, separator());
+    let mut extra = vec![video_row(&model, cx)];
+    if model.disc {
+        extra.push(titles_row(&model, cx));
+        if model.angles > 1 {
+            extra.push(angle_row(&model, cx));
+        }
+    }
+    extra.push(separator());
+    items.splice(video_at..video_at, extra);
 
     deferred(
         anchored().position(at).snap_to_window().child(
@@ -293,6 +315,121 @@ fn video_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
             d.child(beside(MENU_W, "video-menu-video", SUB_W, rows, 2))
         })
         .child(row)
+        .into_any_element()
+}
+
+/// "Titles ›": the disc's titles, the one playing ticked; choosing one
+/// plays it without menus.
+fn titles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let open = model.sub == VideoSub::Titles;
+    let row = submenu_row("vm-titles", t!("playback.titles").into(), open, true)
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            if *hovered {
+                view.set_video_sub(VideoSub::Titles, cx);
+            }
+        }))
+        .on_click(cx.listener(|view, _, _, cx| view.set_video_sub(VideoSub::Titles, cx)));
+    let rows: Vec<AnyElement> = match &model.titles {
+        None => vec![waiting_row(t!("discs.reading_short").into())],
+        Some(titles) => titles
+            .iter()
+            .enumerate()
+            .map(|(i, &title)| {
+                let mut label = format!(
+                    "{} · {}",
+                    t!("recent.title_n", n = title.number),
+                    super::disc_picker::format_length(title.duration)
+                );
+                if title.main {
+                    label = format!("{label} · {}", t!("recent.main_feature"));
+                }
+                let playing = model.current_playlist == Some(title.playlist);
+                choice(("vm-title", i).into(), label, playing)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.close_video_menu(cx);
+                        view.play_disc_title(title, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect(),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .when(open, |d| {
+            d.child(
+                deferred(
+                    anchored()
+                        .offset(point(px(MENU_W - MENU_PAD), px(-MENU_PAD - 1.)))
+                        .snap_to_window()
+                        .child(
+                            card("video-menu-titles")
+                                .w(px(TITLES_W))
+                                .max_h(px(TITLES_MAX_H))
+                                .overflow_y_scroll()
+                                .flex_col()
+                                .p(px(MENU_PAD))
+                                .children(rows),
+                        ),
+                )
+                .with_priority(2),
+            )
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// "Angle ›": the camera angles of what's playing, the one shown ticked.
+fn angle_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let enabled = model.playing && !model.blocked.blocks(Uo::AngleChange);
+    let open = enabled && model.sub == VideoSub::Angle;
+    let row = submenu_row("vm-angle", t!("playback.angle").into(), open, enabled).when(
+        enabled,
+        |d| {
+            d.on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if *hovered {
+                    view.set_video_sub(VideoSub::Angle, cx);
+                }
+            }))
+            .on_click(cx.listener(|view, _, _, cx| view.set_video_sub(VideoSub::Angle, cx)))
+        },
+    );
+    let rows = (0..u32::from(model.angles))
+        .map(|a| {
+            choice(
+                ("vm-angle-choice", a as usize).into(),
+                t!("playback.angle_n", n = a + 1).into_owned(),
+                a == model.angle,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.close_video_menu(cx);
+                view.select_angle(a, cx);
+            }))
+            .into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .when(open, |d| {
+            d.child(beside(MENU_W, "video-menu-angles", CHOICES_W, rows, 2))
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// A greyed-out row saying what's being waited for.
+fn waiting_row(label: SharedString) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1p5()
+        .text_sm()
+        .text_color(colors().muted)
+        .child(div().w(px(14.)).flex_none())
+        .child(label)
         .into_any_element()
 }
 

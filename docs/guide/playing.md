@@ -64,6 +64,12 @@ The controls hide when you stop moving the mouse, and the pointer hides with the
 
 **Right-click the picture** for a menu with the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
 
+### Titles and camera angles
+
+On a disc, the right-click menu also has **Titles**, which lists the disc's titles with their lengths: the main feature is marked, and the one playing is ticked. Choose one to play it straight away, without the disc's menus (press <kbd>M</kbd> to get the menus back). Titles shorter than a minute, such as logos and menu backgrounds, aren't listed.
+
+When what's playing was filmed from more than one camera angle, **Angle** lists them, with the one showing ticked. Some discs only allow changing the angle at certain moments, and it's greyed out where the disc doesn't allow it at all.
+
 ### The shape of the picture
 
 The right-click menu's **Video** submenu changes how the picture fits the window. **Aspect Ratio** shows it at another shape, for a video that looks squashed or stretched. **Crop** shows only part of it: **Auto** finds the black bars above and below a film and fits the picture between them, so on a wider screen it fills more of it without losing anything.

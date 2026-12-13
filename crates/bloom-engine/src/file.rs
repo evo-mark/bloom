@@ -64,6 +64,7 @@ pub(crate) fn run(
         duration: info.duration,
         chapters: info.chapters.clone(),
         clips: Vec::new(),
+        angle_count: 1,
     };
     emit(EngineEvent::Playlist(playlist));
     emit(EngineEvent::Streams(Streams {
@@ -157,6 +158,9 @@ pub(crate) fn run(
                 | Command::MouseClick { .. }
                 | Command::TopMenu
                 | Command::PlayTitle(_)
+                | Command::ListTitles
+                | Command::PlayDirect(_)
+                | Command::SelectAngle(_)
                 | Command::SkipStill => {}
                 // Every subtitle stream's decoded: the player shows the one
                 // chosen.

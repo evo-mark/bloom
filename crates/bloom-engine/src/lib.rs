@@ -19,7 +19,8 @@ mod sink;
 
 pub use bloom_disc::{AudioTrack, PlaylistInfo, SubtitleTrack, VideoTrack};
 pub use engine::{
-    Command, Engine, EngineConfig, EngineEvent, PlaybackPosition, SkipMenus, StartMode, Streams,
+    Command, DiscTitle, Engine, EngineConfig, EngineEvent, PlaybackPosition, SkipMenus, StartMode,
+    Streams,
 };
 pub use file::is_media_file;
 pub use sink::{FileInfo, NullSink, PtsClock, StreamSink};

@@ -746,7 +746,7 @@ fn secondary_button(id: String, icon: &'static str, label: SharedString) -> Stat
 }
 
 /// "2 h 36 min".
-fn format_length(d: Duration) -> String {
+pub(super) fn format_length(d: Duration) -> String {
     let mins = (d.as_secs() + 30) / 60;
     if mins >= 60 {
         t!(

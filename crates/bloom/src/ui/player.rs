@@ -15,8 +15,8 @@ use bloom_disc::overlay::{OverlayUpdate, Plane, PlaneImage};
 use bloom_disc::{DiscInfo, Event, Key, Region, find_discs};
 use bloom_engine::disc::{Uo, UoMask};
 use bloom_engine::{
-    Command, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition, PlaylistInfo, PtsClock,
-    StartMode, StreamSink, Streams, is_media_file,
+    Command, DiscTitle, Engine, EngineConfig, EngineEvent, NullSink, PlaybackPosition,
+    PlaylistInfo, PtsClock, StartMode, StreamSink, Streams, is_media_file,
 };
 use bloom_media::{
     AudioDevice, FfmpegSink, MusicPlayer, SongId, SubtitleEvent, VideoControl, VideoFrame, waveform,
@@ -191,6 +191,8 @@ struct NavState {
     /// Disc subtitle stream libbluray has selected, and whether it's shown.
     pg_stream: Option<u32>,
     pg_enabled: bool,
+    /// Camera angle being shown (0-based; `None` until the disc says).
+    angle: Option<u32>,
 }
 
 /// A folder holding several discs (e.g. a box set), awaiting a choice.
@@ -250,6 +252,9 @@ pub struct PlayerView {
     video_menu: Option<Point<Pixels>>,
     /// Its submenus open (Video, then Aspect Ratio or Crop).
     video_sub: VideoSub,
+    /// The disc's titles, once the engine has listed them (for the
+    /// right-click menu's Titles).
+    disc_titles: Option<Vec<DiscTitle>>,
     /// Video → Aspect Ratio and Crop, for what's playing.
     aspect_ratio: AspectRatio,
     crop_mode: CropMode,
@@ -817,6 +822,7 @@ impl PlayerView {
             settings: None,
             video_menu: None,
             video_sub: VideoSub::None,
+            disc_titles: None,
             aspect_ratio: AspectRatio::default(),
             crop_mode: CropMode::default(),
             auto_crop: AutoCrop::default(),
@@ -6426,6 +6432,37 @@ impl PlayerView {
         self.video_menu = Some(at);
         self.video_sub = VideoSub::None;
         self.quick_menu = None;
+        // Listed now, so they're ready by the time Titles is opened.
+        if self.disc_titles.is_none() && !self.playing_file() {
+            self.send(Command::ListTitles);
+        }
+        cx.notify();
+    }
+
+    /// Titles → a title: play it without menus (the Top Menu brings them
+    /// back).
+    pub(super) fn play_disc_title(&mut self, title: DiscTitle, cx: &mut Context<Self>) {
+        self.send(Command::PlayDirect(title));
+        // What the menus showed goes with them.
+        self.nav.title = Some(title.number);
+        self.nav.menu_active = false;
+        self.nav.popup_available = false;
+        self.nav.angle = None;
+        for slot in &mut self.overlays {
+            if let Some(old) = slot.take() {
+                cx.drop_image(old.image, None);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Angle → an angle (0-based).
+    pub(super) fn select_angle(&mut self, angle: u32, cx: &mut Context<Self>) {
+        if self.refused(Uo::AngleChange, cx) {
+            return;
+        }
+        self.send(Command::SelectAngle(angle));
+        self.nav.angle = Some(angle);
         cx.notify();
     }
 
@@ -6439,7 +6476,10 @@ impl PlayerView {
 
     /// The Video submenu, or one of its own, is open.
     pub(super) fn video_sub_open(&self) -> bool {
-        self.video_sub != VideoSub::None
+        matches!(
+            self.video_sub,
+            VideoSub::Video | VideoSub::Aspect | VideoSub::Crop
+        )
     }
 
     /// Video → Aspect Ratio.
@@ -8652,6 +8692,7 @@ impl PlayerView {
         self.pending_audio = None;
         self.loading_secondary = None;
         self.playlist = None;
+        self.disc_titles = None;
         self.stop_previews(cx);
         self.exit_pip(cx);
         self.paused = false;
@@ -8977,6 +9018,7 @@ impl PlayerView {
                     Event::PgTextStStream(n) => self.nav.pg_stream = n,
                     Event::AudioStream(n) => self.nav.audio_stream = n,
                     Event::PgTextStEnabled(on) => self.nav.pg_enabled = on,
+                    Event::Angle(a) => self.nav.angle = Some(a),
                     _ => return, // nothing visible changed
                 }
                 // The controller would cover the menu's buttons: fade it out.
@@ -8997,7 +9039,11 @@ impl PlayerView {
             EngineEvent::CannotDecrypt => self.cannot_decrypt(cx),
             EngineEvent::Blocked(mask) => self.blocked = mask,
             EngineEvent::RegionWarning => self.region_warning(cx),
+            EngineEvent::Titles(titles) => self.disc_titles = Some(titles),
             EngineEvent::Playlist(info) => {
+                if self.playlist.as_ref().map(|p| p.playlist) != Some(info.playlist) {
+                    self.nav.angle = None;
+                }
                 self.film_moved_on(Some(info.playlist), cx);
                 self.start_previews(&info, cx);
                 self.playlist = Some(info);
@@ -10556,6 +10602,11 @@ impl Render for PlayerView {
                         sub: self.video_sub,
                         aspect: self.aspect_ratio,
                         crop: self.crop_mode,
+                        disc: self.source.is_some() && !self.playing_file(),
+                        titles: self.disc_titles.clone(),
+                        current_playlist: self.playlist.as_ref().map(|p| p.playlist),
+                        angles: self.playlist.as_ref().map_or(1, |p| p.angle_count),
+                        angle: self.nav.angle.unwrap_or(0),
                     },
                     at,
                     cx,

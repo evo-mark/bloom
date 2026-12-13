@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: "Bloom"
-  text: "Discs, music and video for Linux"
-  tagline: Play Blu-rays and 4K UHD discs with their menus, import your CDs, and keep your music and films in one place.
+  text: "Your media at your fingertips"
+  tagline: Play Blu-rays and 4K UHD discs with full menu support, import your CDs, and keep your music and films in one place.
   image:
     src: /logo.svg
     alt: Bloom

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bloom_disc::overlay::OverlayUpdate;
 use bloom_disc::{
     ALIGNED_UNIT_SIZE, AudioTrack, Disc, DiscInfo, Event, Key, PlayerSettings, PlaylistInfo,
-    PlaylistUo, ReadOutcome, Region, SubtitleTrack, UoMask, VideoTrack,
+    PlaylistUo, ReadOutcome, Region, SubtitleTrack, TitleFilter, UoMask, VideoTrack,
 };
 
 use crate::StreamSink;
@@ -111,6 +111,13 @@ pub enum Command {
     },
     TopMenu,
     PlayTitle(u32),
+    /// Send the disc's titles ([`EngineEvent::Titles`]).
+    ListTitles,
+    /// Play one of [`EngineEvent::Titles`]' titles without menus, from its
+    /// start (the Top Menu brings the menus back).
+    PlayDirect(DiscTitle),
+    /// Switch to camera angle `n` (0-based, as in `Event::Angle`).
+    SelectAngle(u32),
     SkipStill,
     /// Pause (`true`) or resume playback.
     SetPaused(bool),
@@ -145,10 +152,59 @@ impl Command {
             Command::MouseMove { .. }
                 | Command::Stop
                 | Command::SkipStill
+                | Command::ListTitles
                 | Command::SetVolume(_)
                 | Command::SetAudioDevice(_)
         )
     }
+}
+
+/// A title of the disc, to play without menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscTitle {
+    /// Its place in the disc's title list, from 1 (as when skipping menus
+    /// and resuming).
+    pub number: u32,
+    /// `xxxxx.mpls` number.
+    pub playlist: u32,
+    pub duration: Duration,
+    pub chapters: usize,
+    pub angles: u8,
+    /// The main feature, by libbluray's reckoning.
+    pub main: bool,
+}
+
+/// Titles shorter than this (menu backgrounds, logos, trailers' pieces)
+/// aren't listed, unless that would leave none.
+const SHORTEST_LISTED_TITLE: Duration = Duration::from_secs(60);
+
+/// The disc's titles worth listing: duplicates left out, and short ones too
+/// (unless that would leave none).
+fn list_titles(disc: &mut Disc) -> Vec<DiscTitle> {
+    let main = disc.main_title().map(|t| t.playlist);
+    let all: Vec<DiscTitle> = disc
+        .titles(TitleFilter::Relevant, Duration::ZERO)
+        .into_iter()
+        .map(|t| DiscTitle {
+            number: t.index + 1,
+            playlist: t.playlist,
+            duration: t.duration,
+            chapters: t.chapters.len(),
+            angles: t.angle_count.max(1),
+            main: Some(t.playlist) == main,
+        })
+        .collect();
+    worth_listing(all)
+}
+
+/// `all` without its short titles, unless they're all short.
+fn worth_listing(all: Vec<DiscTitle>) -> Vec<DiscTitle> {
+    let long: Vec<DiscTitle> = all
+        .iter()
+        .copied()
+        .filter(|t| t.duration >= SHORTEST_LISTED_TITLE)
+        .collect();
+    if long.is_empty() { all } else { long }
 }
 
 /// Notifications from the engine thread to the UI.
@@ -162,6 +218,8 @@ pub enum EngineEvent {
     Position(PlaybackPosition),
     /// Duration and chapters of the playlist that just started.
     Playlist(PlaylistInfo),
+    /// The disc's titles (answering [`Command::ListTitles`]).
+    Titles(Vec<DiscTitle>),
     /// Video / audio / subtitle streams of what is playing now.
     Streams(Streams),
     /// Result of `SetSecondaryAudio`: the loaded file's name, or an error.
@@ -395,6 +453,9 @@ fn run(
     let mut user_audio = false;
     // Last secondary-audio mix settings, re-applied when a file is loaded.
     let mut secondary_mix = (1.0f32, 0i64);
+    // The disc's titles, listed when first asked for (it reads every
+    // playlist on the disc).
+    let mut titles: Option<Vec<DiscTitle>> = None;
     // Direct (resumed) playback may not announce its playlist as an event.
     if let Some(p) = streams.playlist {
         playlist_info = disc.playlist_info(p);
@@ -487,6 +548,71 @@ fn run(
                 Command::SetSecondaryMix { gain, offset_ms } => {
                     secondary_mix = (gain, offset_ms);
                     sink.set_secondary_mix(gain, offset_ms);
+                    continue;
+                }
+                Command::ListTitles => {
+                    let list = titles.get_or_insert_with(|| list_titles(&mut disc));
+                    emit(EngineEvent::Titles(list.clone()));
+                    continue;
+                }
+                Command::SelectAngle(n) => {
+                    if let Err(e) = disc.select_angle(n) {
+                        tracing::debug!(error = %e, n, "angle change rejected");
+                    }
+                    continue;
+                }
+                Command::PlayDirect(title) => {
+                    tracing::info!(?title, "playing a title without menus");
+                    if disc.is_navigation() {
+                        // The menus' programs (a BD-J disc's run on threads
+                        // of their own) would carry on steering playback and
+                        // drawing: start again with the disc fresh, as a
+                        // resume does.
+                        match reopen(&config, &settings, &overlays) {
+                            Ok(fresh) => {
+                                disc = fresh;
+                                uo = UoState::default();
+                                emit(EngineEvent::Blocked(UoMask::NONE));
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "couldn't reopen the disc for a title");
+                                continue;
+                            }
+                        }
+                    }
+                    sink.flush();
+                    unfinished = false;
+                    overlays.flush();
+                    still = None;
+                    region_check = None;
+                    pending_start = None;
+                    user_audio = false;
+                    streams = StreamState::default();
+                    let start = PlaybackPosition {
+                        title: title.number,
+                        playlist: title.playlist,
+                        time: Duration::ZERO,
+                    };
+                    if !play_direct(&mut disc, &mut *sink, &mut streams, start, &config.settings)
+                    {
+                        // Back to the menus rather than nothing at all.
+                        if let Err(e) = disc.play() {
+                            tracing::warn!(error = %e, "could not restart with menus");
+                        }
+                        continue;
+                    }
+                    if paused {
+                        paused = false;
+                        sink.set_paused(false);
+                        emit(EngineEvent::Paused(false));
+                    }
+                    playlist_info = disc.playlist_info(title.playlist);
+                    if let Some(info) = &playlist_info {
+                        emit(EngineEvent::Playlist(info.clone()));
+                    }
+                    current_streams = read_streams(&mut disc, &streams);
+                    emit(EngineEvent::Streams(current_streams.clone()));
+                    sink.set_timeline(timeline_offset(playlist_info.as_ref(), 0));
                     continue;
                 }
                 Command::SetPaused(p) => {
@@ -724,6 +850,20 @@ fn read_streams(disc: &mut Disc, streams: &StreamState) -> Streams {
     }
 }
 
+/// The disc opened again from scratch, set up as at the start.
+fn reopen(
+    config: &EngineConfig,
+    settings: &PlayerSettings,
+    overlays: &OverlayScheduler,
+) -> Result<Disc, String> {
+    let mut disc =
+        Disc::open(&config.source, config.keydb.as_deref()).map_err(|e| e.to_string())?;
+    disc.apply_settings(settings, config.storage_root.as_deref())
+        .map_err(|e| e.to_string())?;
+    disc.set_overlay_sink(Box::new(overlays.sender()));
+    Ok(disc)
+}
+
 /// Ticks to add to a PTS of play item `item` to get film (playlist) time.
 fn timeline_offset(info: Option<&PlaylistInfo>, item: u32) -> Option<i64> {
     let clip = info?.clips.get(item as usize)?;
@@ -906,6 +1046,8 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
         Command::TopMenu => disc.menu_call(pts),
         Command::PlayTitle(t) => disc.play_title(t),
         Command::SkipStill => disc.skip_still(),
+        // Handled in the main loop.
+        Command::ListTitles | Command::PlayDirect(_) | Command::SelectAngle(_) => Ok(()),
         // Handled in the main loop (they need its state).
         Command::SetPaused(_)
         | Command::SetVolume(_)
@@ -922,4 +1064,31 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
         tracing::debug!(error = %e, "command rejected by disc (e.g. masked by UO mask)");
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn title(number: u32, secs: u64) -> DiscTitle {
+        DiscTitle {
+            number,
+            playlist: 800 + number,
+            duration: Duration::from_secs(secs),
+            chapters: 0,
+            angles: 1,
+            main: false,
+        }
+    }
+
+    #[test]
+    fn lists_titles_worth_choosing() {
+        let listed = worth_listing(vec![title(1, 12), title(2, 7_200), title(3, 300)]);
+        assert_eq!(
+            listed.iter().map(|t| t.number).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        // A disc of nothing but short clips still lists them.
+        assert_eq!(worth_listing(vec![title(1, 12), title(2, 30)]).len(), 2);
+    }
 }
