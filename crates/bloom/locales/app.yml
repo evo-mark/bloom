@@ -526,8 +526,14 @@ settings.theme.light:
   en-GB: "Light"
 settings.theme.system:
   en-GB: "System"
-settings.startup:
-  en-GB: "Startup"
+settings.updates:
+  en-GB: "Updates"
+settings.update_version:
+  en-GB: "Version"
+settings.update_check:
+  en-GB: "Check now"
+settings.update_show:
+  en-GB: "Show update"
 settings.check_updates:
   en-GB: "Check for updates automatically"
 settings.check_updates_info:
@@ -1952,3 +1958,65 @@ cd.imported_accurate:
   en-GB: "Imported “%{album}”: every track matches other rips"
 cd.imported_mismatch:
   en-GB: "Imported “%{album}”: %{n} of %{count} tracks don't match other rips"
+update.status.current:
+  en-GB: "You have Bloom %{version}."
+update.status.checking:
+  en-GB: "Looking for a newer version…"
+update.status.latest:
+  en-GB: "Bloom %{version} is the latest version."
+update.status.available:
+  en-GB: "Bloom %{version} is available."
+update.status.installing:
+  en-GB: "Updating to Bloom %{version}…"
+update.status.installed:
+  en-GB: "Bloom %{version} is installed. Restart Bloom to use it."
+update.status.check_failed:
+  en-GB: "Couldn't check for updates. Are you online?"
+update.status.failed:
+  en-GB: "The update couldn't be installed."
+update.notice:
+  en-GB: "Bloom %{version} is available: see Settings → General"
+update.available:
+  en-GB: "Bloom %{version} is available"
+update.you_have:
+  en-GB: "You have Bloom %{version}."
+update.how.in_place:
+  en-GB: "It's downloaded and put in place of this one, ready for the next time Bloom starts."
+update.how.deb:
+  en-GB: "It's downloaded and installed as a package, which asks for your password."
+update.how.source:
+  en-GB: "This Bloom was built from source: update the source and build it again, or download a package from the release page."
+update.how.download:
+  en-GB: "There's no download for this system to install automatically: get one from the release page."
+update.install:
+  en-GB: "Update"
+update.open_page:
+  en-GB: "Open release page"
+update.release_notes:
+  en-GB: "What's new"
+update.later:
+  en-GB: "Later"
+update.hide:
+  en-GB: "Hide"
+update.close:
+  en-GB: "Close"
+update.updating:
+  en-GB: "Updating Bloom"
+update.downloading:
+  en-GB: "Downloading Bloom %{version}… %{percent}%"
+update.installing:
+  en-GB: "Installing Bloom %{version}…"
+update.ready:
+  en-GB: "Bloom %{version} is ready"
+update.restart_to_use:
+  en-GB: "Restart Bloom to start using it."
+update.restart:
+  en-GB: "Restart now"
+update.restart_failed:
+  en-GB: "Couldn't restart Bloom: quit and open it again to use the update"
+update.failed:
+  en-GB: "Couldn't update Bloom"
+update.failed_detail:
+  en-GB: "Bloom carries on as it is. You can try again, or download the update from the release page."
+update.try_again:
+  en-GB: "Try again"

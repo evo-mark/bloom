@@ -30,6 +30,7 @@ mod theaudiodb;
 mod thumbnails;
 mod tray;
 mod ui;
+mod updates;
 mod video_files;
 mod video_frames;
 mod videos;

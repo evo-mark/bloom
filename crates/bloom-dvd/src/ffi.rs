@@ -151,6 +151,8 @@ api! {
     part_play: fn(*mut dvdnav_t, i32, i32) -> Status;
     time_search: fn(*mut dvdnav_t, u64) -> Status;
     jump_to_sector_by_time: fn(*mut dvdnav_t, u64, i32) -> Status;
+    sector_search: fn(*mut dvdnav_t, i64, i32) -> Status;
+    get_position: fn(*mut dvdnav_t, *mut u32, *mut u32) -> Status;
     prev_pg_search: fn(*mut dvdnav_t) -> Status;
     next_pg_search: fn(*mut dvdnav_t) -> Status;
     menu_call: fn(*mut dvdnav_t, c_int) -> Status;

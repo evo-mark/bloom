@@ -40,6 +40,7 @@ mod tag_editor;
 mod theme;
 mod title_bar;
 mod unlock;
+mod update_prompt;
 mod video_card;
 mod video_details;
 mod video_menu;
@@ -206,6 +207,7 @@ pub fn run(config: Config, cli: Cli) {
                         view.restore_queues(film, restored_film, cx);
                         // The home page counts the films and shows.
                         view.scan_videos(cx);
+                        view.check_for_updates_at_start(cx);
                         if open_disc {
                             view.open_disc_picker(cx);
                         }

@@ -585,6 +585,22 @@ impl Dvd {
         self.check(status)
     }
 
+    /// Where reading is in the program chain, in blocks from its start.
+    pub fn position(&self) -> Option<u32> {
+        let (mut pos, mut len) = (0, 0);
+        // SAFETY: open handle.
+        let status = unsafe { (self.api.get_position)(self.nav, &mut pos, &mut len) };
+        (status == ffi::STATUS_OK).then_some(pos)
+    }
+
+    /// Go to the VOBU at or before `block` in the program chain (as
+    /// [`Self::position`] counts), by the disc's address map.
+    pub fn seek_block(&mut self, block: u32) -> Result<(), Error> {
+        // SAFETY: open handle.
+        let status = unsafe { (self.api.sector_search)(self.nav, i64::from(block), ffi::SEEK_SET) };
+        self.check(status)
+    }
+
     pub fn next_chapter(&mut self) -> Result<(), Error> {
         // SAFETY: open handle.
         let status = unsafe { (self.api.next_pg_search)(self.nav) };

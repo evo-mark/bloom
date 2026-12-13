@@ -839,6 +839,7 @@ dependencies = [
  "rust-i18n",
  "serde",
  "serde_json",
+ "sha2",
  "subparse",
  "toml 0.8.23",
  "tracing",

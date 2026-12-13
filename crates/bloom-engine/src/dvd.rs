@@ -31,6 +31,35 @@ const IDLE_POLL: Duration = Duration::from_millis(15);
 const SCRAMBLED_PACKS: u32 = 32;
 /// Failed reads in a row before playback stops.
 const READ_FAILURES: u32 = 16;
+/// Failed reads in a row, in a title, before skipping ahead past them.
+const SKIP_AFTER_FAILURES: u32 = 3;
+/// Skipping past a part that can't be read, by blocks from where it began
+/// (each skip snapped back to a VOBU's start by the disc's address map):
+/// [`SKIP_BLOCKS`] further each time for the first [`FINE_SKIPS`], finer
+/// than a VOBU (some 170 blocks), so the first readable one is found
+/// rather than jumped over; then twice as far each time, to cross a long
+/// damaged stretch quickly, up to [`MAX_SKIPS`] (16384 blocks, 32 MB, about
+/// half a minute of film) before giving up.
+///
+/// A disc with a mastering fault can need this where nothing's damaged:
+/// on Dark City's, 928 blocks just after the layer change are written
+/// twice, shifting what follows (whose NAV packets then aren't where their
+/// predecessors and the address map say) until the next cell.
+const SKIP_BLOCKS: u32 = 128;
+const FINE_SKIPS: u32 = 16;
+const MAX_SKIPS: u32 = FINE_SKIPS + 3;
+
+/// How far the `n`th skip in a row goes (from 0), in blocks.
+fn skip_blocks(n: u32) -> u32 {
+    if n < FINE_SKIPS {
+        SKIP_BLOCKS * (n + 1)
+    } else {
+        (SKIP_BLOCKS * FINE_SKIPS) << (n + 1 - FINE_SKIPS)
+    }
+}
+/// Where the disc has no position to skip from: by time, from 1 s.
+const SKIP_STEP: Duration = Duration::from_secs(1);
+const READ_AFTER_SKIP: u32 = 32;
 /// NAV packets' timing kept to map the clock to title time (a few
 /// minutes' worth: far more than is ever buffered).
 const TIMING_KEPT: usize = 1024;
@@ -111,6 +140,9 @@ pub(crate) fn run(
         start: None,
         paused: false,
         secondary_mix: (1.0, 0),
+        skips: 0,
+        skip_from: None,
+        read_since_skip: 0,
     };
     p.geometry = Geometry::of(&p.dvd);
 
@@ -256,6 +288,12 @@ struct Player {
 
     paused: bool,
     secondary_mix: (f32, i64),
+
+    /// Skips past unreadable parts in a row, and NAV packets read since.
+    skips: u32,
+    /// Where the first of them was from (block, title time).
+    skip_from: Option<(Option<u32>, Duration)>,
+    read_since_skip: u32,
 }
 
 /// Somewhere other than First Play to begin.
@@ -338,6 +376,10 @@ impl Player {
                         return Ok(());
                     }
                     failures += 1;
+                    if failures >= SKIP_AFTER_FAILURES && self.skip_unreadable() {
+                        failures = 0;
+                        continue;
+                    }
                     if failures >= READ_FAILURES {
                         return Err(e.to_string());
                     }
@@ -644,7 +686,61 @@ impl Player {
         }
     }
 
+    /// libdvdnav stays where it can't read on (a scratch, or a VOBU that
+    /// isn't where the last one said, "Expected NAV packet but none found"):
+    /// skip ahead past it in the title, as players do, keeping what's
+    /// already read. `false`: not in a title, or skipped too far already.
+    fn skip_unreadable(&mut self) -> bool {
+        if !self.title.is_some_and(|t| t > 0) || self.skips >= MAX_SKIPS {
+            return false;
+        }
+        if self.skips == 0 || self.skip_from.is_none() {
+            self.skip_from = Some((self.dvd.position(), self.dvd.read_time()));
+        }
+        let Some((block, time)) = self.skip_from else {
+            return false;
+        };
+        // Each skip goes further from where the first was.
+        let result = match block {
+            Some(block) => {
+                let to = block.saturating_add(skip_blocks(self.skips));
+                tracing::warn!(
+                    block,
+                    to,
+                    ?time,
+                    "part of the DVD can't be read; skipping it"
+                );
+                self.dvd.seek_block(to)
+            }
+            None => {
+                let to = time + SKIP_STEP * 2u32.pow(self.skips);
+                if self.playlist.as_ref().is_some_and(|p| to >= p.duration) {
+                    return false;
+                }
+                tracing::warn!(?time, ?to, "part of the DVD can't be read; skipping it");
+                self.dvd.seek(to)
+            }
+        };
+        self.skips += 1;
+        self.read_since_skip = 0;
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "couldn't skip");
+                false
+            }
+        }
+    }
+
     fn nav_packet(&mut self) {
+        if self.skips > 0 {
+            self.read_since_skip += 1;
+            if self.read_since_skip >= READ_AFTER_SKIP {
+                tracing::info!(from = ?self.skip_from.map(|(_, t)| t), to = ?self.dvd.read_time(), "read on past the part skipped");
+                self.skips = 0;
+                self.skip_from = None;
+            }
+        }
         let buttons = self.dvd.highlight(false).is_some();
         if buttons != self.buttons {
             self.buttons = buttons;
@@ -947,6 +1043,14 @@ fn streams(dvd: &Dvd, audio: &[bloom_dvd::AudioStream], spus: &[bloom_dvd::SpuSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_finely_then_further() {
+        assert_eq!(skip_blocks(0), 128);
+        assert_eq!(skip_blocks(15), 2048);
+        assert_eq!(skip_blocks(16), 4096);
+        assert_eq!(skip_blocks(MAX_SKIPS - 1), 16384);
+    }
 
     #[test]
     fn places_pictures_on_the_frame() {

@@ -22,6 +22,7 @@ use super::overlay::{
     backdrop, card, close_button, danger_button, info_icon, secondary_button, text_button, tooltip,
 };
 use super::theme::colors;
+use super::update_prompt::UpdateState;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
     AUTO_REGION, AutoHide, CdFormat, CdImportMode, ClickAction, Config, ContrastRecovery,
@@ -310,6 +311,10 @@ pub(super) struct PanelModel<'a> {
     /// This page's "Advanced Options".
     pub advanced: Advanced,
     pub slider_bounds: &'a SliderBounds,
+    /// Looking for and installing updates…
+    pub update: &'a UpdateState,
+    /// …which Bloom does itself (not in a Flatpak).
+    pub updates_shown: bool,
 }
 
 pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl IntoElement {
@@ -329,6 +334,8 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         open_select,
         advanced,
         slider_bounds,
+        update,
+        updates_shown,
     } = model;
     let sidebar = div()
         .id("settings-sidebar")
@@ -412,18 +419,21 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
-                .child(section_heading(t!("settings.startup")))
-                .child(setting_row(
-                    "check-updates",
-                    t!("settings.check_updates"),
-                    t!("settings.check_updates_info"),
-                    switch(
-                        "check-updates-switch",
-                        config.general.check_for_updates,
-                        |view, on, cx| view.set_check_for_updates(on, cx),
-                        cx,
-                    ),
-                ))
+                .when(updates_shown, |d| {
+                    d.child(section_heading(t!("settings.updates")))
+                        .child(setting_row(
+                            "check-updates",
+                            t!("settings.check_updates"),
+                            t!("settings.check_updates_info"),
+                            switch(
+                                "check-updates-switch",
+                                config.general.check_for_updates,
+                                |view, on, cx| view.set_check_for_updates(on, cx),
+                                cx,
+                            ),
+                        ))
+                        .child(update_row(update, cx))
+                })
                 .child(advanced_panel(
                     "general-advanced",
                     advanced,
@@ -2948,6 +2958,26 @@ fn gamut_label(value: GamutMapping) -> Cow<'static, str> {
         GamutMapping::Desaturate => t!("settings.gamut.desaturate"),
         GamutMapping::Clip => t!("settings.gamut.clip"),
     }
+}
+
+/// What's known about updates, and the button to look (or to see the one
+/// found).
+fn update_row(update: &UpdateState, cx: &mut Context<PlayerView>) -> impl IntoElement {
+    let button = if update.has_dialog() {
+        secondary_button("update-show", t!("settings.update_show"))
+            .on_click(cx.listener(|view, _, _, cx| view.show_update(cx)))
+    } else if matches!(update, UpdateState::Checking) {
+        secondary_button("update-check", t!("settings.update_check")).opacity(0.5)
+    } else {
+        secondary_button("update-check", t!("settings.update_check"))
+            .on_click(cx.listener(|view, _, _, cx| view.check_for_update(true, cx)))
+    };
+    setting_row(
+        "update-now",
+        t!("settings.update_version"),
+        update.status(),
+        button,
+    )
 }
 
 fn upscaling_label(value: SdUpscaling) -> Cow<'static, str> {
