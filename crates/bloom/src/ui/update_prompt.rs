@@ -69,6 +69,49 @@ fn primary(id: &'static str, label: Cow<'static, str>) -> gpui::Stateful<gpui::D
         .child(label)
 }
 
+/// A release's notes, as `packaging/release-notes.sh` writes them: list
+/// items (`- `, nested by two spaces each) and paragraphs, with Markdown's
+/// emphasis markers dropped. Scrolls when long.
+fn notes(text: &str) -> impl IntoElement {
+    let lines = text.lines().filter_map(|line| {
+        let content = line.trim_start();
+        if content.is_empty() {
+            return None;
+        }
+        let depth = (line.len() - content.len()) / 2;
+        let plain = content.replace("**", "").replace('`', "");
+        let (bullet, text) = match plain.strip_prefix("- ").or(plain.strip_prefix("* ")) {
+            Some(item) => (true, item.to_owned()),
+            None => (false, plain),
+        };
+        Some(
+            div()
+                .flex()
+                .gap_1p5()
+                .pl(px(14. * depth as f32))
+                .when(bullet, |d| {
+                    d.child(div().flex_none().text_color(colors().muted).child("•"))
+                })
+                .child(div().flex_1().min_w(px(0.)).child(text)),
+        )
+    });
+    div()
+        .id("update-notes-text")
+        .max_h(px(240.))
+        .overflow_y_scroll()
+        .mt_1()
+        .p_3()
+        .rounded_md()
+        .bg(colors().field)
+        .border_1()
+        .border_color(colors().border)
+        .text_sm()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(lines)
+}
+
 /// The dialog, for a state that [has one](UpdateState::has_dialog).
 pub(super) fn dialog(
     state: &UpdateState,
@@ -80,9 +123,9 @@ pub(super) fn dialog(
             .py_1p5()
             .on_click(cx.listener(|view, _, _, cx| view.dismiss_update(cx)))
     };
-    let notes = |release: &Release| {
+    let page_button = |release: &Release| {
         let page = release.page.clone();
-        text_button("update-notes", t!("update.release_notes"))
+        text_button("update-notes", t!("update.release_page"))
             .py_1p5()
             .on_click(move |_, _, cx| cx.open_url(&page))
     };
@@ -106,7 +149,11 @@ pub(super) fn dialog(
                 .flex_col()
                 .gap_1()
                 .child(t!("update.you_have", version = env!("CARGO_PKG_VERSION")))
-                .child(muted(how.into()));
+                .when(!release.notes.is_empty(), |d| {
+                    d.child(div().mt_3().text_sm().child(t!("update.whats_new")))
+                        .child(notes(&release.notes))
+                })
+                .child(div().mt_2().child(muted(how.into())));
             let action = if release.download.is_some() && install.installs() {
                 primary("update-install", t!("update.install"))
                     .on_click(cx.listener(|view, _, _, cx| view.install_update(cx)))
@@ -119,7 +166,7 @@ pub(super) fn dialog(
                 t!("update.available", version = release.version),
                 body,
                 buttons
-                    .child(notes(release))
+                    .child(page_button(release))
                     .child(later(t!("update.later")))
                     .child(action),
             )
@@ -169,7 +216,7 @@ pub(super) fn dialog(
                 .child(muted(error.clone().into()));
             let mut buttons = buttons;
             if let Some(release) = release {
-                buttons = buttons.child(notes(release));
+                buttons = buttons.child(page_button(release));
             }
             (
                 t!("update.failed"),

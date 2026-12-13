@@ -91,6 +91,10 @@ pub struct Release {
     pub version: String,
     /// Its page on GitHub (notes, every download).
     pub page: String,
+    /// What's new: the release's notes (Markdown, as
+    /// `packaging/release-notes.sh` writes them), without the link to the
+    /// full comparison. Empty if it has none.
+    pub notes: String,
     /// The file for this install (`None`: none fits it, or built from source).
     pub download: Option<Download>,
 }
@@ -108,6 +112,8 @@ pub struct Download {
 struct ApiRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -172,8 +178,20 @@ pub fn check(install: &Install) -> Result<Option<Release>> {
     Ok(Some(Release {
         version,
         page: release.html_url,
+        notes: notes(release.body.as_deref().unwrap_or_default()),
         download,
     }))
+}
+
+/// A release's notes without the "Full Changelog" link (the dialog has the
+/// release page's) or blank lines at the end.
+fn notes(body: &str) -> String {
+    let kept: Vec<&str> = body
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.starts_with("**Full Changelog**"))
+        .collect();
+    kept.join("\n").trim().to_owned()
 }
 
 /// `a` is a later version than `b` (`major.minor.patch`).
@@ -494,6 +512,17 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1.0", "0.2.0"));
         assert!(!newer("junk", "0.1.0"));
+    }
+
+    #[test]
+    fn notes_lose_the_changelog_link() {
+        let body = "- Add updates\r\n\r\n  Updates:\r\n  - In place\r\n- Fix\r\n\r\n\
+                    **Full Changelog**: https://github.com/o/r/compare/v0.1.0...v0.2.0\r\n";
+        assert_eq!(
+            notes(body),
+            "- Add updates\n\n  Updates:\n  - In place\n- Fix"
+        );
+        assert_eq!(notes(""), "");
     }
 
     #[test]

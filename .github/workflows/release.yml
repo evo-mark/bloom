@@ -243,10 +243,23 @@ jobs:
     env:
       TAG: ${{ needs.tag.outputs.new_tag }}
     steps:
+      # The history and tags, for the release notes.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      # Every commit since the last release, bump words taken out, then the
+      # link to the full comparison.
+      - name: Write release notes
+        run: |
+          packaging/release-notes.sh "$TAG" "$GITHUB_REPOSITORY" > release-notes.md
+          cat release-notes.md
 
       - name: List packages
         run: |
@@ -257,5 +270,5 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           name: Bloom ${{ env.VERSION }}
-          generate_release_notes: true
+          body_path: release-notes.md
           files: dist/*

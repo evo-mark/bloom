@@ -2000,7 +2000,9 @@ update.install:
   en-GB: "Update"
 update.open_page:
   en-GB: "Open release page"
-update.release_notes:
+update.release_page:
+  en-GB: "Release page"
+update.whats_new:
   en-GB: "What's new"
 update.later:
   en-GB: "Later"
