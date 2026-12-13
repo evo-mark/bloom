@@ -14,6 +14,7 @@ use bloom_media::cd::{CdTrack, Rip, Toc};
 use serde_json::Value;
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2/discid";
+const MUSICBRAINZ_RELEASE: &str = "https://musicbrainz.org/ws/2/release";
 const COVER_ART: &str = "https://coverartarchive.org/release";
 /// Covers bigger than this aren't downloaded.
 const MAX_COVER: u64 = 16 << 20;
@@ -204,7 +205,7 @@ pub fn look_up(disc_id: &str, toc: &Toc) -> Result<Option<Release>, LookupError>
 
 /// MusicBrainz's answer about the disc (`{}` if it doesn't know it).
 fn ask(disc_id: &str, toc: &Toc) -> Result<String, LookupError> {
-    let mut resp = agent()
+    let resp = agent()
         .get(format!("{MUSICBRAINZ}/{disc_id}"))
         .header("User-Agent", user_agent())
         .header("Accept", "application/json")
@@ -215,6 +216,24 @@ fn ask(disc_id: &str, toc: &Toc) -> Result<String, LookupError> {
         .query("fmt", "json")
         .call()
         .map_err(|e| LookupError::Failed(e.to_string()))?;
+    answer_text(resp)
+}
+
+/// A MusicBrainz release by its ID (`{}` if it doesn't know it).
+fn ask_release(release_id: &str) -> Result<String, LookupError> {
+    let resp = agent()
+        .get(format!("{MUSICBRAINZ_RELEASE}/{release_id}"))
+        .header("User-Agent", user_agent())
+        .header("Accept", "application/json")
+        .query("inc", "artist-credits recordings release-groups discids")
+        .query("fmt", "json")
+        .call()
+        .map_err(|e| LookupError::Failed(e.to_string()))?;
+    answer_text(resp)
+}
+
+/// What MusicBrainz answered: its text, `{}` for not known.
+fn answer_text(mut resp: ureq::http::Response<ureq::Body>) -> Result<String, LookupError> {
     let text = match resp.status().as_u16() {
         200 => resp
             .body_mut()
@@ -323,21 +342,91 @@ fn first_artist_id(credits: &Value) -> Option<String> {
 
 /// What GnuDB knows about the disc (`None`: nothing), for when MusicBrainz
 /// doesn't know it or can't be reached; asked once and then kept (by its
-/// MusicBrainz disc ID). Slow: not on the UI thread.
+/// MusicBrainz disc ID). Where the entry names the MusicBrainz release it
+/// matches, that release instead: its artists, dates and IDs, and the Cover
+/// Art Archive's cover. Slow: not on the UI thread.
 pub fn look_up_gnudb(disc_id: &str, toc: &Toc) -> Result<Option<Release>, String> {
     let tracks = toc.audio_tracks().len();
-    let kept = cache_dir().map(|d| d.join(format!("{disc_id}.gnudb")));
-    if let Some(entry) = kept.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-        return Ok(crate::gnudb::release(&entry, tracks));
-    }
-    let entry = crate::gnudb::fetch(toc)?;
-    if let Some(path) = &kept {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    let entry = gnudb_entry(disc_id).map_or_else(
+        || {
+            let entry = crate::gnudb::fetch(toc)?;
+            if let Some(path) = gnudb_path(disc_id) {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, &entry);
+            }
+            Ok::<_, String>(entry)
+        },
+        Ok,
+    )?;
+    let from_gnudb = crate::gnudb::release(&entry, tracks);
+    if from_gnudb.is_some()
+        && let Some(id) = crate::gnudb::musicbrainz_release(&entry)
+    {
+        match release_by_id(&id, disc_id, tracks) {
+            Ok(Some(release)) => {
+                tracing::info!(release = %id, "GnuDB names the MusicBrainz release: using it");
+                return Ok(Some(release));
+            }
+            Ok(None) => {
+                tracing::debug!(release = %id, "the MusicBrainz release GnuDB names doesn't fit the disc")
+            }
+            Err(e) => {
+                tracing::debug!(release = %id, error = %e, "couldn't get the MusicBrainz release GnuDB names")
+            }
         }
-        let _ = std::fs::write(path, &entry);
     }
-    Ok(crate::gnudb::release(&entry, tracks))
+    Ok(from_gnudb)
+}
+
+/// Where GnuDB's entry for a disc is kept.
+fn gnudb_path(disc_id: &str) -> Option<PathBuf> {
+    cache_dir().map(|d| d.join(format!("{disc_id}.gnudb")))
+}
+
+/// GnuDB's entry for a disc, if it's been asked for.
+fn gnudb_entry(disc_id: &str) -> Option<String> {
+    std::fs::read_to_string(gnudb_path(disc_id)?).ok()
+}
+
+/// A MusicBrainz release by its ID, as far as this disc goes (the disc
+/// with its ID, else one with as many tracks; `None` if neither): asked
+/// once and then kept. Waits once if MusicBrainz is busy, as it often is
+/// just after the disc's own lookup.
+fn release_by_id(
+    release_id: &str,
+    disc_id: &str,
+    track_count: usize,
+) -> Result<Option<Release>, LookupError> {
+    let kept = cache_dir().map(|d| d.join(format!("release-{release_id}.json")));
+    let text = match kept.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+        Some(text) => text,
+        None => {
+            let text = match ask_release(release_id) {
+                Err(LookupError::Busy(after)) => {
+                    std::thread::sleep(after);
+                    ask_release(release_id)?
+                }
+                result => result?,
+            };
+            if let Some(path) = &kept {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, &text);
+            }
+            text
+        }
+    };
+    let answer: Value =
+        serde_json::from_str(&text).map_err(|e| LookupError::Failed(e.to_string()))?;
+    if answer.get("id").is_none() {
+        return Ok(None); // not known
+    }
+    // As a disc ID lookup answers, to choose the disc the same way.
+    let answer = serde_json::json!({ "releases": [answer] });
+    Ok(release(&answer, disc_id, track_count))
 }
 
 /// The disc's front cover (kept once downloaded): the Cover Art Archive's
@@ -352,6 +441,12 @@ pub fn cover(disc_id: &str, release: &Release, theaudiodb: bool) -> Option<PathB
     }
     let path = cache_dir()?.join(format!("{disc_id}.jpg"));
     if path.is_file() {
+        return Some(path);
+    }
+    // The cover GnuDB's entry links to (on the Cover Art Archive).
+    if let Some(url) = gnudb_entry(disc_id).and_then(|e| crate::gnudb::cover_url(&e))
+        && let Some(path) = download_cover(&url, &path)
+    {
         return Some(path);
     }
     if !theaudiodb {
@@ -372,8 +467,13 @@ fn cover_art_archive(release_id: &str) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path);
     }
+    download_cover(&format!("{COVER_ART}/{release_id}/front-500"), &path)
+}
+
+/// Download a cover from `url` and keep it at `path`.
+fn download_cover(url: &str, path: &Path) -> Option<PathBuf> {
     let mut resp = agent()
-        .get(format!("{COVER_ART}/{release_id}/front-500"))
+        .get(url)
         .header("User-Agent", user_agent())
         .call()
         .inspect_err(|e| tracing::debug!(error = %e, "no CD cover"))
@@ -387,7 +487,7 @@ fn cover_art_archive(release_id: &str) -> Option<PathBuf> {
         .limit(MAX_COVER)
         .read_to_vec()
         .ok()?;
-    keep(&path, &bytes)
+    keep(path, &bytes)
 }
 
 /// Keep a downloaded picture at `path`: written beside it and moved in, so
@@ -727,5 +827,28 @@ mod tests {
         assert_eq!(file_name("AC/DC"), "AC_DC");
         assert_eq!(file_name("..hidden. "), "hidden");
         assert_eq!(file_name("   "), "_");
+    }
+
+    /// The MusicBrainz release a GnuDB entry names (Geneva, *Further*: GnuDB's
+    /// `data 900ac788`), fetched by its ID and fitted to the disc.
+    #[test]
+    #[ignore]
+    fn musicbrainz_release_live() {
+        let release = release_by_id(
+            "121c53ab-e4c8-3f5f-b972-0863e0fed894",
+            "USmcJqjs8zMV7JTGeMfIP9jJyOU-",
+            12,
+        )
+        .expect("MusicBrainz answers")
+        .expect("the release fits the disc");
+        println!("{release:#?}");
+        assert_eq!(
+            release.id.as_deref(),
+            Some("121c53ab-e4c8-3f5f-b972-0863e0fed894")
+        );
+        assert_eq!(release.title, "Further");
+        assert_eq!(release.artist, "Geneva");
+        assert_eq!(release.tracks.len(), 12);
+        assert!(release.artist_id.is_some());
     }
 }

@@ -4,7 +4,9 @@
 //!
 //! A disc is found by its CDDB ID and table of contents. GnuDB only answers
 //! clients that say who they are: Bloom gives the project's address, never
-//! the user's. Its entries are text only (no cover, no MusicBrainz IDs).
+//! the user's. Entries are text, but many also name the MusicBrainz
+//! release they match and link to its cover, in comments
+//! ([`musicbrainz_release`], [`cover_url`]).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -108,6 +110,37 @@ fn first_match(answer: &str) -> Result<Option<(String, String)>, String> {
         Some((_, _, title)) if title.starts_with("500 ") => Err(format!("GnuDB: {title}")),
         found => Ok(found.map(|(category, id, _)| (category, id))),
     }
+}
+
+/// The MusicBrainz release an entry names (its `# Artid:` comment), if it
+/// names one.
+pub fn musicbrainz_release(entry: &str) -> Option<String> {
+    comment(entry, "Artid").filter(|id| is_mbid(id))
+}
+
+/// The picture of the disc's cover an entry links to (its `# Cover:`
+/// comment), if it has one: https only.
+pub fn cover_url(entry: &str) -> Option<String> {
+    comment(entry, "Cover")
+        .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
+/// The value of a `# Key: value` comment in an entry's header.
+fn comment(entry: &str, key: &str) -> Option<String> {
+    entry.lines().find_map(|line| {
+        let rest = line.strip_prefix('#')?.trim_start();
+        let value = rest.strip_prefix(key)?.strip_prefix(':')?.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    })
+}
+
+/// A MusicBrainz ID: a UUID (`121c53ab-e4c8-3f5f-b972-0863e0fed894`).
+fn is_mbid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// An entry (from [`fetch`]) as a release, for a disc of `track_count`
@@ -253,6 +286,39 @@ mod tests {
 
     /// Asks GnuDB about the CD in /dev/sr0 (nothing's kept): `cargo test -p
     /// bloom gnudb_live -- --ignored --nocapture`.
+    #[test]
+    fn reads_musicbrainz_comments() {
+        let entry = "210 data 900ac788 CD database entry follows (until terminating `.')\n\
+                     # xmcd\n#\n# Disc length: 2761 seconds\n\
+                     # Cover: https://coverartarchive.org/release/121c53ab-e4c8-3f5f-b972-0863e0fed894/20939412397-500.jpg\n\
+                     # Artid: 121c53ab-e4c8-3f5f-b972-0863e0fed894\n#\nDISCID=900ac70c\n.\n";
+        assert_eq!(
+            musicbrainz_release(entry).as_deref(),
+            Some("121c53ab-e4c8-3f5f-b972-0863e0fed894")
+        );
+        assert!(cover_url(entry).unwrap().ends_with("20939412397-500.jpg"));
+        // Not every entry has them, and only proper ones count.
+        assert_eq!(musicbrainz_release("# xmcd\nDTITLE=A / B\n"), None);
+        assert_eq!(musicbrainz_release("# Artid: ../../etc\n"), None);
+        assert_eq!(cover_url("# Cover: http://example.com/a.jpg\n"), None);
+    }
+
+    /// GnuDB itself, for the disc in [`toc`] (no drive needed): checks
+    /// it answers Bloom (it refuses programs it hasn't approved) and that
+    /// the entry reads. `cargo test -p bloom gnudb_live_known_disc --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn gnudb_live_known_disc() {
+        let entry = fetch(&toc()).expect("GnuDB answers");
+        let release = release(&entry, 12).expect("an entry for the disc");
+        println!("{release:#?}");
+        assert_eq!(release.title, "Further");
+        assert_eq!(release.artist, "Geneva");
+        assert_eq!(release.tracks.len(), 12);
+        assert_eq!(release.tracks[0].title, "Temporary Wings");
+    }
+
     #[test]
     #[ignore]
     fn gnudb_live() {
