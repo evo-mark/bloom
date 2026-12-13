@@ -7,7 +7,7 @@ const base = process.env.DOCS_BASE ?? '/'
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
   title: "Bloom",
-  description: "A Blu-ray and 4K UHD Blu-ray player for Linux",
+  description: "A disc, music and video player for Linux",
   lang: 'en-GB',
   base,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
@@ -33,7 +33,10 @@ export default defineConfig({
         items: [
           { text: 'Playing a disc', link: '/guide/playing' },
           { text: 'Audio and subtitles', link: '/guide/audio-and-subtitles' },
+          { text: 'Films and TV', link: '/guide/videos' },
           { text: 'Music', link: '/guide/music' },
+          { text: 'Audio CDs', link: '/guide/audio-cds' },
+          { text: 'Home, recent and playlists', link: '/guide/playlists' },
           { text: 'Screenshots and the mini-player', link: '/guide/extras' },
           { text: 'Keyboard shortcuts', link: '/guide/shortcuts' }
         ]

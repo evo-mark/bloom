@@ -2,7 +2,9 @@
 
 ## Opening a disc
 
-To play a disc in your drive, click **Open Disc** on the home page (<kbd>Ctrl</kbd>+<kbd>D</kbd>), then **Play** beside it. The home page is what Bloom shows when nothing is playing; the **Home** button at the top of the sidebar takes you back to it, stopping the film and remembering where you were.
+To play a disc in your drive, click **Open Disc** on the [home page](./playlists#the-home-page) (<kbd>Ctrl</kbd>+<kbd>D</kbd>), then **Play** beside it. Each drive shows what's in it: the disc's name and length, whether it's a 4K UHD disc, whether it has menus (and Java menus), and whether Bloom found the keys to unlock it. If it didn't, you can copy the disc's ID or add a key for it there (see [Adding your keys](./keys)). A disc you've played before shows **Resume at** the time you stopped.
+
+To have discs start by themselves, set **Play disc on insert** in **Settings → Media → Playback** to **Always**, or **Ask** to be asked each time you put one in.
 
 To open a folder instead, click **Open Folder** on the home page, or choose **Open Folder** from the **⋯** menu at the top left (<kbd>Ctrl</kbd>+<kbd>F</kbd>). What you choose depends on what you're playing:
 
@@ -14,6 +16,12 @@ To open a folder instead, click **Open Folder** on the home page, or choose **Op
 | A box set saved as several discs | The folder that holds them. Bloom lists the discs it finds so you can pick one |
 
 Bloom looks up to two folders deep for a disc, so you don't need to point at the exact folder.
+
+To play video or audio files, choose **Open File(s)** from the **⋯** menu (<kbd>Ctrl</kbd>+<kbd>O</kbd>). Films and TV in your video folders are on the [Videos page](./videos).
+
+### Dragging files onto Bloom
+
+You can drag a disc image, a Blu-ray folder, video or audio files, or a folder of them onto Bloom's window. Bloom says what it found and offers **Play Now** or **Add to Queue**. If they aren't in your library yet, tick **Add to my Videos library** or **Add to my Music library** to add them.
 
 ### Opening from a terminal
 
@@ -35,6 +43,8 @@ Discs start the way they would in a living-room player: usually with trailers or
 - **Pop-up menu:** press <kbd>P</kbd> during the film to open the disc's pop-up menu, if it has one.
 - **Coloured buttons:** some discs ask you to press red, green, yellow or blue. Use <kbd>F1</kbd>, <kbd>F2</kbd>, <kbd>F3</kbd> and <kbd>F4</kbd>.
 
+To skip the menus and go straight to the main film, switch on **Skip menus on Blu-ray** or **Skip menus on 4K UHD** in **Settings → Media → Playback**. Press <kbd>M</kbd> to get the menus back.
+
 ## The playback controls
 
 Move the mouse over the video to show the control bar along the bottom of the window. From left to right:
@@ -46,11 +56,17 @@ Move the mouse over the video to show the control bar along the bottom of the wi
 - **Volume.** Click the speaker to mute, or drag the slider.
 - **Audio and Subtitles.** See [Audio and subtitles](./audio-and-subtitles).
 
-You can also **click the picture itself to pause or play**, except when a disc menu is showing, where clicks go to the menu.
+You can also **click the picture itself to pause or play**, except when a disc menu is showing, where clicks go to the menu. What clicking, double-clicking and scrolling over the picture do can be changed in **Settings → App → Controls**: for example, double-click for fullscreen, or scroll for the volume.
+
+To jump back or forward, use <kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Ctrl</kbd> or <kbd>Ctrl</kbd>+<kbd>Alt</kbd> with <kbd>←</kbd> or <kbd>→</kbd>: 3 seconds, 10 seconds, a minute or five minutes. The amounts can be changed in **Settings → App → Controls**.
 
 The controls hide when you stop moving the mouse, and the pointer hides with them. You can change when and how quickly this happens in [Settings](./settings#interface).
 
 **Right-click the picture** for a menu with the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
+
+### The shape of the picture
+
+The right-click menu's **Video** submenu changes how the picture fits the window. **Aspect Ratio** shows it at another shape, for a video that looks squashed or stretched. **Crop** shows only part of it: **Auto** finds the black bars above and below a film and fits the picture between them, so on a wider screen it fills more of it without losing anything.
 
 The top of the window shows where you are, such as **Home › the disc's name**. Click **Home** there to stop the film and go back to the home page. Bloom remembers where you were, so you can carry on later.
 

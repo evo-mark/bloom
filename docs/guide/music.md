@@ -1,20 +1,23 @@
 # Music
 
-The **Music** tab in the sidebar shows the albums and artists in your music folders.
+The **Music** tab in the sidebar shows the artists, albums and songs in your music folders. To play a CD, see [Audio CDs](./audio-cds).
 
 ## Adding your music
 
-Go to **Settings → Media → Audio**, click **Add Folders…** and choose the folders your music is in. Bloom looks through them and their subfolders in the background, so you can carry on using it while it does. While it's working, a small progress bar and a spinning icon appear at the top of the Music tab.
+Go to **Settings → Media → Library**, click **Add Folders…** under **Audio folders** and choose the folders your music is in. Bloom looks through them and their subfolders in the background, so you can carry on using it while it does. While it's working, a small progress bar and a spinning icon appear at the top of the Music tab.
 
 Bloom keeps watching the folders: music you add, change or delete shows up in the Music tab by itself, without restarting.
 
 Bloom groups music by the tags in each file (album, artist and album artist), so tidy tags give the best results. To leave out some types of file, such as WAV, untick them under **Show audio types**.
 
+You can also drag songs or folders onto Bloom's window and tick **Add to my Music library**, even if they're outside your music folders. They're listed under **Settings → Media → Library → Manually added**, where you can take them out again.
+
 ## Browsing
 
-- **Artists** and **Albums** at the top left switch between the two views.
-- The **search field** beside them filters the view as you type: artists by name, albums by title. Capitals, accents, spaces and punctuation don't matter, so "acdc" finds AC/DC and "bjork" finds Björk. **Esc** or the **×** clears it.
-- The **sort menu** at the top right orders albums A–Z, Z–A, by artist, by date added or newest first, and artists A–Z, Z–A, by date added or by number of albums.
+- **Artists**, **Albums** and **Songs** at the top left switch between the three views.
+- The **search field** beside them filters the view as you type: artists by name, albums by title, and songs by title, artist or album. Capitals, accents, spaces and punctuation don't matter, so "acdc" finds AC/DC and "bjork" finds Björk. **Esc** or the **×** clears it.
+- The **sort menu** at the top right orders albums A–Z, Z–A, by artist, by date added, newest first or most played; artists A–Z, Z–A, by date added, by number of albums or most played; and songs A–Z, Z–A, by artist, by album, by date added, most played or most recently played.
+- In **Songs**, **Play** plays the songs shown, in order, and **Shuffle** plays them in a random order.
 - The **grid** and **list** buttons beside it switch between large artwork and a compact list.
 
 Alphabetical order works like a record shop: a leading "The", "A" or "An" is skipped, so The Strokes sort under S. A name that's only an article followed by itself, such as The The, sorts under T. Capitals, accents and leading punctuation are ignored too.
@@ -36,9 +39,27 @@ Click a track on an artist's page to play it. The track playing is highlighted, 
 
 Playing a song queues the rest of its album after it, so the album plays on from there (switch off **Queue entire album** in Settings → Media → Playback to play just the one song). Clicking another song while one plays adds it to the queue: queued songs play in turn, each when the one before ends. Click the **queue** button at the bottom right (teal while anything's queued) to see what's playing and what's next: play a queued song straight away, move it up or down, remove it, or **Clear** the queue. To play songs straight away instead, or to be asked each time, change Settings → Media → Playback → **When something is playing**. Stopping the music, or starting a film, empties the queue. Quit while music's playing and it's all there next time: the song comes back paused where you left it, with its queue (unless Settings → General → **Restart playback** is **Never**, or Settings → Privacy → **Save recently played items** is off). Songs play on into each other without a break (gapless), so live albums and albums whose tracks run together sound as they should.
 
+Click **Shuffle** in the queue to put the songs up next in a random order, or **Shuffle All Songs** on the home page to play your whole library shuffled.
+
+Right-click a song for more: **Add song to queue** or **Add album to queue**, **Clear queue and play song** or **album**, **Add to playlist…** (see [Playlists](./playlists#playlists)), **Edit tags…** and **Reset play history**.
+
 Media keys and your desktop's media controls work too. <kbd>Esc</kbd> stops the track (after closing an artist's page). Starting a film stops the music.
 
-Bloom keeps count of how often you've played each song, and when you last did. A play counts once you've listened to half the song or four minutes of it, whichever comes first. Skipping ahead doesn't count as listening, and songs of 30 seconds or less are never counted. Counts belong to the song (its artist, album and title), not the file, so they're kept if you move, rename or re-encode your music. Nothing is counted while Settings → Privacy → **Save recently played items** is off, and **Clear history now** resets the counts.
+### While Bloom is in the tray
+
+With **Minimise to tray on close** on (Settings → App → Interface), the music carries on after you close the window. **Song notifications in the tray** shows the cover, title, artist and album as each song starts. **Pause for other players** (Settings → Media → Audio) fades the music out and pauses it when another app starts playing, such as a video in your browser, while Bloom is in the tray or the mini-player.
+
+### Play counts
+
+Bloom keeps count of how often you've played each song, and when you last did. A play counts once you've listened to half the song or four minutes of it, whichever comes first. Skipping ahead doesn't count as listening, and songs of 30 seconds or less are never counted. Counts belong to the song (its artist, album and title), not the file, so they're kept if you move, rename or re-encode your music. Nothing is counted while Settings → Privacy → **Save recently played items** is off, and **Clear history now** resets the counts. To reset one song's count, right-click it and choose **Reset play history**.
+
+### ListenBrainz
+
+Bloom can send what you play to your [ListenBrainz](https://listenbrainz.org) profile, so it shows in your listening history and statistics. In **Settings → App → Integrations**, paste your ListenBrainz user token and switch on **Enable scrobbling**. **How to get your user token** there explains where to find it.
+
+## Editing tags
+
+Right-click a song and choose **Edit tags…** to change its **Title**, **Artist**, **Album artist**, **Album**, **Track** and **Disc** numbers and **Year**. Bloom writes the changes into the file itself, and the library updates straight away.
 
 ## Artwork
 
@@ -52,4 +73,4 @@ An artist's picture comes from TheAudioDB, or from one of their album covers if 
 
 Covers already on your computer are found first, all at once, so they appear within seconds. Downloads come after, one at a time, as TheAudioDB asks: the Music tab shows **Downloading artwork** while they're under way. TheAudioDB is credited in **About Bloom**.
 
-Downloading sends only the album and artist names. To turn it off, go to **Settings → Media → Audio** and switch off **Download missing artwork**. Bloom keeps downloaded artwork in `~/.cache/bloom/album-art`, so each piece is downloaded only once. If an album isn't found, Bloom waits 30 days before looking again.
+Downloading sends only the album and artist names. To turn it off, go to **Settings → Media → Library** and switch off **Download missing artwork**. Bloom keeps downloaded artwork in `~/.cache/bloom/album-art`, so each piece is downloaded only once. If an album isn't found, Bloom waits 30 days before looking again.

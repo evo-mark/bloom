@@ -10,7 +10,7 @@ When a disc is open, labels at the top right of the window show what protection 
 | **AACS ✗** | The disc is protected and Bloom couldn't unlock it. |
 | **BD+ ✓** / **BD+ ✗** | The same, for the disc's BD+ protection. |
 | **BD-J** | The disc has Java menus, and they're running. |
-| **BD-J (no JVM)** | The disc has Java menus, but Java isn't installed. |
+| **BD-J (no JVM)** | The disc has Java menus, but Bloom couldn't start Java for them. |
 | **UHD** | It's a 4K UHD disc. |
 
 ## A disc won't play, or the label says AACS ✗
@@ -19,7 +19,7 @@ When a disc is open, labels at the top right of the window show what protection 
 - If you've just added or replaced your keys, open the disc again: keys are only read when a disc is opened.
 - 4K UHD discs only play if your key file has a key for that particular disc.
 - 4K UHD discs also need the drive in LibreDrive mode, which Bloom switches on with MakeMKV. If Bloom says it can't, see [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode).
-- Check that `libaacs` is installed (see [Installing Bloom](./getting-started#install-the-system-packages)).
+- If you have MakeMKV, try [Decrypting with MakeMKV](./keys#decrypting-with-makemkv), which doesn't need a key file.
 
 ## The disc stops at a region warning, or shows a black screen
 
@@ -54,21 +54,36 @@ Turn off **Smooth motion** in **Settings → Media → Video**.
 
 Check that **HDR tone mapping** in **Settings → Media → Video** isn't set to **Off**. If HDR video plays slowly, your graphics card may not support Vulkan: Bloom then converts HDR on the processor, which needs a fast one.
 
+## A CD shows Track 1, Track 2… instead of its names
+
+Bloom couldn't reach MusicBrainz or GnuDB, or neither knows the CD. If you were offline, click **Try again** on the CD's page. A CD neither knows is imported with plain track names: you can [edit the tags](./music#editing-tags) afterwards.
+
+## An imported CD track has a red warning
+
+The track doesn't match other people's rips (AccurateRip). If you imported in **Fast** mode, Bloom has already read it again carefully. Clean the CD and import that track again (right-click it and choose **Import track**), with **Settings → Media → Audio → Import** set to **Secure**. If it still doesn't match, your pressing of the CD may simply be new to AccurateRip.
+
+## My films show up as TV, or episodes as films
+
+Bloom goes by file and folder names. Episodes need a name like `Show S01E02` or a `Season 1` folder; films are best named with their year, like `Heat (1995)`. See [Adding your videos](./videos#adding-your-videos). To fix a film's or show's title, year or poster, right-click it and choose **Edit details…**.
+
 ## The picture-in-picture button is missing
 
 Your desktop doesn't support the floating window the mini-player needs. This is the case on GNOME. See [Picture-in-picture](./extras#picture-in-picture).
 
 ## Starting again from scratch
 
-To put every setting back to how it was when you installed Bloom, go to **Settings → App → General**, open **Advanced Options** and click **Reset**. Your keys and history are kept.
+To put every setting back to how it was when you installed Bloom, go to **Settings → App → General**, open **Advanced Options** and click **Reset** beside **Reset all settings**. Your keys and history are kept. To forget your history instead, use **Clear history now** in **Settings → App → Privacy**.
 
 ## Where Bloom keeps its files
 
 | What | Where |
 |---|---|
 | Settings | `~/.config/bloom/config.toml` |
+| Details you've edited for films and shows | `~/.config/bloom/video-overrides.toml` |
 | Your keys | `~/.local/share/bloom/keys/` |
+| Your playlists | `~/.local/share/bloom/playlists.json` |
 | Saved data for discs with Java menus | `~/.local/share/bloom/bdj/` |
-| Your recent discs and where you stopped | `~/.local/state/bloom/` |
+| Your history: recent items, where you stopped, play counts, queues, the regions discs needed, and the music library's index | `~/.local/state/bloom/` |
+| Downloaded artwork, film and TV information, CD track names, subtitles and preview pictures | `~/.cache/bloom/` (safe to delete: Bloom fetches them again) |
 
-Deleting Bloom's AppImage doesn't remove these files.
+Deleting Bloom (or its AppImage) doesn't remove these files.

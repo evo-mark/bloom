@@ -1,8 +1,8 @@
 # Settings
 
-Open Settings from the **⋯** menu at the top left, or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. Settings are grouped into pages down the left. Point at the **ⓘ** beside a setting to see what it does.
+Open Settings from the **⋯** menu at the top left, or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. Settings are grouped into pages down the left, under **App**, **Media** and **System**. Point at the **ⓘ** beside a setting to see what it does.
 
-Changes take effect straight away and are saved automatically.
+Changes take effect straight away and are saved automatically. Some settings are under **Advanced Options** at the bottom of a page.
 
 ## App
 
@@ -12,21 +12,52 @@ Changes take effect straight away and are saved automatically.
 |---|---|
 | **Language** | The language Bloom's menus are shown in: English (British) or English (US). |
 | **Theme** | **Dark**, **Light**, or **System** to follow your desktop's light or dark setting. |
-
-Under **Advanced Options** at the bottom of the page, **Reset all settings** puts every setting back to how it was when you first installed Bloom. Your keys, your history and your OpenSubtitles key are kept.
+| **Check for updates automatically** | When Bloom starts, look online for a newer version and tell you if there is one. Nothing is downloaded or installed without asking. Off by default. |
+| **Reset all settings** | Under **Advanced Options**. Puts every setting back to how it was when you first installed Bloom, after asking. Your keys, your history and your OpenSubtitles key are kept. |
 
 ### Interface
 
 | Setting | What it does |
 |---|---|
+| **Minimise to tray on close** | Off by default. When it's on, closing the window leaves Bloom running as an icon in the panel's tray. Music carries on playing, and a film pauses (unless the mini-player is showing it). Hover over the icon to see what's playing, click it to bring the window back, or right-click it to play, pause, skip, stop or quit. If the panel has no tray, closing the window quits as usual. |
+| **Monochrome tray icon** | Show the tray icon in one colour, to match the panel's other icons. |
+| **Song notifications in the tray** | While Bloom is in the tray, show a notification with the cover, title, artist and album as each song starts. |
 | **Auto-hide controls** | When the playback controls hide by themselves after the pointer stops moving: **Always**, **In Fullscreen Only** or **Never**. |
 | **Hide after** | How many seconds the pointer must stay still before the controls hide. At 0 seconds they hide as soon as it stops. |
-| **Minimise to tray on close** | Off by default. When it's on, closing the window leaves Bloom running as an icon in the panel's tray. Music carries on playing, and a film pauses (unless the mini-player is showing it). Hover over the icon to see what's playing, click it to bring the window back, or right-click it to play, pause, skip, stop or quit. If the panel has no tray, closing the window quits as usual. |
 | **Pause video when minimised** | Under **Advanced Options**. Pauses the film while Bloom's window is minimised and carries on when you bring it back. It does nothing while the mini-player is open, so the film you're watching there keeps playing. |
 
 ::: info Coming soon
-The **Window** settings (keep on top, filename in title, remember size and position, resize to fit video), **Start in compact mode** and **Check for updates automatically** can already be set, but don't do anything yet.
+The **Window** settings (keep on top, filename in title, remember size and position, resize to fit video) and **Start in compact mode** can already be set, but don't do anything yet.
 :::
+
+### Privacy
+
+| Setting | What it does |
+|---|---|
+| **Save recently played items** | Keep a list of the discs, videos and songs you've played (on the [Recent page](./playlists#recent) and under **Open Recent**), with the subtitles and audio you chose for each, and count how often you play each song. When it's off, nothing new is added or counted and the lists are hidden. |
+| **Remember playback position** | Remember where you stopped watching, so you can carry on from there. When it's off, discs and videos start from the beginning. |
+| **Never remember items matching** | Anything whose location or disc name matches one of these is never kept in your history. **Text** matches anywhere, ignoring capitals; **Regex** is a regular expression. Adding one also forgets anything it matches already. |
+| **Clear history now** | Forget everything Bloom remembers about what you've played: recent items, playback positions, the disc to carry on with, the regions discs needed, song play counts and downloaded subtitles. Your settings and keys are kept. |
+
+### Integrations
+
+| Setting | What it does |
+|---|---|
+| **Enable scrobbling** | Send what you play to your [ListenBrainz](https://listenbrainz.org) profile, so it shows in your listening history and statistics. |
+| **User token** | Your private ListenBrainz key. **How to get your user token** explains where to find it. Keep it secret: anyone with it can add listens as you. It's stored in Bloom's settings file, readable only by you. |
+
+### Controls
+
+| Setting | What it does |
+|---|---|
+| **Edit Keyboard Shortcuts** | Change any [keyboard shortcut](./shortcuts) (also <kbd>Ctrl</kbd>+<kbd>/</kbd>). **Reset all shortcuts** puts them back. |
+| **Skip amounts** | How far the skip keys jump: **Micro skip** (<kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd>, 3 seconds), **Short skip** (<kbd>Alt</kbd>, 10 seconds), **Medium skip** (<kbd>Ctrl</kbd>, 1 minute) and **Long skip** (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>, 5 minutes). |
+| **Single click on video** | **Play/Pause** (the default) or **Nothing**. Clicks on a disc's menus always press its buttons. |
+| **Double-click on video** | **Toggle Fullscreen** or **Nothing** (the default). |
+| **Scroll wheel** | What scrolling up and down over the video does: **Volume** or **Nothing** (the default). |
+| **Horizontal scroll** | What scrolling sideways over the video does (tilting the wheel, or swiping on a touchpad): **Seek** by the micro skip amount, or **Nothing** (the default). |
+| **Natural (reverse) scrolling** | Reverse both kinds of scrolling, as on a phone. |
+| **Inertial scrolling** | Touchpad scrolling in the libraries carries on after you lift your fingers, slowing to a stop. |
 
 ## Media
 
@@ -34,19 +65,22 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 
 | Setting | What it does |
 |---|---|
-| **Restart playback** | Whether Bloom carries on with the last disc when it opens: **Always**, **Ask** (you choose each time) or **Never**. Unless it's **Never**, your queues are kept too: the song you were listening to comes back paused where you left it, with the songs queued after it, and a restored film brings back the discs and folders queued after it. |
-| **When something is playing** | What choosing another song while one plays, or another disc or folder while a film plays, does: **Play immediately**, **Add to queue** (the default: it plays next, after anything already queued), **Ask** (you choose each time) or **Ignore**. Songs and videos have separate queues. |
+| **Restart playback** | Whether Bloom carries on with what you were playing when it opens: **Always**, **Ask** (you choose each time) or **Never**. Unless it's **Never**, your queues are kept too: the song you were listening to comes back paused where you left it, with the songs queued after it, and a restored film brings back the discs and folders queued after it. |
+| **Play disc on insert** | Start playing a Blu-ray when you put it in the drive: **Always**, **Ask** or **Never**. |
+| **When something is playing** | What choosing another song while one plays, or another disc or video while a film plays, does: **Play immediately**, **Add to queue** (the default: it plays next, after anything already queued), **Ask** (you choose each time) or **Ignore**. Songs and videos have separate queues. |
 | **Queue entire album** | When you play a song from an album, queue the rest of the album after it, so the album plays on from there. Songs you've queued yourself play after the album. On by default. |
 | **Blu-ray region** | The region Bloom tells Blu-ray discs it's in. **Automatic** (the default) starts with your country's region; if a disc stops at a region warning, Bloom plays it again in the next region and remembers which one the disc needs. Or choose **A** (the Americas, East Asia), **B** (Europe, Africa, Oceania) or **C** (Central and South Asia, China, Russia). 4K discs have no region. Takes effect the next time you open a disc. |
-| **Unlock drive for 4K discs** | When a 4K disc can't be read because the drive isn't in LibreDrive mode, switch it on with MakeMKV and carry on: **Always**, **Ask** (you choose each time) or **Never**. Needs MakeMKV installed. See [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode). |
+| **Skip menus on Blu-ray** and **Skip menus on 4K UHD** | Start the main film straight away when you open a disc. Press <kbd>M</kbd> to get the disc's menus back. |
 | **AACS key file** and **BD+ files** | Your decryption keys. See [Adding your keys](./keys). |
+| **Decrypt with MakeMKV** | Decrypt discs with your MakeMKV installation instead of your key files. See [Decrypting with MakeMKV](./keys#decrypting-with-makemkv). |
+| **Unlock drive for 4K discs** | When a 4K disc can't be read because the drive isn't in LibreDrive mode, switch it on with MakeMKV and carry on: **Always**, **Ask** (you choose each time) or **Never**. Needs MakeMKV installed. See [Your drive needs LibreDrive mode](./keys#your-drive-needs-libredrive-mode). |
 
 ### Video
 
 | Setting | What it does |
 |---|---|
 | **Smooth motion** | Makes movement look smoother, especially when the camera pans across a scene. Turn it off if the picture looks blurry to you. |
-| **HDR tone mapping** | 4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and colour to your display, so they don't look washed out. **Automatic** suits most films; **Filmic** and **Bright** are softer and brighter alternatives. |
+| **HDR tone mapping** | 4K Ultra HD discs are made for screens far brighter than most. This fits their brightness and colour to your display, so they don't look washed out. **Automatic** suits most films; **Filmic** and **Bright (BT.2446a)** are softer and brighter alternatives, and there are others for the curious. **Off (clip)** cuts off anything brighter than your screen. |
 
 Under **Advanced Options**:
 
@@ -62,12 +96,25 @@ Under **Advanced Options**:
 
 | Setting | What it does |
 |---|---|
-| **Audio folders** | Folders where you keep your music, shown in the [Music tab](./music). Click **Add Folders…** and choose one or more. Bloom also looks in their subfolders. |
-| **Show audio types** | Which types of audio file found in those folders to show, such as FLAC or WAV, with how many of each there are. Every type is shown until you untick it. |
-| **Download missing artwork** | When an album has no cover in its folder or files, or an artist has no picture, look for one on [TheAudioDB](https://www.theaudiodb.com). Only album and artist names are sent. On by default. |
 | **Show waveform** | While music plays, draw the track's waveform on the seek bar, turning teal as it plays. On by default. |
 | **Device output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
 | **Normalise volume** | Play every song at the same loudness, so quiet and loud recordings sound alike. Off by default. Switching it while a song plays takes effect straight away. Films aren't affected. |
+| **Pause for other players** | While Bloom is in the mini-player or the tray, fade out and pause the music when another app starts playing, such as a video in your browser. |
+| **Import** and **Format** | How audio CDs are imported: **Secure** or **Fast**, as **FLAC** or **MP3**. See [Audio CDs](./audio-cds#import-settings). |
+
+### Library
+
+| Setting | What it does |
+|---|---|
+| **Video folders** | Folders where you keep your films and TV, shown on the [Videos page](./videos). Click **Add Folders…** and choose one or more. Bloom also looks in their subfolders. |
+| **Show video types** | Which types of video file found in those folders to show, such as MKV or MP4, with how many of each there are. Every type is shown until you untick it. |
+| **Download film and TV information** | Look up posters, titles and episode names on [TheTVDB](https://thetvdb.com). Only the names of films and shows, and their years, are sent. |
+| **Audio folders** | Folders where you keep your music, shown in the [Music tab](./music). |
+| **Show audio types** | The same as **Show video types**, for audio files such as FLAC or WAV. |
+| **Download missing artwork** | When an album has no cover in its folder or files, or an artist has no picture, look for one on [TheAudioDB](https://www.theaudiodb.com). Only album and artist names are sent. On by default. |
+| **Manually added** | Files and folders you dragged onto Bloom with **Add to library** ticked, from outside the folders above. Remove one to take it out of the library; the file itself stays where it is. |
+
+The **Subtitles** page has no settings yet.
 
 ## System
 
@@ -82,6 +129,8 @@ Under **Advanced Options**:
 | Setting | What it does |
 |---|---|
 | **Screenshot folder** | Where screenshots are saved. Click **Use Default** to go back to the Bloom folder in your Pictures. |
+
+The **Network** page has no settings yet.
 
 ## The settings file
 

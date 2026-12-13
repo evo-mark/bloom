@@ -18,12 +18,22 @@ Bloom checks that the file looks like a key database and tells you how many disc
 If you keep a `KEYDB.cfg` in `~/.config/aacs/` for other software, such as VLC, Bloom finds it there too. You don't need to add it again.
 :::
 
+## A key for one disc
+
+If your key file has no key for a disc, **Open Disc** (<kbd>Ctrl</kbd>+<kbd>D</kbd>) says so and shows the disc's **Disc ID**, with **Copy** to copy it, so you can look up the disc's key, and **Add Key…** to add it.
+
+Paste the disc's key (its VUK: 32 hexadecimal digits), its unit keys, or its whole line from a `KEYDB.cfg` file. Bloom checks it and adds it to its own key file, and it keeps working when you replace your key file later. Keys you've added this way are listed under **Keys added in Bloom** in **Settings → Media → Playback**, each with **Remove**.
+
 ## BD+ files
 
 A few discs also need BD+ files. These come as a folder called `vm0`, containing files named `memory.map`, `aes_keys.bin` and `ecdsa_keys.txt`.
 
 1. In **Settings → Media → Playback**, under **BD+ files**, click **Add folder…**.
 2. Choose the `vm0` folder.
+
+## Decrypting with MakeMKV
+
+If you have [MakeMKV](https://www.makemkv.com) installed, Bloom can use it to decrypt discs instead of your key files: switch on **Decrypt with MakeMKV** in **Settings → Media → Playback**, then restart Bloom. MakeMKV uses its own keys, so it plays discs your key file doesn't list, and it avoids the key exchange that some USB drives hang on. Bloom uses your MakeMKV installation and includes nothing of it.
 
 ## When keys take effect
 
