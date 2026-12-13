@@ -1,0 +1,23 @@
+# libbluray-sys 1.0.1 (https://github.com/cornytrace/libbluray-sys), patched
+# in for Bloom (see the workspace's [patch.crates-io]):
+# - bindgen 0.72: 0.68 makes empty stand-ins for every libbluray struct with
+#   libclang 19 and newer (the Flatpak SDK's is 22);
+# - libbluray's headers are found with pkg-config, so they can live
+#   outside /usr/include (in a Flatpak, /app/include).
+[package]
+name = "libbluray-sys"
+version = "1.0.1"
+edition = "2021"
+description = "Low level rust bindings to the libbluray library, optionally with libaacs / libbdplus support."
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/cornytrace/libbluray-sys/"
+publish = false
+
+[build-dependencies]
+bindgen = "0.72"
+pkg-config = "0.3"
+
+[features]
+aacs = []
+bdplus = []
+default = ["aacs", "bdplus"]

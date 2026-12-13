@@ -3,7 +3,9 @@
 //!
 //! The kernel polls drives for media changes (every 2 s by default) and udev
 //! records what's loaded (`ID_CDROM_MEDIA_BD=1`, `ID_FS_LABEL=…`), so reading
-//! these small files never wakes the drive.
+//! these small files never wakes the drive. Where the database can't be
+//! read (in a Flatpak sandbox), the drives are asked instead
+//! ([`crate::drive_probe`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -124,11 +126,15 @@ pub enum OtherKind {
     Unknown,
 }
 
+/// udev's device database.
+const UDEV_DATA: &str = "/run/udev/data";
+
 /// Every optical drive, by device node.
 pub fn drives() -> Vec<Drive> {
     let Ok(entries) = std::fs::read_dir("/sys/class/block") else {
         return Vec::new();
     };
+    let udev = Path::new(UDEV_DATA).is_dir();
     let mut found: Vec<Drive> = entries
         .flatten()
         .filter_map(|e| {
@@ -143,19 +149,23 @@ pub fn drives() -> Vec<Drive> {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             };
-            // "11:0" → udev's record "b11:0".
-            let media = read("dev")
-                .and_then(|dev| {
-                    std::fs::read_to_string(Path::new("/run/udev/data").join(format!("b{dev}")))
-                        .ok()
-                })
-                .map_or(Media::Empty, |record| media_of(&record));
+            let device = Path::new("/dev").join(&name);
+            let media = if udev {
+                // "11:0" → udev's record "b11:0".
+                read("dev")
+                    .and_then(|dev| {
+                        std::fs::read_to_string(Path::new(UDEV_DATA).join(format!("b{dev}"))).ok()
+                    })
+                    .map_or(Media::Empty, |record| media_of(&record))
+            } else {
+                crate::drive_probe::media(&device)
+            };
             let model = match (read("device/vendor"), read("device/model")) {
                 (Some(v), Some(m)) => Some(format!("{v} {m}")),
                 (v, m) => v.or(m),
             };
             Some(Drive {
-                device: Path::new("/dev").join(&name),
+                device,
                 model,
                 firmware: read("device/rev"),
                 media,

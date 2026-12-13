@@ -5,14 +5,14 @@ GenericName=Blu-ray Player
 Comment=Play Blu-ray and UHD Blu-ray discs and folders with full menu support
 # Replaced with the binary's absolute path by install.sh.
 Exec=bloom %f
-Icon=bloom
+Icon=uk.co.evomark.bloom
 Terminal=false
 Categories=AudioVideo;Video;Player;
 Keywords=bluray;blu-ray;uhd;disc;movie;bdmv;
 MimeType=inode/directory;application/x-iso9660-image;
 # Must match the window's app ID (WindowOptions::app_id) for the desktop to
 # associate running windows with this entry and its icon.
-StartupWMClass=bloom
+StartupWMClass=uk.co.evomark.bloom
 # Shown when right-clicking Bloom in the dock or launcher: quits outright,
 # even when closing the window only hides it in the tray.
 Actions=quit;

@@ -8,6 +8,7 @@
 # done here rather than in an on: push: tags workflow.)
 #
 #   ubuntu   Ubuntu 24.04, per architecture: AppImage, tarball and .deb
+#            (the AppImage and tarball carry their libraries, Java included)
 #   deb      newer distros in containers, per architecture: .deb only
 #   release  collects everything into the GitHub release
 #
@@ -104,11 +105,6 @@ jobs:
           mv target/debian/bloom_*.deb "dist/bloom_${VERSION}_ubuntu24.04_${DEB_ARCH}.deb"
           dpkg-deb --info dist/*.deb
 
-      - name: Build tarball
-        run: |
-          packaging/linux/build-tarball.sh "$VERSION"
-          mv target/dist/*.tar.gz dist/
-
       - name: Fetch linuxdeploy
         run: |
           mkdir -p tools
@@ -121,36 +117,55 @@ jobs:
 
       - name: Assemble AppDir
         run: |
-          # The desktop entry calls the icon "bloom".
+          # The desktop entry calls the icon by Bloom's application ID.
           mkdir -p build
-          cp logo.svg build/bloom.svg
+          cp logo.svg build/uk.co.evomark.bloom.svg
 
           # BD-J menus: ship the Java side of libbluray that matches the
-          # bundled libbluray. Java itself comes from the user's system.
+          # bundled libbluray. (APPDIR is unset when the tarball's copy runs;
+          # AppRun's own folder is then the AppDir.)
           mkdir -p AppDir/usr/share/java AppDir/apprun-hooks
           cp /usr/share/java/libbluray-*.jar AppDir/usr/share/java/
           cat > AppDir/apprun-hooks/bloom-bdj.sh <<'EOF'
-          for jar in "$APPDIR"/usr/share/java/libbluray-j2se-*.jar; do
+          bloom_appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+          for jar in "$bloom_appdir"/usr/share/java/libbluray-j2se-*.jar; do
               [ -e "$jar" ] && export LIBBLURAY_CP="$jar"
           done
           EOF
+
+          # libpipewire stays with the system: it loads the system's PipeWire
+          # modules, which must match its version. libbluray loads libaacs and
+          # libbdplus at runtime (so they're named here), from beside itself;
+          # the user can still choose MakeMKV's libmmbd instead.
+          multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          "linuxdeploy-$ARCH.AppImage" \
+            --appdir AppDir \
+            --executable target/release/bloom \
+            --library "/usr/lib/$multiarch/libaacs.so.0" \
+            --library "/usr/lib/$multiarch/libbdplus.so.0" \
+            --desktop-file packaging/linux/uk.co.evomark.bloom.desktop \
+            --icon-file build/uk.co.evomark.bloom.svg \
+            --exclude-library 'libpipewire-0.3.so*'
+
+          # The Java 17 runtime (fetched for the .deb), beside bin/bloom where
+          # Bloom looks for it. Added after linuxdeploy, which would rewrite
+          # its libraries' paths.
+          mkdir -p AppDir/usr/lib/bloom
+          cp -a target/release/jre AppDir/usr/lib/bloom/jre
 
       - name: Build AppImage
         env:
           LINUXDEPLOY_OUTPUT_VERSION: ${{ env.VERSION }}
           OUTPUT: dist/Bloom-${{ env.VERSION }}-${{ env.ARCH }}.AppImage
         run: |
-          # libpipewire stays with the system: it loads the system's PipeWire
-          # modules, which must match its version. libaacs and libbdplus are
-          # never bundled; libbluray loads the user's own at runtime.
-          "linuxdeploy-$ARCH.AppImage" \
-            --appdir AppDir \
-            --executable target/release/bloom \
-            --desktop-file packaging/linux/bloom.desktop \
-            --icon-file build/bloom.svg \
-            --exclude-library 'libpipewire-0.3.so*' \
-            --output appimage
+          mkdir -p dist
+          "linuxdeploy-plugin-appimage-$ARCH.AppImage" --appdir AppDir
           ls -l dist
+
+      - name: Build tarball
+        run: |
+          packaging/linux/build-tarball.sh "$VERSION" AppDir
+          mv target/dist/*.tar.gz dist/
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>uk.co.evomark.bloom</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Bloom</name>
+  <summary>Play Blu-rays, CDs, music and videos</summary>
+  <developer id="uk.co.evomark">
+    <name>evoMark</name>
+  </developer>
+  <description>
+    <p>
+      Bloom plays Blu-ray and UHD Blu-ray discs, disc images and BDMV folders
+      with full menu support, plays and imports audio CDs, and is a music and
+      video library player.
+    </p>
+    <ul>
+      <li>Blu-ray menus, including BD-J</li>
+      <li>HDR tone mapping and hardware decoding</li>
+      <li>Audio CDs: play, or import to FLAC or MP3, with track names from
+        MusicBrainz and GnuDB, checked against AccurateRip</li>
+      <li>A music library with albums, artists and playlists</li>
+      <li>A video library with posters and episode names</li>
+    </ul>
+    <p>
+      Decryption keys are not included: encrypted discs need a key database
+      you supply yourself.
+    </p>
+  </description>
+  <launchable type="desktop-id">uk.co.evomark.bloom.desktop</launchable>
+  <url type="homepage">https://github.com/evo-mark/bloom</url>
+  <url type="bugtracker">https://github.com/evo-mark/bloom/issues</url>
+  <url type="vcs-browser">https://github.com/evo-mark/bloom</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>Blu-ray</keyword>
+    <keyword>UHD</keyword>
+    <keyword>BD-J</keyword>
+    <keyword>CD</keyword>
+    <keyword>ripper</keyword>
+    <keyword>FLAC</keyword>
+    <keyword>music</keyword>
+    <keyword>video</keyword>
+    <keyword>media player</keyword>
+  </keywords>
+  <provides>
+    <binary>bloom</binary>
+  </provides>
+  <branding>
+    <color type="primary" scheme_preference="light">#ccfbf1</color>
+    <color type="primary" scheme_preference="dark">#134e4a</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <!-- Plays the user's own discs and files: no content of its own, no
+       chat, no purchases. -->
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-12">
+      <description>
+        <p>The first release.</p>
+        <ul>
+          <li>Blu-ray and UHD Blu-ray playback with full menus, including BD-J</li>
+          <li>Audio CD playback and import to FLAC or MP3, checked against AccurateRip</li>
+          <li>Music and video libraries</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

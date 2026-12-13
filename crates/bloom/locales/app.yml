@@ -1433,10 +1433,14 @@ about.title:
   en-GB: "About"
 about.version:
   en-GB: "Version %{version}"
+about.design_credit:
+  en-GB: "UI based on a design by"
 about.tagline:
   en-GB: "Blu-ray and UHD Blu-ray player for Linux with full menu support."
 about.no_keys:
   en-GB: "Bloom does not include decryption keys. libaacs and libbdplus use keys you provide."
+about.licence:
+  en-GB: "Copyright © 2026 Evo Mark Ltd. Free software under the GNU General Public License, version 3 or later, with no warranty. \"Bloom\" and its logo are trademarks of Evo Mark Ltd."
 about.system_libraries:
   en-GB: "System libraries"
 about.rust_crates:

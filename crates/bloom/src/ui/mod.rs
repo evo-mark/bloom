@@ -230,7 +230,7 @@ pub fn run(config: Config, cli: Cli) {
 fn main_window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
-        app_id: Some("bloom".into()),
+        app_id: Some(crate::APP_ID.into()),
         // Video needs every refresh, even while another window has focus.
         inactive_frame_interval: None,
         low_power_frame_interval: None,

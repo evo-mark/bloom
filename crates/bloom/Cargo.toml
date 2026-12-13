@@ -4,6 +4,7 @@ description = "Blu-ray and UHD Blu-ray player for Linux with full menu support."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "bloom"
@@ -28,6 +29,7 @@ clap.workspace = true
 subparse.workspace = true
 isolang.workspace = true
 ureq.workspace = true
+libc = "0.2"
 serde_json.workspace = true
 jiff.workspace = true
 regex.workspace = true
@@ -47,6 +49,8 @@ fastrand = "2"
 [package.metadata.deb]
 name = "bloom"
 maintainer = "evo-mark"
+copyright = "2026, Evo Mark Ltd"
+license-file = ["../../LICENSE", "0"]
 section = "video"
 priority = "optional"
 extended-description = """\
@@ -56,13 +60,22 @@ are not included: encrypted discs need libaacs (and libbdplus) with a key \
 database supplied by the user."""
 # Library packages are worked out from the binary by dpkg-shlibdeps.
 depends = "$auto"
-# BD-J (Java) disc menus.
-recommends = "libbluray-bdj"
-# libbluray loads these at runtime for encrypted discs.
-suggests = "libaacs0, libbdplus0"
+# Recommended packages are installed with Bloom by default: the Java side
+# of the system's libbluray for BD-J (Java) disc menus, and the libraries
+# libbluray loads for encrypted discs. The Java runtime itself is shipped
+# (lib/bloom/jre, from packaging/linux/fetch-jre.sh): libbluray 1.3 needs
+# Java 17, which not every distribution has.
+recommends = "libbluray-bdj, libaacs0, libbdplus0"
 assets = [
     ["target/release/bloom", "usr/bin/", "755"],
-    ["../../packaging/linux/bloom.desktop", "usr/share/applications/", "644"],
-    ["../../logo.svg", "usr/share/icons/hicolor/scalable/apps/bloom.svg", "644"],
-    ["target/release/bloom-symbolic.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../packaging/linux/uk.co.evomark.bloom.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/uk.co.evomark.bloom.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../logo.svg", "usr/share/icons/hicolor/scalable/apps/uk.co.evomark.bloom.svg", "644"],
+    ["target/release/uk.co.evomark.bloom-symbolic.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    # The Java runtime: its programs, then everything else (an earlier entry
+    # wins over the glob's copy). Not "755" for all: cargo-deb strips those.
+    ["target/release/jre/bin/*", "usr/lib/bloom/jre/bin/", "755"],
+    ["target/release/jre/lib/jspawnhelper", "usr/lib/bloom/jre/lib/", "755"],
+    ["target/release/jre/lib/jexec", "usr/lib/bloom/jre/lib/", "755"],
+    ["target/release/jre/**/*", "usr/lib/bloom/jre/", "644"],
 ]

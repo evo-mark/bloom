@@ -4,6 +4,7 @@ description = "FFmpeg-based demux/decode/present pipeline for the BDAV stream pr
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 bloom-engine.workspace = true

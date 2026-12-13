@@ -20,10 +20,10 @@ use rust_i18n::t;
 use crate::desktop::MediaCommand;
 
 /// Match the installed icons (`packaging/linux/install.sh`).
-const ICON_NAME: &str = "bloom";
+const ICON_NAME: &str = crate::APP_ID;
 /// The logo in one colour, which the panel recolours to suit itself.
-const SYMBOLIC_ICON_NAME: &str = "bloom-symbolic";
-/// Drawn for the tray when the icon theme has no "bloom" (e.g. not
+const SYMBOLIC_ICON_NAME: &str = "uk.co.evomark.bloom-symbolic";
+/// Drawn for the tray when the icon theme has no Bloom icon (e.g. not
 /// installed).
 const LOGO: &str = include_str!("../../../logo.svg");
 /// The logo's colour, in [`LOGO`].
@@ -375,7 +375,7 @@ mod tests {
         };
         assert!(opaque(logo_pixmaps(LOGO_COLOUR)).contains(&teal));
         let dark = TrayIcon::Monochrome { light: false };
-        assert_eq!(dark.name(), "bloom-symbolic");
+        assert_eq!(dark.name(), "uk.co.evomark.bloom-symbolic");
         assert!(
             opaque(logo_pixmaps(dark.colour()))
                 .iter()
@@ -387,7 +387,7 @@ mod tests {
                 .iter()
                 .all(|c| *c == [0x2e, 0x34, 0x36])
         );
-        assert_eq!(TrayIcon::Colour.name(), "bloom");
+        assert_eq!(TrayIcon::Colour.name(), "uk.co.evomark.bloom");
     }
 
     #[test]

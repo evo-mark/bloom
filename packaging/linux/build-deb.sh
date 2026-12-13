@@ -22,6 +22,9 @@ fi
 
 # The logo in one colour, for Settings → Interface → "Monochrome tray icon"
 # (same as install.sh).
-sed 's/#0f9b8e/#2e3436/' logo.svg > "$target/release/bloom-symbolic.svg"
+sed 's/#0f9b8e/#2e3436/' logo.svg > "$target/release/uk.co.evomark.bloom-symbolic.svg"
+
+# The Java 17 runtime for BD-J menus, shipped as /usr/lib/bloom/jre.
+[ -f "$target/release/jre/release" ] || packaging/linux/fetch-jre.sh "$target/release/jre"
 
 cargo deb -p bloom --no-build "$@"

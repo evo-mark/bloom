@@ -28,8 +28,8 @@ const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.bloom";
 /// MPRIS's "no track" ID.
 const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
-/// Matches the desktop entry (`packaging/linux/bloom.desktop`).
-const DESKTOP_ENTRY: &str = "bloom";
+/// Matches the desktop entry (`packaging/linux/uk.co.evomark.bloom.desktop`).
+const DESKTOP_ENTRY: &str = crate::APP_ID;
 /// A position this far from where it should be by now is a seek.
 const SEEK_TOLERANCE: Duration = Duration::from_secs(2);
 

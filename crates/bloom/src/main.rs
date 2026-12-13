@@ -5,7 +5,9 @@ mod bdplus;
 mod config;
 mod desktop;
 mod disc_probe;
+mod drive_probe;
 mod drives;
+mod flatpak;
 mod gnudb;
 mod history;
 mod key_input;
@@ -39,6 +41,10 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+
+/// Bloom's application ID: its desktop entry, icons and windows are named
+/// after it.
+pub const APP_ID: &str = "uk.co.evomark.bloom";
 
 // Interface text, from `locales/app.yml`. Text missing in the chosen
 // language falls back to British English.
@@ -74,6 +80,9 @@ pub struct Cli {
 }
 
 fn main() -> Result<()> {
+    // In a Flatpak sandbox, the first time: settings from a Bloom installed
+    // outside it.
+    flatpak::import_native_settings();
     // Before anything else: changes the environment (needs a single thread).
     bdplus::register_search_path();
     // SAFETY: still single-threaded.

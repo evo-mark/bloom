@@ -29,8 +29,8 @@ const SKIP: &str = "skip";
 const PAUSE: &str = "pause";
 
 /// Match the installed icon and desktop file (`packaging/linux/install.sh`).
-const APP_ICON: &str = "bloom";
-const DESKTOP_ENTRY: &str = "bloom";
+const APP_ICON: &str = crate::APP_ID;
+const DESKTOP_ENTRY: &str = crate::APP_ID;
 /// The cover's largest size in the notification, in pixels.
 const COVER: u32 = 128;
 

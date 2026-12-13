@@ -44,19 +44,29 @@ pub fn user_config_path() -> Option<PathBuf> {
     let home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(home.join("bdplus").join("vm0")).filter(|p| p.join("memory.map").is_file())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    // In a Flatpak sandbox, the user's own ~/.config too.
+    [home, crate::flatpak::host_config_dir()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("bdplus").join("vm0"))
+        .find(|p| p.join("memory.map").is_file())
 }
 
-/// Let libbdplus find the imported folder. Must run at startup, before any
-/// other thread exists (it changes the process environment).
+/// Let libbdplus find the imported folder (and, in a Flatpak sandbox,
+/// libaacs and libbdplus the user's own `~/.config/aacs` and `bdplus`).
+/// Must run at startup, before any other thread exists (it changes the
+/// process environment).
 pub fn register_search_path() {
     let Some(root) = search_root() else { return };
     let existing = std::env::var("XDG_CONFIG_DIRS")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "/etc/xdg".into()); // the XDG default when unset
-    let value = format!("{}:{existing}", root.display());
+    let host = crate::flatpak::host_config_dir()
+        .map(|dir| format!("{}:", dir.display()))
+        .unwrap_or_default();
+    let value = format!("{}:{host}{existing}", root.display());
     // SAFETY: called first thing in `main`, while the process is
     // single-threaded, so nothing reads the environment concurrently.
     unsafe { std::env::set_var("XDG_CONFIG_DIRS", value) };

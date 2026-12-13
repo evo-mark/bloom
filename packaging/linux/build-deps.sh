@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Install the packages needed to build Bloom on Debian, Ubuntu and their
-# derivatives. Used by CI on the runners and in distro containers.
+# derivatives. Used by CI on the runners and in distro containers. (libaacs0
+# and libbdplus0 are for the AppImage and tarball, which ship them.)
 set -eu
 
 sudo=
@@ -16,4 +17,5 @@ DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y --no-install-recommends 
     libasound2-dev libpipewire-0.3-dev \
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
     libfontconfig-dev libfreetype-dev libvulkan-dev \
-    desktop-file-utils
+    desktop-file-utils \
+    libaacs0 libbdplus0

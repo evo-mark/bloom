@@ -230,9 +230,16 @@ fn remove_added_key_from(path: &Path, disc_id: &str) -> Result<Option<KeyFileInf
     inspect(path).map(Some)
 }
 
-/// The key file libaacs reads when it isn't given one.
+/// The key file libaacs reads when it isn't given one (in a Flatpak
+/// sandbox, the user's own in `~/.config` if the sandbox has none).
 fn libaacs_default_path() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|d| d.config_dir().join("aacs").join("KEYDB.cfg"))
+    let file = |dir: PathBuf| dir.join("aacs").join("KEYDB.cfg");
+    let own = directories::BaseDirs::new().map(|d| file(d.config_dir().to_path_buf()));
+    let host = crate::flatpak::host_config_dir().map(file);
+    match (own, host) {
+        (Some(own), Some(host)) if !own.is_file() && host.is_file() => Some(host),
+        (own, _) => own,
+    }
 }
 
 /// A key file's text (size-checked; bytes that aren't UTF-8 replaced).

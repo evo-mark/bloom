@@ -20,6 +20,10 @@ mod deps {
 }
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Whose design Bloom's interface is based on.
+const DESIGNER_URL: &str = "https://www.juxtopposed.com";
+/// Bloom's licence, the GNU GPL version 3 (or later).
+const LICENCE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 
 /// A row of the "Open Recent" list.
 pub(super) struct RecentItem {
@@ -146,12 +150,39 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                         .text_color(colors().muted)
                         .child(t!("about.version", version = VERSION)),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .child(t!("about.design_credit"))
+                        .child(
+                            div()
+                                .id("about-designer")
+                                .text_color(colors().highlight)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .child("juxtopposed")
+                                .on_click(|_, _, cx| cx.open_url(DESIGNER_URL)),
+                        ),
+                )
                 .child(div().pt_2().text_sm().child(t!("about.tagline")))
                 .child(
                     div()
                         .text_sm()
                         .text_color(colors().muted)
                         .child(t!("about.no_keys")),
+                )
+                .child(
+                    div()
+                        .id("about-licence")
+                        .text_sm()
+                        .text_color(colors().muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(colors().highlight))
+                        .child(t!("about.licence"))
+                        .on_click(|_, _, cx| cx.open_url(LICENCE_URL)),
                 ),
         )
         .child(table(t!("about.system_libraries"), system))

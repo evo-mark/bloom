@@ -7,6 +7,7 @@ default-members = ["crates/bloom"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 bloom-disc = { path = "crates/bloom-disc" }
@@ -51,3 +52,7 @@ jiff = "1"
 [profile.dev.package."*"]
 # gpui and decoders are painfully slow unoptimised.
 opt-level = 2
+
+# libbluray-sys with a newer bindgen and pkg-config (see its Cargo.toml).
+[patch.crates-io]
+libbluray-sys = { path = "crates/libbluray-sys" }

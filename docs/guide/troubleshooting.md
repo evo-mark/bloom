@@ -29,11 +29,13 @@ Bloom can't spot every region warning. If a disc still stops at one, choose its 
 
 ## The label says BD+ ✗
 
-Add your BD+ `vm0` folder in **Settings → Media → Playback**, and check that `libbdplus` is installed.
+Add your BD+ `vm0` folder in **Settings → Media → Playback**.
 
 ## The menus don't appear, or the label says BD-J (no JVM)
 
-The disc uses Java menus. Install Java (see [Installing Bloom](./getting-started#install-the-system-packages)), then open the disc again.
+The disc uses Java menus. Bloom comes with the Java they need, so this usually means another Java is being used instead: if you've set `JAVA_HOME` yourself, Bloom uses that Java, and Java menus need Java 17 or older. Unset it and open the disc again.
+
+If you built Bloom yourself, install Java 17 (on Ubuntu, `sudo apt install openjdk-17-jre`).
 
 ## "No Blu-ray found"
 

@@ -4,6 +4,7 @@ description = "Playback engine: drives libbluray navigation on a dedicated threa
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 bloom-disc.workspace = true

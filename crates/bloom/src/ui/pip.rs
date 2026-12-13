@@ -242,7 +242,7 @@ pub(super) fn open(
             keyboard_interactivity: KeyboardInteractivity::None,
             ..Default::default()
         }),
-        app_id: Some("bloom".into()),
+        app_id: Some(crate::APP_ID.into()),
         window_background: WindowBackgroundAppearance::Opaque,
         // Video needs every refresh, though this window is never focused.
         inactive_frame_interval: None,
@@ -442,7 +442,7 @@ impl MiniPlayer {
                 keyboard_interactivity: KeyboardInteractivity::None,
                 ..Default::default()
             }),
-            app_id: Some("bloom".into()),
+            app_id: Some(crate::APP_ID.into()),
             window_background: WindowBackgroundAppearance::Transparent,
             inactive_frame_interval: None,
             ..Default::default()
