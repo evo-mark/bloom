@@ -1,0 +1,255 @@
+# Tag and release Bloom: AppImages, tarballs and .debs for x86_64 and aarch64.
+#
+# On every push to main, github-tag-action looks for #major, #minor or #patch
+# in the new commit messages. If it finds one, it pushes the next version tag
+# (v0.2.0, …), and this workflow builds the packages and attaches them to a
+# GitHub release for that tag. Pushes without one of those words do nothing.
+# (Tags pushed with GITHUB_TOKEN don't start other workflows, so the build is
+# done here rather than in an on: push: tags workflow.)
+#
+#   ubuntu   Ubuntu 24.04, per architecture: AppImage, tarball and .deb
+#            (the AppImage and tarball carry their libraries, Java included)
+#   deb      newer distros in containers, per architecture: .deb only
+#   release  collects everything into the GitHub release
+#
+# The release goes out once the ubuntu builds succeed; a failed newer-distro
+# .deb is left out rather than holding everything back.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# One release at a time, so two quick pushes can't claim the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      new_tag: ${{ steps.tag.outputs.new_tag }}
+      part: ${{ steps.tag.outputs.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the action needs the history and existing tags
+
+      - id: tag
+        uses: anothrNick/github-tag-action@1.75.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WITH_V: true
+          # Only tag when a commit asks for it with #major, #minor or #patch.
+          DEFAULT_BUMP: none
+          # The version in Cargo.toml before the first tag.
+          INITIAL_VERSION: 0.1.0
+          RELEASE_BRANCHES: main
+
+  ubuntu:
+    name: Ubuntu 24.04 (${{ matrix.runner }})
+    needs: tag
+    if: contains(fromJSON('["major", "minor", "patch"]'), needs.tag.outputs.part)
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest glibc the AppImage and tarball run on is this runner's
+        # (Ubuntu 24.04: 2.39). The .deb depends on this release's library
+        # packages, so it installs on Ubuntu 24.04 and derivatives such as
+        # Pop!_OS 24.04.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.tag.outputs.new_tag }}
+      # linuxdeploy is itself an AppImage, and the runner has no FUSE.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - name: Install build dependencies
+        run: packaging/linux/build-deps.sh
+
+      # gpui needs Rust 1.100 or newer.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Set the version from the tag
+        run: |
+          version="${TAG#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
+          echo "DEB_ARCH=$(dpkg --print-architecture)" >> "$GITHUB_ENV"
+          # The first `version =` line is [workspace.package]'s.
+          sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
+
+      - name: Build
+        run: cargo build --release -p bloom
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Build .deb
+        run: |
+          packaging/linux/build-deb.sh --no-build --deb-revision 1~ubuntu24.04
+          mkdir -p dist
+          mv target/debian/bloom_*.deb "dist/bloom_${VERSION}_ubuntu24.04_${DEB_ARCH}.deb"
+          dpkg-deb --info dist/*.deb
+
+      - name: Fetch linuxdeploy
+        run: |
+          mkdir -p tools
+          cd tools
+          base=https://github.com/linuxdeploy
+          curl -fsSLO "$base/linuxdeploy/releases/download/continuous/linuxdeploy-$ARCH.AppImage"
+          curl -fsSLO "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$ARCH.AppImage"
+          chmod +x ./*.AppImage
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Assemble AppDir
+        run: |
+          # The desktop entry calls the icon by Bloom's application ID.
+          mkdir -p build
+          cp logo.svg build/uk.co.evomark.bloom.svg
+
+          # BD-J menus: ship the Java side of libbluray that matches the
+          # bundled libbluray. (APPDIR is unset when the tarball's copy runs;
+          # AppRun's own folder is then the AppDir.)
+          mkdir -p AppDir/usr/share/java AppDir/apprun-hooks
+          cp /usr/share/java/libbluray-*.jar AppDir/usr/share/java/
+          cat > AppDir/apprun-hooks/bloom-bdj.sh <<'EOF'
+          bloom_appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+          for jar in "$bloom_appdir"/usr/share/java/libbluray-j2se-*.jar; do
+              [ -e "$jar" ] && export LIBBLURAY_CP="$jar"
+          done
+          EOF
+
+          # libpipewire stays with the system: it loads the system's PipeWire
+          # modules, which must match its version. libbluray loads libaacs and
+          # libbdplus at runtime (so they're named here), from beside itself;
+          # the user can still choose MakeMKV's libmmbd instead.
+          multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          "linuxdeploy-$ARCH.AppImage" \
+            --appdir AppDir \
+            --executable target/release/bloom \
+            --library "/usr/lib/$multiarch/libaacs.so.0" \
+            --library "/usr/lib/$multiarch/libbdplus.so.0" \
+            --desktop-file packaging/linux/uk.co.evomark.bloom.desktop \
+            --icon-file build/uk.co.evomark.bloom.svg \
+            --exclude-library 'libpipewire-0.3.so*'
+
+          # The Java 17 runtime (fetched for the .deb), beside bin/bloom where
+          # Bloom looks for it. Added after linuxdeploy, which would rewrite
+          # its libraries' paths.
+          mkdir -p AppDir/usr/lib/bloom
+          cp -a target/release/jre AppDir/usr/lib/bloom/jre
+
+      - name: Build AppImage
+        env:
+          LINUXDEPLOY_OUTPUT_VERSION: ${{ env.VERSION }}
+          OUTPUT: dist/Bloom-${{ env.VERSION }}-${{ env.ARCH }}.AppImage
+        run: |
+          mkdir -p dist
+          "linuxdeploy-plugin-appimage-$ARCH.AppImage" --appdir AppDir
+          ls -l dist
+
+      - name: Build tarball
+        run: |
+          packaging/linux/build-tarball.sh "$VERSION" AppDir
+          mv target/dist/*.tar.gz dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-${{ env.ARCH }}
+          path: dist/*
+          if-no-files-found: error
+
+  deb:
+    name: .deb for ${{ matrix.distro.name }} (${{ matrix.runner }})
+    needs: tag
+    if: contains(fromJSON('["major", "minor", "patch"]'), needs.tag.outputs.part)
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        distro:
+          - { name: debian13, image: "debian:13" }
+          - { name: ubuntu26.04, image: "ubuntu:26.04" }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.distro.image }}
+    env:
+      TAG: ${{ needs.tag.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - name: Install build dependencies
+        run: packaging/linux/build-deps.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.distro.name }}
+
+      - name: Set the version from the tag
+        run: |
+          version="${TAG#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "DEB_ARCH=$(dpkg --print-architecture)" >> "$GITHUB_ENV"
+          sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Build .deb
+        run: |
+          packaging/linux/build-deb.sh --deb-revision "1~${{ matrix.distro.name }}"
+          mkdir -p dist
+          mv target/debian/bloom_*.deb "dist/bloom_${VERSION}_${{ matrix.distro.name }}_${DEB_ARCH}.deb"
+          dpkg-deb --info dist/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro.name }}-${{ env.DEB_ARCH }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [tag, ubuntu, deb]
+    if: ${{ !cancelled() && needs.ubuntu.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.new_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List packages
+        run: |
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          ls -l dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Bloom ${{ env.VERSION }}
+          generate_release_notes: true
+          files: dist/*
