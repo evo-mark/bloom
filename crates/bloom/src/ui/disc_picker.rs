@@ -199,7 +199,7 @@ fn no_drives() -> impl IntoElement {
 fn drive_card(drive: &Drive, model: &PickerModel<'_>, cx: &mut Context<PlayerView>) -> AnyElement {
     let ejecting = model.picker.ejecting.contains(&drive.device);
     match &drive.media {
-        Media::BluRay { label } => {
+        Media::BluRay { label } | Media::Dvd { label } => {
             let probe = model
                 .probes
                 .get(&drive.device)
@@ -211,7 +211,6 @@ fn drive_card(drive: &Drive, model: &PickerModel<'_>, cx: &mut Context<PlayerVie
         Media::AudioCd { .. } => small_card(drive, t!("discs.audio_cd").into(), None, ejecting, cx),
         Media::Other { kind } => {
             let what = match kind {
-                OtherKind::Dvd => t!("discs.dvd"),
                 OtherKind::Cd => t!("discs.cd"),
                 OtherKind::Unknown => t!("discs.other"),
             };
@@ -420,7 +419,9 @@ fn artwork(
     let reading = matches!(probe, Some(Probe::Reading)) || (probe.is_none() && !playing);
     let image = summary.and_then(|s| s.artwork.clone());
     let badge = summary.map(|s| {
-        let text = if s.uhd {
+        let text = if s.dvd {
+            t!("discs.dvd")
+        } else if s.uhd {
             t!("discs.uhd")
         } else {
             t!("discs.bluray")
@@ -611,7 +612,15 @@ fn decryption_line(s: &DiscSummary) -> impl IntoElement {
     } else {
         match s.decryption {
             Decryption::None => ("icons/shield.svg", t!("discs.unencrypted"), colors().muted),
+            Decryption::Ready if s.dvd => {
+                ("icons/shield.svg", t!("discs.css_ready"), colors().success)
+            }
             Decryption::Ready => ("icons/shield.svg", t!("discs.keys_ready"), colors().success),
+            Decryption::NoLibrary if s.dvd => (
+                "icons/warning.svg",
+                t!("discs.no_libdvdcss"),
+                colors().error,
+            ),
             Decryption::NoLibrary => ("icons/warning.svg", t!("discs.no_libaacs"), colors().error),
             Decryption::NoKeys(_) => ("icons/warning.svg", t!("discs.no_keys"), colors().error),
         }

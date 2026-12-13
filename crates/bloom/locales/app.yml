@@ -104,9 +104,9 @@ start.open_disc:
 start.many_discs:
   en-GB: "%{folder} contains %{count} discs"
 start.no_bluray:
-  en-GB: "No Blu-ray found in %{folder} (looked for BDMV/index.bdmv up to two folders deep)."
+  en-GB: "No Blu-ray or DVD found in %{folder} (looked for BDMV and VIDEO_TS folders up to two folders deep)."
 start.open_folder_prompt:
-  en-GB: "Open Blu-ray folder"
+  en-GB: "Open Blu-ray or DVD folder"
 
 controls.chapter:
   en-GB: "Chapter %{chapter}"
@@ -627,6 +627,14 @@ settings.pause_minimised_info:
   en-US: "Pause playback while Bloom's window is minimized or out of sight, and resume when it comes back. Not while the mini-player is open."
 settings.seconds:
   en-GB: "%{n} s"
+settings.sd_upscaling:
+  en-GB: "SD upscaling"
+settings.sd_upscaling_info:
+  en-GB: "How DVDs and other standard-definition video are enlarged to fill the screen. High quality looks sharper and smoother, using the graphics card where it can."
+settings.sd_upscaling_standard:
+  en-GB: "Standard"
+settings.sd_upscaling_high:
+  en-GB: "High quality"
 settings.smooth_motion:
   en-GB: "Smooth motion"
 settings.smooth_motion_info:
@@ -814,7 +822,7 @@ region.wrong:
 settings.play_on_insert:
   en-GB: "Play disc on insert"
 settings.play_on_insert_info:
-  en-GB: "When you put a Blu-ray in the drive, start playing it. \"Ask\" lets you choose each time."
+  en-GB: "When you put a Blu-ray or DVD in the drive, start playing it. \"Ask\" lets you choose each time."
 discs.title:
   en-GB: "Open Disc"
 discs.subtitle:
@@ -826,7 +834,7 @@ discs.open_folder:
 discs.no_drives:
   en-GB: "No disc drives found"
 discs.no_drives_detail:
-  en-GB: "Connect a Blu-ray drive, or open a disc folder or ISO image instead."
+  en-GB: "Connect a Blu-ray or DVD drive, or open a disc folder or ISO image instead."
 discs.empty:
   en-GB: "No disc"
 discs.dvd:
@@ -838,9 +846,9 @@ discs.audio_cd:
 discs.other:
   en-GB: "Unknown disc"
 discs.bluray_only:
-  en-GB: "Bloom plays Blu-ray and 4K UHD discs."
+  en-GB: "Bloom plays Blu-ray, 4K UHD and DVD discs, and audio CDs."
 discs.untitled:
-  en-GB: "Blu-ray disc"
+  en-GB: "Untitled disc"
 discs.reading:
   en-GB: "Reading the disc…"
 discs.reading_short:
@@ -897,6 +905,14 @@ discs.copied:
   en-GB: "Copied"
 discs.no_libaacs:
   en-GB: "Encrypted, and libaacs isn't installed."
+discs.no_libdvdcss:
+  en-GB: "Encrypted (CSS), and libdvdcss isn't installed."
+discs.css_ready:
+  en-GB: "Encrypted (CSS): libdvdcss will decrypt it"
+dvd.needs_libdvdcss:
+  en-GB: "This DVD is encrypted (CSS). Playing it needs libdvdcss, which isn't installed: install it from your distribution (on Ubuntu, the libdvd-pkg package) and open the disc again."
+dvd.needs_libdvdnav:
+  en-GB: "Playing DVDs needs libdvdnav, which isn't installed: install it from your distribution and open the disc again."
 discs.bdplus:
   en-GB: "Uses BD+ protection, which can't be removed here."
 discs.needs_java:
@@ -981,6 +997,10 @@ settings.skip_menus_uhd:
   en-GB: "Skip menus on 4K UHD"
 settings.skip_menus_uhd_info:
   en-GB: "Start the main film straight away when you open a 4K UHD disc. Press Top Menu to get the disc's menus back."
+settings.skip_menus_dvd:
+  en-GB: "Skip menus on DVD"
+settings.skip_menus_dvd_info:
+  en-GB: "Start the main film (the disc's longest title) straight away when you open a DVD. Press Top Menu to get the disc's menus back."
 settings.restart.always:
   en-GB: "Always"
 settings.restart.ask:
@@ -1442,7 +1462,7 @@ about.version:
 about.design_credit:
   en-GB: "UI based on a design by"
 about.tagline:
-  en-GB: "Blu-ray and UHD Blu-ray player for Linux with full menu support."
+  en-GB: "Blu-ray, UHD Blu-ray and DVD player for Linux with full menu support."
 about.no_keys:
   en-GB: "Bloom does not include decryption keys. libaacs and libbdplus use keys you provide."
 about.licence:

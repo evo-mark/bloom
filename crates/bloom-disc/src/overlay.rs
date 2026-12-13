@@ -37,8 +37,13 @@ pub struct PlaneImage {
     /// Position of the plane on the video frame.
     pub x: u16,
     pub y: u16,
+    /// The size of `pixels`…
     pub width: u16,
     pub height: u16,
+    /// …and the size it's drawn at on the frame (scaled, for a DVD's
+    /// pictures).
+    pub shown_width: u16,
+    pub shown_height: u16,
     /// Presentation timestamp (90 kHz, video grid) the image becomes valid at.
     pub pts: i64,
     pub pixels: Arc<[u32]>,
@@ -236,6 +241,8 @@ impl Compositor {
                     y: buf.y,
                     width: buf.width,
                     height: buf.height,
+                    shown_width: buf.width,
+                    shown_height: buf.height,
                     pts,
                     pixels: Arc::from(buf.pixels.as_slice()),
                 };

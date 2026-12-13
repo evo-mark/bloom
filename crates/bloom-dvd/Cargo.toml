@@ -1,0 +1,13 @@
+[package]
+name = "bloom-dvd"
+description = "DVD-Video: libdvdnav navigation (loaded at runtime), MPEG-PS packs and DVD subpictures (subtitles and menu buttons)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading = "0.8"
+isolang.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

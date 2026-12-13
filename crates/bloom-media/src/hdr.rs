@@ -477,7 +477,8 @@ pub(crate) fn rgb48_scaler(
 
 // --- GPU tone mapping (libplacebo) -------------------------------------------
 
-/// `buffer → libplacebo → buffersink`, producing BGRA BT.709 frames.
+/// `buffer → libplacebo → buffersink`, producing BGRA BT.709 frames: HDR
+/// tone mapped, or SD video enlarged (see [`crate::Upscaling`]).
 pub(crate) struct PlaceboGraph {
     graph: ffmpeg::filter::Graph,
 }
@@ -485,14 +486,14 @@ pub(crate) struct PlaceboGraph {
 impl PlaceboGraph {
     /// `hw_frames`: for GPU frames (VA-API), their frames context, so
     /// libplacebo reads them in place (its device must be derived from
-    /// theirs).
+    /// theirs). `tone_mapping`: for HDR video; `None`: SD video, enlarged.
     pub(crate) fn new(
         format: Pixel,
         hw_frames: Option<*mut ffmpeg::ffi::AVBufferRef>,
         (w, h): (u32, u32),
         (out_w, out_h): (u32, u32),
         rate: Option<ffmpeg::Rational>,
-        settings: &ToneMapping,
+        tone_mapping: Option<&ToneMapping>,
         device: &HwDevice,
     ) -> Result<Self, ffmpeg::Error> {
         use ffmpeg::ffi;
@@ -535,16 +536,24 @@ impl PlaceboGraph {
         }
         let out = unsafe { graph.add(&sink, "out", "")?.as_mut_ptr() };
 
+        let processing = match tone_mapping {
+            Some(settings) => format!(
+                "tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}:\
+                 apply_dolbyvision={}",
+                settings.mapper.placebo_name(),
+                settings.gamut.placebo_name(),
+                u8::from(settings.peak_detection),
+                settings.contrast_recovery,
+                u8::from(settings.dolby_vision),
+            ),
+            // The sharpest of libplacebo's standard filters (mpv's "high
+            // quality" choice), and debanding, as SD's 8-bit gradients show
+            // once enlarged.
+            None => "upscaler=ewa_lanczossharp:deband=1".to_owned(),
+        };
         let args = std::ffi::CString::new(format!(
             "w={out_w}:h={out_h}:format=bgra:colorspace=bt709:color_primaries=bt709:\
-             color_trc=bt709:range=pc:\
-             tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}:\
-             apply_dolbyvision={}",
-            settings.mapper.placebo_name(),
-            settings.gamut.placebo_name(),
-            u8::from(settings.peak_detection),
-            settings.contrast_recovery,
-            u8::from(settings.dolby_vision),
+             color_trc=bt709:range=pc:{processing}"
         ))
         .map_err(|_| ffmpeg::Error::Bug)?;
         // SAFETY: the graph owns every filter context; the device reference

@@ -174,6 +174,8 @@ mod tests {
             y: 0,
             width: 1,
             height: 1,
+            shown_width: 1,
+            shown_height: 1,
             pts,
             pixels: Arc::from(vec![0u32]),
         })

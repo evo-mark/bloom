@@ -27,7 +27,7 @@ use crate::config::{
     AUTO_REGION, AutoHide, CdFormat, CdImportMode, ClickAction, Config, ContrastRecovery,
     ControlsConfig, Decryption, DoubleClickAction, FitToVideo, GamutMapping, HdrProcessing,
     HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, PlayOnInsert, RestartPlayback,
-    ScrollAction, Theme, ToneMapping, UnlockDrive, WhilePlaying,
+    ScrollAction, SdUpscaling, Theme, ToneMapping, UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::mmbd;
@@ -136,6 +136,7 @@ pub(super) const THEME: &str = "theme";
 pub(super) const FIT_TO_VIDEO: &str = "fit-to-video";
 pub(super) const AUTO_HIDE: &str = "auto-hide";
 pub(super) const FRAME_BLENDING: &str = "frame-blending";
+pub(super) const SD_UPSCALING: &str = "sd-upscaling";
 pub(super) const TONE_MAPPING: &str = "tone-mapping";
 pub(super) const HDR_CONTRAST: &str = "hdr-contrast";
 pub(super) const HDR_GAMUT: &str = "hdr-gamut";
@@ -451,6 +452,19 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         v.frame_blending,
                         open_select == Some(FRAME_BLENDING),
                         |view, value, cx| view.set_frame_blending(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "sd-upscaling",
+                    t!("settings.sd_upscaling"),
+                    t!("settings.sd_upscaling_info"),
+                    select(
+                        SD_UPSCALING,
+                        &SdUpscaling::ALL.map(|v| (upscaling_label(v), v)),
+                        v.sd_upscaling,
+                        open_select == Some(SD_UPSCALING),
+                        |view, value, cx| view.set_sd_upscaling(value, cx),
                         cx,
                     ),
                 ))
@@ -1214,6 +1228,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         "skip-menus-uhd-switch",
                         config.player.skip_menus_uhd,
                         |view, on, cx| view.set_skip_menus_uhd(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "skip-menus-dvd",
+                    t!("settings.skip_menus_dvd"),
+                    t!("settings.skip_menus_dvd_info"),
+                    switch(
+                        "skip-menus-dvd-switch",
+                        config.player.skip_menus_dvd,
+                        |view, on, cx| view.set_skip_menus_dvd(on, cx),
                         cx,
                     ),
                 ))
@@ -2823,6 +2848,10 @@ fn expansion_panel(
 
     div()
         .w_full()
+        // Full height in the page's column, which then scrolls: as it clips
+        // (`overflow_hidden`), flex would otherwise squeeze it to fit,
+        // cutting off its last rows.
+        .flex_none()
         .flex()
         .flex_col()
         .mt_2()
@@ -2918,6 +2947,13 @@ fn gamut_label(value: GamutMapping) -> Cow<'static, str> {
         GamutMapping::Saturation => t!("settings.gamut.saturation"),
         GamutMapping::Desaturate => t!("settings.gamut.desaturate"),
         GamutMapping::Clip => t!("settings.gamut.clip"),
+    }
+}
+
+fn upscaling_label(value: SdUpscaling) -> Cow<'static, str> {
+    match value {
+        SdUpscaling::Standard => t!("settings.sd_upscaling_standard"),
+        SdUpscaling::HighQuality => t!("settings.sd_upscaling_high"),
     }
 }
 

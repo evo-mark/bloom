@@ -10,7 +10,7 @@ use ffmpeg::software::scaling;
 use ffmpeg_next as ffmpeg;
 
 use crate::VideoFrame;
-use crate::control::VideoControl;
+use crate::control::{Upscaling, VideoControl};
 use crate::decode::{Msg, to_90k};
 use crate::deint::Deinterlacer;
 use crate::frame::display_aspect;
@@ -239,6 +239,28 @@ fn fit(size: (u32, u32), target: Option<(u32, u32)>) -> (u32, u32) {
     (even(f64::from(w) * scale), even(f64::from(h) * scale))
 }
 
+/// Video below this height is enlarged by [`Upscaling::HighQuality`].
+const SD_HEIGHT: u32 = 720;
+/// The tallest an SD frame is enlarged to: beyond it the picture gains
+/// little, and frames get costly to copy (the display stretches the rest).
+const MAX_UPSCALED_HEIGHT: u32 = 1440;
+
+/// The size to enlarge a `size` frame shaped `aspect` (display width ÷
+/// height) to, to fill `target` (device pixels): square pixels, so the
+/// display only has to stretch it no further. `None`: not worth it.
+fn upscaled(size: (u32, u32), aspect: f32, target: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let (tw, th) = target?;
+    if size.1 >= SD_HEIGHT || !(aspect.is_finite() && aspect > 0.0) {
+        return None;
+    }
+    let aspect = f64::from(aspect);
+    let h = f64::from(th.min(MAX_UPSCALED_HEIGHT)).min(f64::from(tw) / aspect);
+    let even = |v: f64| (v.round() as u32) & !1;
+    let out = (even(h * aspect), even(h));
+    // Shown at little more than its own height: stretching does as well.
+    (f64::from(out.1) >= f64::from(size.1) * 1.2).then_some(out)
+}
+
 /// Decoded frame → BGRA at the size it's shown: swscale for SDR video;
 /// for HDR, tone mapped on the GPU (libplacebo) or the CPU. Rebuilt when
 /// the input format, the HDR settings or the output size change.
@@ -270,6 +292,18 @@ struct ConvertKey {
     hdr: Option<Transfer>,
     settings_version: u64,
     generation: u64,
+}
+
+impl ConvertKey {
+    /// Frames are made smaller than decoded (to fit the window).
+    fn shrinks(&self) -> bool {
+        self.out.0 < self.size.0 || self.out.1 < self.size.1
+    }
+
+    /// Frames are made larger than decoded ([`Upscaling`]).
+    fn enlarges(&self) -> bool {
+        self.out.1 > self.size.1
+    }
 }
 
 enum ConvertPath {
@@ -347,17 +381,22 @@ impl Converter {
         }
         let settings_version = self.control.version();
         let size = (src.width(), src.height());
+        let target = self.control.output_size();
+        let out = match self.control.upscaling() {
+            Upscaling::HighQuality if hdr.is_none() => upscaled(size, display_aspect(src), target),
+            _ => None,
+        };
         let key = ConvertKey {
             format: src.format(),
             size,
-            out: fit(size, self.control.output_size()),
+            out: out.unwrap_or_else(|| fit(size, target)),
             hdr,
             settings_version,
             // A new segment (seek): the GPU path's queued frames are stale.
             generation,
         };
         if self.key != Some(key) {
-            if key.out == size {
+            if !key.shrinks() {
                 self.control.forget(); // shown full size: screenshots use it
             }
             self.path = None;
@@ -371,7 +410,7 @@ impl Converter {
             self.path = Some(self.open(key, hw_frames, rate)?);
             self.key = Some(key);
         }
-        if key.out != size {
+        if key.shrinks() {
             // Shown smaller: keep the full frame for a screenshot.
             self.control.remember(pts, src, self.peak);
         }
@@ -409,7 +448,7 @@ impl Converter {
                 let mut out = Vec::new();
                 if let Err(e) = graph.run(src, pts, &mut out) {
                     // A GPU fault mid-stream: carry on, on the CPU.
-                    tracing::warn!(error = %e, "GPU tone mapping failed; using the CPU");
+                    tracing::warn!(error = %e, "libplacebo failed; using the CPU");
                     self.gpu_failed = true;
                     self.key = None;
                     return self.convert(src, pts, rate, generation, frames);
@@ -437,7 +476,27 @@ impl Converter {
         let (w, h) = key.size;
         let (out_w, out_h) = key.out;
         let Some(transfer) = key.hdr else {
-            let flags = if key.out == key.size {
+            if key.enlarges() {
+                if !self.gpu_failed
+                    && let Some(device) = self.control.vulkan()
+                {
+                    match PlaceboGraph::new(key.format, None, key.size, key.out, rate, None, device)
+                    {
+                        Ok(graph) => {
+                            tracing::info!(from = ?key.size, to = ?key.out, "upscaling on the GPU");
+                            return Ok(ConvertPath::Gpu(graph));
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "libplacebo unavailable; upscaling on the CPU");
+                            self.gpu_failed = true;
+                        }
+                    }
+                }
+                tracing::info!(from = ?key.size, to = ?key.out, "upscaling on the CPU");
+            }
+            let flags = if key.enlarges() {
+                scaling::Flags::LANCZOS
+            } else if key.out == key.size {
                 scaling::Flags::BILINEAR
             } else {
                 scaling::Flags::BICUBIC
@@ -454,7 +513,13 @@ impl Converter {
         {
             let in_place = hw_frames.is_some();
             match PlaceboGraph::new(
-                key.format, hw_frames, key.size, key.out, rate, &settings, device,
+                key.format,
+                hw_frames,
+                key.size,
+                key.out,
+                rate,
+                Some(&settings),
+                device,
             ) {
                 Ok(graph) => {
                     tracing::info!(?transfer, ?settings, out = ?key.out, in_place, "HDR tone mapping on the GPU");
@@ -582,7 +647,31 @@ pub(crate) fn use_bt709(ctx: &mut scaling::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{fit, upscaled};
+
+    #[test]
+    fn upscales_sd_only() {
+        let wide = 16.0 / 9.0;
+        // A PAL DVD in a 1080p picture: square pixels at the picture's size.
+        assert_eq!(
+            upscaled((720, 576), wide, Some((1920, 1080))),
+            Some((1920, 1080))
+        );
+        // 4:3 NTSC, in a 16:9 picture: as tall as it fits.
+        assert_eq!(
+            upscaled((720, 480), 4.0 / 3.0, Some((1920, 1080))),
+            Some((1440, 1080))
+        );
+        // No taller than the cap.
+        assert_eq!(
+            upscaled((720, 576), wide, Some((3840, 2176))),
+            Some((2560, 1440))
+        );
+        // HD, a small window, or no size known: left alone.
+        assert_eq!(upscaled((1280, 720), wide, Some((3840, 2160))), None);
+        assert_eq!(upscaled((720, 576), wide, Some((1024, 576))), None);
+        assert_eq!(upscaled((720, 576), wide, None), None);
+    }
 
     #[test]
     fn fits_to_window() {

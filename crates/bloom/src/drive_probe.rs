@@ -4,7 +4,7 @@
 //! The kernel says whether there's a disc (`CDROM_DRIVE_STATUS`); the drive
 //! says what kind it is (the current profile, from a SCSI GET CONFIGURATION:
 //! a Blu-ray, DVD or CD); a CD's table of contents gives its audio tracks,
-//! and a Blu-ray's UDF file system its label, as udev would have recorded
+//! and a Blu-ray's or DVD's UDF file system its label, as udev would have recorded
 //! them. A disc is only looked at once: what's found is kept until it's
 //! taken out.
 
@@ -77,8 +77,13 @@ fn look_at(file: &File) -> Media {
             }),
         },
         // DVD and HD DVD, of every kind.
-        Some(0x10..=0x2B | 0x50..=0x5F) => Media::Other {
-            kind: OtherKind::Dvd,
+        Some(0x10..=0x2B | 0x50..=0x5F) => Media::Dvd {
+            label: udf_label(|sector| {
+                let mut buf = vec![0; SECTOR as usize];
+                file.read_exact_at(&mut buf, u64::from(sector) * SECTOR)
+                    .ok()?;
+                Some(buf)
+            }),
         },
         Some(0x08..=0x0A) => cd(file),
         // The drive didn't say: the kernel can tell a CD with audio on it.

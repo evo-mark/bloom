@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bloom", "crates/bloom-disc", "crates/bloom-engine", "crates/bloom-media"]
+members = ["crates/bloom", "crates/bloom-disc", "crates/bloom-dvd", "crates/bloom-engine", "crates/bloom-media"]
 default-members = ["crates/bloom"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 bloom-disc = { path = "crates/bloom-disc" }
+bloom-dvd = { path = "crates/bloom-dvd" }
 bloom-engine = { path = "crates/bloom-engine" }
 bloom-media = { path = "crates/bloom-media" }
 

@@ -24,6 +24,9 @@ pub struct DiscSummary {
     /// libbluray's disc name and UDF volume id, as the history records them.
     pub history_names: Vec<String>,
     pub uhd: bool,
+    /// A DVD (not a Blu-ray): `decryption` is its CSS encryption, with
+    /// `NoLibrary` meaning libdvdcss isn't installed.
+    pub dvd: bool,
     pub content_3d: bool,
     pub main: Option<MainTitle>,
     /// Titles worth listing (libbluray's "relevant" playlists).
@@ -94,6 +97,9 @@ pub fn probe(
     keydb: Option<&Path>,
     settings: &PlayerSettings,
 ) -> Result<DiscSummary, String> {
+    if bloom_dvd::is_dvd(source) {
+        return probe_dvd(source);
+    }
     let mut disc = Disc::open(source, keydb).map_err(|e| e.to_string())?;
     // The metadata comes in the menu language.
     if let Err(e) = disc.apply_settings(settings, None) {
@@ -185,6 +191,7 @@ pub fn probe(
             .flatten()
             .collect(),
         uhd,
+        dvd: false,
         content_3d: info.content_3d,
         main: main.map(|(m, _)| m),
         title_count,
@@ -192,5 +199,63 @@ pub fn probe(
         decryption,
         disc_id,
         bdplus_unsupported: !info.bdplus.playable(),
+    })
+}
+
+/// What's on a DVD: its titles (the longest taken for the film) and that
+/// title's streams. libdvdnav reads only the discs' information files, so
+/// this works on an encrypted disc without libdvdcss too.
+fn probe_dvd(source: &Path) -> Result<DiscSummary, String> {
+    let mut dvd = bloom_dvd::Dvd::open(source).map_err(|e| e.to_string())?;
+    let titles = dvd.titles();
+    let label = dvd.title_string();
+    let main = titles.iter().max_by_key(|t| t.duration).map(|t| {
+        // The streams are the title set's: enter it (nothing's played yet).
+        if let Err(e) = dvd.play_title(t.number) {
+            tracing::debug!(error = %e, "probe: couldn't enter the main title");
+        }
+        let streams = bloom_engine::dvd_streams(&dvd);
+        let mut subtitles: Vec<String> = Vec::new();
+        for s in streams.subtitles {
+            if !subtitles.contains(&s.language) {
+                subtitles.push(s.language);
+            }
+        }
+        MainTitle {
+            playlist: t.number,
+            duration: t.duration,
+            chapters: t.chapters.len(),
+            video: streams.video.first().cloned(),
+            audio: streams.audio,
+            subtitles,
+        }
+    });
+    let decryption = match bloom_dvd::css_protected(source) {
+        Some(true) if bloom_dvd::css_available() => Decryption::Ready,
+        Some(true) => Decryption::NoLibrary,
+        _ => Decryption::None,
+    };
+    Ok(DiscSummary {
+        title: label.as_deref().map(crate::drives::title_case),
+        set: None,
+        artwork: None,
+        // The history has the name the player gives it (title case).
+        history_names: label
+            .iter()
+            .flat_map(|l| [l.clone(), crate::drives::title_case(l)])
+            .collect(),
+        uhd: false,
+        dvd: true,
+        content_3d: false,
+        main,
+        title_count: titles
+            .iter()
+            .filter(|t| t.duration >= Duration::from_secs(60))
+            .count()
+            .max(1),
+        menus: Menus::Standard,
+        decryption,
+        disc_id: None,
+        bdplus_unsupported: false,
     })
 }

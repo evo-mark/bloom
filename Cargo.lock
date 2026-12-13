@@ -818,6 +818,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "bloom-disc",
+ "bloom-dvd",
  "bloom-engine",
  "bloom-media",
  "clap",
@@ -859,10 +860,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bloom-dvd"
+version = "0.1.0"
+dependencies = [
+ "isolang",
+ "libloading",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "bloom-engine"
 version = "0.1.0"
 dependencies = [
  "bloom-disc",
+ "bloom-dvd",
  "thiserror 2.0.21",
  "tracing",
 ]

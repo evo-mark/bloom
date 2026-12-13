@@ -136,13 +136,15 @@ jobs:
           # libpipewire stays with the system: it loads the system's PipeWire
           # modules, which must match its version. libbluray loads libaacs and
           # libbdplus at runtime (so they're named here), from beside itself;
-          # the user can still choose MakeMKV's libmmbd instead.
+          # the user can still choose MakeMKV's libmmbd instead. Bloom loads
+          # libdvdnav (and with it libdvdread) at runtime for DVDs.
           multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
           "linuxdeploy-$ARCH.AppImage" \
             --appdir AppDir \
             --executable target/release/bloom \
             --library "/usr/lib/$multiarch/libaacs.so.0" \
             --library "/usr/lib/$multiarch/libbdplus.so.0" \
+            --library "/usr/lib/$multiarch/libdvdnav.so.4" \
             --desktop-file packaging/linux/uk.co.evomark.bloom.desktop \
             --icon-file build/uk.co.evomark.bloom.svg \
             --exclude-library 'libpipewire-0.3.so*'
@@ -152,6 +154,10 @@ jobs:
           # its libraries' paths.
           mkdir -p AppDir/usr/lib/bloom
           cp -a target/release/jre AppDir/usr/lib/bloom/jre
+          # libdvdcss for encrypted DVDs (built for the .deb), where Bloom
+          # loads it from (libdvdread only finds system copies itself).
+          cp target/release/libdvdcss.so.2 AppDir/usr/lib/bloom/
+          cp target/release/libdvdcss.COPYING AppDir/usr/lib/bloom/
 
       - name: Build AppImage
         env:

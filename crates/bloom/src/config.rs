@@ -437,6 +437,8 @@ pub struct VideoConfig {
     /// Blend neighbouring frames on the refresh where the picture changes,
     /// so film frame rates move evenly on displays that aren't a multiple.
     pub frame_blending: bool,
+    /// How DVDs and other SD video are enlarged.
+    pub sd_upscaling: SdUpscaling,
     /// Where Take Screenshot saves. `None`: the default
     /// ([`crate::screenshot::default_folder`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -472,6 +474,7 @@ impl Default for VideoConfig {
     fn default() -> Self {
         Self {
             frame_blending: true,
+            sd_upscaling: SdUpscaling::default(),
             screenshot_dir: None,
             tone_mapping: ToneMapping::default(),
             hdr_peak_detection: true,
@@ -534,6 +537,27 @@ impl VideoConfig {
                 HdrProcessing::Cpu => bloom_media::HdrProcessing::Cpu,
             },
             dolby_vision: self.hdr_dolby_vision,
+        }
+    }
+}
+
+/// Settings → Video → "SD upscaling".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SdUpscaling {
+    /// Stretched by the display.
+    Standard,
+    #[default]
+    HighQuality,
+}
+
+impl SdUpscaling {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::HighQuality];
+
+    pub fn for_video(self) -> bloom_media::Upscaling {
+        match self {
+            Self::Standard => bloom_media::Upscaling::Standard,
+            Self::HighQuality => bloom_media::Upscaling::HighQuality,
         }
     }
 }
@@ -1079,8 +1103,10 @@ pub struct PlayerConfig {
     pub uhd: bool,
     /// Play the main title straight away on Blu-ray discs, without menus.
     pub skip_menus_bluray: bool,
-    /// The same for 4K UHD discs.
+    /// The same for 4K UHD discs…
     pub skip_menus_uhd: bool,
+    /// …and for DVDs (their longest title).
+    pub skip_menus_dvd: bool,
     /// When a 4K disc can't be decrypted because the drive isn't in
     /// LibreDrive mode: switch it on with MakeMKV.
     pub unlock_drive: UnlockDrive,
@@ -1099,6 +1125,7 @@ impl Default for PlayerConfig {
             uhd: d.uhd,
             skip_menus_bluray: false,
             skip_menus_uhd: false,
+            skip_menus_dvd: false,
             unlock_drive: UnlockDrive::default(),
         }
     }
@@ -1117,6 +1144,7 @@ impl PlayerConfig {
         SkipMenus {
             bluray: self.skip_menus_bluray,
             uhd: self.skip_menus_uhd,
+            dvd: self.skip_menus_dvd,
         }
     }
 

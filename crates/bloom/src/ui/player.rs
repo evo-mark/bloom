@@ -305,7 +305,7 @@ pub struct PlayerView {
     resume_prompt: Option<Session>,
     /// "Play disc on insert: Ask" — the disc just put in a drive.
     insert_prompt: Option<DriveMedia>,
-    /// Watches the drives for Blu-rays being put in.
+    /// Watches the drives for Blu-rays and DVDs being put in.
     _insert_watch: Task<()>,
     /// The optical drive the disc playing is in, with the disc's label
     /// (`None`: not playing from a drive).
@@ -790,6 +790,7 @@ impl PlayerView {
             async {}
         });
         let video_control = VideoControl::new(config.video.hdr(), config.video.hardware_decoding);
+        video_control.set_upscaling(config.video.sd_upscaling.for_video());
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
@@ -816,7 +817,7 @@ impl PlayerView {
             videos_tab: VideosTab::default(),
             videos_show: None,
             videos_season: None,
-            loaded_discs: drives::blu_rays(),
+            loaded_discs: drives::video_discs(),
             video_types: None,
             _video_count: None,
             settings: None,
@@ -1149,7 +1150,7 @@ impl PlayerView {
             }
         }));
         let drive = drives::drive_of(&source).map(|device| DriveMedia {
-            label: drives::blu_rays()
+            label: drives::video_discs()
                 .into_iter()
                 .find(|m| m.device == device)
                 .and_then(|m| m.label),
@@ -6884,6 +6885,20 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Applies from the next frame.
+    pub(super) fn set_sd_upscaling(
+        &mut self,
+        value: crate::config::SdUpscaling,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.video.sd_upscaling != value {
+            self.config.video.sd_upscaling = value;
+            self.video_control.set_upscaling(value.for_video());
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_frame_blending(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.config.video.frame_blending != on {
             self.config.video.frame_blending = on;
@@ -7017,6 +7032,10 @@ impl PlayerView {
 
     pub(super) fn set_skip_menus_uhd(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.player.skip_menus_uhd = on, cx);
+    }
+
+    pub(super) fn set_skip_menus_dvd(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.player.skip_menus_dvd = on, cx);
     }
 
     pub(super) fn set_save_recent(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -8001,7 +8020,7 @@ impl PlayerView {
     }
 
     /// Check the drives every couple of seconds (as often as the kernel looks
-    /// for media changes) for Blu-rays being put in.
+    /// for media changes) for Blu-rays and DVDs being put in.
     fn watch_drives(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut watch = cx.background_spawn(async { InsertWatch::new() }).await;
@@ -8232,7 +8251,7 @@ impl PlayerView {
             drives::drives()
                 .iter()
                 .find(|d| d.device == playing.device)
-                .is_none_or(|d| !matches!(d.media, drives::Media::BluRay { .. }))
+                .is_none_or(|d| d.media.video_disc().is_none())
         })
     }
 
@@ -8254,9 +8273,9 @@ impl PlayerView {
         }
     }
 
-    /// A Blu-ray was put in a drive: "Play disc on insert".
+    /// A Blu-ray or DVD was put in a drive: "Play disc on insert".
     fn disc_inserted(&mut self, media: DriveMedia, cx: &mut Context<Self>) {
-        tracing::info!(?media, "Blu-ray inserted");
+        tracing::info!(?media, "disc inserted");
         match self.config.general.play_on_insert {
             PlayOnInsert::Never => {}
             PlayOnInsert::Ask => {
@@ -8294,7 +8313,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Re-list the drives, and start reading any Blu-ray not read yet.
+    /// Re-list the drives, and start reading any Blu-ray or DVD not read yet.
     fn refresh_disc_picker(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = self.disc_picker.as_mut() else {
             return;
@@ -8307,10 +8326,7 @@ impl PlayerView {
         let to_read: Vec<(PathBuf, Option<String>)> = picker
             .drives
             .iter()
-            .filter_map(|d| match &d.media {
-                drives::Media::BluRay { label } => Some((d.device.clone(), label.clone())),
-                _ => None,
-            })
+            .filter_map(|d| Some((d.device.clone(), d.media.video_disc()?.map(str::to_owned))))
             // Known already, or playing (a second reader would make the
             // drive seek back and forth under the film).
             .filter(|(device, label)| {
@@ -8982,6 +8998,10 @@ impl PlayerView {
         self.engine_heard = Instant::now();
         match ev {
             EngineEvent::Opened(mut info) => {
+                // A DVD names itself by its volume label: "DARK_CITY" → "Dark City".
+                if info.dvd && info.disc_name.is_none() {
+                    info.disc_name = info.udf_volume_id.as_deref().map(drives::title_case);
+                }
                 // A film or episode from the Videos page goes by its name
                 // there, not its file's.
                 if let Some(title) = self.source.as_deref().and_then(|p| self.videos.title_of(p)) {
@@ -9037,6 +9057,12 @@ impl PlayerView {
             EngineEvent::Error(_) if self.drive_emptied() => self.disc_removed(cx),
             EngineEvent::Error(message) => self.error = Some(message.into()),
             EngineEvent::CannotDecrypt => self.cannot_decrypt(cx),
+            EngineEvent::MissingLibrary(library) => {
+                self.error = Some(match library {
+                    "libdvdcss" => t!("dvd.needs_libdvdcss").into(),
+                    _ => t!("dvd.needs_libdvdnav").into(),
+                });
+            }
             EngineEvent::Blocked(mask) => self.blocked = mask,
             EngineEvent::RegionWarning => self.region_warning(cx),
             EngineEvent::Titles(titles) => self.disc_titles = Some(titles),
@@ -9136,8 +9162,8 @@ impl PlayerView {
             image: Arc::new(RenderImage::new(vec![Frame::new(buffer)])),
             x: plane.x,
             y: plane.y,
-            w: plane.width,
-            h: plane.height,
+            w: plane.shown_width,
+            h: plane.shown_height,
         };
         if let Some(old) = self.overlays[plane_index(plane.plane)].replace(layer) {
             cx.drop_image(old.image, None);
@@ -9315,6 +9341,10 @@ impl PlayerView {
                     view.controls_activity(cx);
                 }
             }))
+            // Clicks on the bar (floating over the video in fullscreen)
+            // aren't clicks on the video: no play / pause or disc menu
+            // presses. Its own buttons have already had them.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .px_2()
             .flex()
             .flex_row()

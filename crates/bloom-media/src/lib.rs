@@ -36,7 +36,7 @@ mod thumbnail;
 mod video;
 
 pub use audio::{AudioDevice, audio_devices};
-pub use control::VideoControl;
+pub use control::{Upscaling, VideoControl};
 pub use frame::VideoFrame;
 pub use hdr::{GamutMapping, HdrProcessing, ToneMapper, ToneMapping};
 pub use music::{MusicPlayer, SongId, waveform};

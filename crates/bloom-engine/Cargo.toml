@@ -8,5 +8,6 @@ license.workspace = true
 
 [dependencies]
 bloom-disc.workspace = true
+bloom-dvd.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

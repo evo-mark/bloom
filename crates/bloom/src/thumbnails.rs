@@ -39,7 +39,9 @@ impl Thumbnailer {
         playlist: u32,
         on_result: impl Fn(Duration, Option<VideoFrame>) + Send + 'static,
     ) -> Option<Self> {
-        if !(source.is_dir() || source.is_file()) {
+        // Not from a drive (it'd seek back and forth under the film), nor a
+        // DVD (libbluray can't read one).
+        if !(source.is_dir() || source.is_file()) || bloom_dvd::is_dvd(source) {
             return None;
         }
         let source = source.to_path_buf();

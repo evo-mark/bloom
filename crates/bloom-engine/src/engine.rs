@@ -52,6 +52,8 @@ pub struct SkipMenus {
     pub bluray: bool,
     /// 4K UHD Blu-ray.
     pub uhd: bool,
+    /// DVD (its longest title is played).
+    pub dvd: bool,
 }
 
 impl SkipMenus {
@@ -198,7 +200,7 @@ fn list_titles(disc: &mut Disc) -> Vec<DiscTitle> {
 }
 
 /// `all` without its short titles, unless they're all short.
-fn worth_listing(all: Vec<DiscTitle>) -> Vec<DiscTitle> {
+pub(crate) fn worth_listing(all: Vec<DiscTitle>) -> Vec<DiscTitle> {
     let long: Vec<DiscTitle> = all
         .iter()
         .copied()
@@ -236,6 +238,9 @@ pub enum EngineEvent {
     /// What the disc forbids the viewer to do now (seeking, skipping,
     /// pausing, the menus...); sent when it changes.
     Blocked(UoMask),
+    /// The disc needs a library that isn't installed to play: libdvdnav
+    /// (for any DVD) or libdvdcss (for an encrypted one). Playback stops.
+    MissingLibrary(&'static str),
     /// The engine thread has exited.
     Stopped,
 }
@@ -356,6 +361,9 @@ fn run(
 ) -> Result<(), String> {
     if crate::file::is_media_file(&config.source) {
         return crate::file::run(config, sink, commands, emit);
+    }
+    if bloom_dvd::is_dvd(&config.source) {
+        return crate::dvd::run(config, sink, commands, emit);
     }
     let mut disc =
         Disc::open(&config.source, config.keydb.as_deref()).map_err(|e| e.to_string())?;
@@ -593,8 +601,7 @@ fn run(
                         playlist: title.playlist,
                         time: Duration::ZERO,
                     };
-                    if !play_direct(&mut disc, &mut *sink, &mut streams, start, &config.settings)
-                    {
+                    if !play_direct(&mut disc, &mut *sink, &mut streams, start, &config.settings) {
                         // Back to the menus rather than nothing at all.
                         if let Err(e) = disc.play() {
                             tracing::warn!(error = %e, "could not restart with menus");
@@ -1084,10 +1091,7 @@ mod tests {
     #[test]
     fn lists_titles_worth_choosing() {
         let listed = worth_listing(vec![title(1, 12), title(2, 7_200), title(3, 300)]);
-        assert_eq!(
-            listed.iter().map(|t| t.number).collect::<Vec<_>>(),
-            [2, 3]
-        );
+        assert_eq!(listed.iter().map(|t| t.number).collect::<Vec<_>>(), [2, 3]);
         // A disc of nothing but short clips still lists them.
         assert_eq!(worth_listing(vec![title(1, 12), title(2, 30)]).len(), 2);
     }

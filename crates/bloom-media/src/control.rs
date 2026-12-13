@@ -3,7 +3,7 @@
 //! full-size copies of recent frames for screenshots.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ffmpeg_next as ffmpeg;
@@ -17,6 +17,18 @@ use crate::hw::HwDevice;
 /// and a few libplacebo holds back).
 pub(crate) const RECENT_FRAMES: usize = 20;
 
+/// How video smaller than HD (DVDs, SD files) is enlarged to the size it's
+/// shown at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Upscaling {
+    /// Shown at its own size, and stretched when drawn.
+    #[default]
+    Standard,
+    /// Enlarged to the size shown with a sharper filter (libplacebo's
+    /// EWA Lanczos, with debanding, on the GPU; else swscale's Lanczos).
+    HighQuality,
+}
+
 /// Shared between the UI (which changes settings) and the video threads
 /// (which pick changes up at the next frame or segment).
 #[derive(Debug)]
@@ -26,6 +38,8 @@ pub struct VideoControl {
     /// output size changed).
     version: AtomicU64,
     hardware_decoding: AtomicBool,
+    /// [`Upscaling`], as its index.
+    upscaling: AtomicU8,
     /// Largest size frames are shown at, in device pixels, as `w << 32 | h`;
     /// 0: no limit.
     output_size: AtomicU64,
@@ -61,6 +75,7 @@ impl VideoControl {
             tone_mapping: Mutex::new(tone_mapping),
             version: AtomicU64::new(0),
             hardware_decoding: AtomicBool::new(hardware_decoding),
+            upscaling: AtomicU8::new(Upscaling::Standard as u8),
             output_size: AtomicU64::new(0),
             recent: Mutex::new(VecDeque::new()),
             vaapi: OnceLock::new(),
@@ -88,6 +103,20 @@ impl VideoControl {
 
     pub fn hardware_decoding(&self) -> bool {
         self.hardware_decoding.load(Ordering::Acquire)
+    }
+
+    /// Applies from the next frame.
+    pub fn set_upscaling(&self, upscaling: Upscaling) {
+        if self.upscaling.swap(upscaling as u8, Ordering::AcqRel) != upscaling as u8 {
+            self.version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn upscaling(&self) -> Upscaling {
+        match self.upscaling.load(Ordering::Acquire) {
+            1 => Upscaling::HighQuality,
+            _ => Upscaling::Standard,
+        }
     }
 
     /// The most pixels the video is shown at (`None`: no limit). Frames are

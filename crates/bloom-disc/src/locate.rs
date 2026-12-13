@@ -20,7 +20,10 @@ pub fn find_discs(path: &Path) -> Vec<PathBuf> {
     if is_disc_root(path) {
         return vec![path.to_path_buf()];
     }
-    if path.file_name().is_some_and(|n| n == "BDMV") {
+    if path
+        .file_name()
+        .is_some_and(|n| n == "BDMV" || n.eq_ignore_ascii_case("VIDEO_TS"))
+    {
         if let Some(parent) = path.parent().filter(|p| is_disc_root(p)) {
             return vec![parent.to_path_buf()];
         }
@@ -32,10 +35,20 @@ pub fn find_discs(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// `true` if `dir` directly contains `BDMV/index.bdmv` (or its backup).
+/// `true` if `dir` directly contains `BDMV/index.bdmv` (or its backup), or
+/// a DVD's `VIDEO_TS/VIDEO_TS.IFO`.
 pub fn is_disc_root(dir: &Path) -> bool {
     let bdmv = dir.join("BDMV");
-    bdmv.join("index.bdmv").is_file() || bdmv.join("BACKUP").join("index.bdmv").is_file()
+    bdmv.join("index.bdmv").is_file()
+        || bdmv.join("BACKUP").join("index.bdmv").is_file()
+        || is_dvd_root(dir)
+}
+
+/// `true` if `dir` directly contains a DVD-Video `VIDEO_TS` folder.
+pub fn is_dvd_root(dir: &Path) -> bool {
+    [("VIDEO_TS", "VIDEO_TS.IFO"), ("video_ts", "video_ts.ifo")]
+        .iter()
+        .any(|(folder, ifo)| dir.join(folder).join(ifo).is_file())
 }
 
 fn search(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
@@ -100,6 +113,16 @@ mod tests {
             find_discs(&t),
             vec![t.join("DISC_1"), t.join("DISC_2"), t.join("Extras/DISC_3")]
         );
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn dvd_folders() {
+        let t = tempdir("dvd");
+        fs::create_dir_all(t.join("FILM/VIDEO_TS")).unwrap();
+        fs::write(t.join("FILM/VIDEO_TS/VIDEO_TS.IFO"), b"").unwrap();
+        assert_eq!(find_discs(&t), vec![t.join("FILM")]);
+        assert_eq!(find_discs(&t.join("FILM/VIDEO_TS")), vec![t.join("FILM")]);
         fs::remove_dir_all(&t).unwrap();
     }
 

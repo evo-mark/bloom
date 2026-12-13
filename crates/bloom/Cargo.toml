@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 bloom-disc.workspace = true
+bloom-dvd.workspace = true
 bloom-engine.workspace = true
 bloom-media.workspace = true
 gpui.workspace = true
@@ -62,10 +63,12 @@ database supplied by the user."""
 depends = "$auto"
 # Recommended packages are installed with Bloom by default: the Java side
 # of the system's libbluray for BD-J (Java) disc menus, and the libraries
-# libbluray loads for encrypted discs. The Java runtime itself is shipped
-# (lib/bloom/jre, from packaging/linux/fetch-jre.sh): libbluray 1.3 needs
-# Java 17, which not every distribution has.
-recommends = "libbluray-bdj, libaacs0, libbdplus0"
+# libbluray loads for encrypted discs, and libdvdnav, which Bloom loads for
+# DVDs. Shipped: the Java runtime (lib/bloom/jre, from
+# packaging/linux/fetch-jre.sh), as libbluray 1.3 needs Java 17, which not
+# every distribution has; and libdvdcss for encrypted DVDs (lib/bloom, from
+# packaging/linux/build-dvdcss.sh), which most distributions don't package.
+recommends = "libbluray-bdj, libaacs0, libbdplus0, libdvdnav4"
 assets = [
     ["target/release/bloom", "usr/bin/", "755"],
     ["../../packaging/linux/uk.co.evomark.bloom.desktop", "usr/share/applications/", "644"],
@@ -78,4 +81,6 @@ assets = [
     ["target/release/jre/lib/jspawnhelper", "usr/lib/bloom/jre/lib/", "755"],
     ["target/release/jre/lib/jexec", "usr/lib/bloom/jre/lib/", "755"],
     ["target/release/jre/**/*", "usr/lib/bloom/jre/", "644"],
+    ["target/release/libdvdcss.so.2", "usr/lib/bloom/", "644"],
+    ["target/release/libdvdcss.COPYING", "usr/share/doc/bloom/", "644"],
 ]

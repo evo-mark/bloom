@@ -76,6 +76,7 @@ fn main() {
                 skip_menus = bloom_engine::SkipMenus {
                     bluray: true,
                     uhd: true,
+                    dvd: true,
                 }
             }
             _ => source = Some(PathBuf::from(a)),

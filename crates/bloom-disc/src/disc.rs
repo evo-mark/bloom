@@ -63,6 +63,9 @@ pub struct DiscInfo {
     pub aacs_error_code: i32,
     pub aacs_mkb_version: i32,
     pub bdplus: EncryptionStatus,
+    /// A DVD, not a Blu-ray (only the names, titles and menu support are
+    /// filled in).
+    pub dvd: bool,
 }
 
 impl DiscInfo {
@@ -113,6 +116,7 @@ impl DiscInfo {
                 library_found: raw.libbdplus_detected != 0,
                 handled: raw.bdplus_handled != 0,
             },
+            dvd: false,
         }
     }
 }

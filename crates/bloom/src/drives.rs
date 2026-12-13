@@ -1,4 +1,4 @@
-//! Optical drives and the Blu-ray discs and audio CDs in them, read from udev's device
+//! Optical drives and the Blu-rays, DVDs and audio CDs in them, read from udev's device
 //! database (`/run/udev/data`), so no libudev is needed.
 //!
 //! The kernel polls drives for media changes (every 2 s by default) and udev
@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// A Blu-ray in a drive.
+/// A Blu-ray or DVD in a drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveMedia {
     /// Device node, e.g. `/dev/sr0`.
@@ -35,12 +35,12 @@ impl DriveMedia {
     }
 }
 
-/// Reports Blu-rays as they're inserted, and which drives hold audio CDs.
+/// Reports Blu-rays and DVDs as they're inserted, and which drives hold audio CDs.
 #[derive(Debug, Default)]
 pub struct InsertWatch {
-    /// Drives holding a Blu-ray at the last poll.
+    /// Drives holding a Blu-ray or DVD at the last poll.
     loaded: HashSet<PathBuf>,
-    /// Those Blu-rays.
+    /// Those discs.
     media: Vec<DriveMedia>,
     /// Drives holding an audio CD at the last poll.
     audio_cds: Vec<PathBuf>,
@@ -51,7 +51,7 @@ impl InsertWatch {
     /// Bloom starts wasn't "inserted".
     pub fn new() -> Self {
         let all = drives();
-        let media = blu_rays_in(&all);
+        let media = video_discs_in(&all);
         Self {
             loaded: media.iter().map(|m| m.device.clone()).collect(),
             media,
@@ -64,22 +64,22 @@ impl InsertWatch {
         &self.audio_cds
     }
 
-    /// The Blu-rays in the drives at the last poll.
+    /// The Blu-rays and DVDs in the drives at the last poll.
     pub fn media(&self) -> &[DriveMedia] {
         &self.media
     }
 
-    /// Whether `device` held a Blu-ray at the last poll.
+    /// Whether `device` held a Blu-ray or DVD at the last poll.
     pub fn is_loaded(&self, device: &Path) -> bool {
         self.loaded.contains(device)
     }
 
-    /// Blu-rays inserted since the last poll, and drives whose Blu-ray was
+    /// Blu-rays and DVDs inserted since the last poll, and drives whose disc was
     /// taken out (or ejected).
     pub fn poll(&mut self) -> (Vec<DriveMedia>, Vec<PathBuf>) {
         let all = drives();
         self.audio_cds = audio_cds_in(&all);
-        let now = blu_rays_in(&all);
+        let now = video_discs_in(&all);
         let inserted = now
             .iter()
             .filter(|m| !self.loaded.contains(&m.device))
@@ -112,16 +112,29 @@ pub enum Media {
     Empty,
     /// A Blu-ray (pressed, BD-R or BD-RE), with its file-system label.
     BluRay { label: Option<String> },
+    /// A DVD (pressed or burnt), with its file-system label: a DVD-Video,
+    /// most likely.
+    Dvd { label: Option<String> },
     /// An audio CD (or a mixed one: audio and data), with how many audio
     /// tracks it has.
     AudioCd { tracks: u32 },
-    /// A DVD, CD or other disc Bloom doesn't play.
+    /// A data CD or other disc Bloom doesn't play.
     Other { kind: OtherKind },
+}
+
+impl Media {
+    /// A Blu-ray's or DVD's label (`Some(None)` if it has none); `None` for
+    /// anything else.
+    pub fn video_disc(&self) -> Option<Option<&str>> {
+        match self {
+            Self::BluRay { label } | Self::Dvd { label } => Some(label.as_deref()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtherKind {
-    Dvd,
     Cd,
     Unknown,
 }
@@ -176,20 +189,19 @@ pub fn drives() -> Vec<Drive> {
     found
 }
 
-/// Every drive that holds a Blu-ray.
-pub fn blu_rays() -> Vec<DriveMedia> {
-    blu_rays_in(&drives())
+/// Every drive that holds a Blu-ray or DVD.
+pub fn video_discs() -> Vec<DriveMedia> {
+    video_discs_in(&drives())
 }
 
-fn blu_rays_in(drives: &[Drive]) -> Vec<DriveMedia> {
+fn video_discs_in(drives: &[Drive]) -> Vec<DriveMedia> {
     drives
         .iter()
-        .filter_map(|d| match &d.media {
-            Media::BluRay { label } => Some(DriveMedia {
+        .filter_map(|d| {
+            Some(DriveMedia {
                 device: d.device.clone(),
-                label: label.clone(),
-            }),
-            _ => None,
+                label: d.media.video_disc()?.map(str::to_owned),
+            })
         })
         .collect()
 }
@@ -314,11 +326,11 @@ fn media_of(record: &str) -> Media {
         Media::AudioCd {
             tracks: audio_tracks,
         }
+    } else if dvd {
+        Media::Dvd { label }
     } else {
         Media::Other {
-            kind: if dvd {
-                OtherKind::Dvd
-            } else if cd {
+            kind: if cd {
                 OtherKind::Cd
             } else {
                 OtherKind::Unknown
@@ -372,8 +384,8 @@ mod tests {
         assert_eq!(media_of("E:ID_CDROM=1\nE:ID_CDROM_BD=1\n"), Media::Empty);
         assert_eq!(
             media_of("E:ID_CDROM_MEDIA=1\nE:ID_CDROM_MEDIA_DVD=1\nE:ID_FS_LABEL=FILM\n"),
-            Media::Other {
-                kind: OtherKind::Dvd
+            Media::Dvd {
+                label: Some("FILM".into())
             }
         );
         assert_eq!(

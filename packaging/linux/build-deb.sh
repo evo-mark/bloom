@@ -27,4 +27,7 @@ sed 's/#0f9b8e/#2e3436/' logo.svg > "$target/release/uk.co.evomark.bloom-symboli
 # The Java 17 runtime for BD-J menus, shipped as /usr/lib/bloom/jre.
 [ -f "$target/release/jre/release" ] || packaging/linux/fetch-jre.sh "$target/release/jre"
 
+# libdvdcss for encrypted DVDs, shipped as /usr/lib/bloom/libdvdcss.so.2.
+[ -f "$target/release/libdvdcss.so.2" ] || packaging/linux/build-dvdcss.sh "$target/release"
+
 cargo deb -p bloom --no-build "$@"

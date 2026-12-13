@@ -20,6 +20,9 @@ metainfo="$data/metainfo"
 id=uk.co.evomark.bloom
 # A release tarball's app folder, once installed.
 libdir=$HOME/.local/lib/$id
+# A plain build's shipped libraries (libdvdcss): lib/bloom beside bin/bloom,
+# where Bloom looks for them.
+shipped=$HOME/.local/lib/bloom
 
 # Before Bloom had an application ID, these were named "bloom".
 remove_old_names() {
@@ -32,7 +35,7 @@ refresh() {
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -rf "$libdir"
+    rm -rf "$libdir" "$shipped"
     rm -f "$bindir/bloom" "$apps/$id.desktop" "$icons/$id.svg" "$icons/$id-symbolic.svg" \
         "$metainfo/$id.metainfo.xml"
     remove_old_names
@@ -71,6 +74,13 @@ else
     # A plain build uses the system's libraries: drop an installed tarball's.
     rm -rf "$libdir"
     install -m 755 "$src" "$bindir/.bloom.new"
+    # libdvdcss for encrypted DVDs, if it's been built beside the binary
+    # (packaging/linux/build-dvdcss.sh).
+    css=$(dirname "$src")/libdvdcss.so.2
+    if [ -f "$css" ]; then
+        mkdir -p "$shipped"
+        install -m 644 "$css" "$shipped/libdvdcss.so.2"
+    fi
 fi
 mv -f "$bindir/.bloom.new" "$bindir/bloom"
 install -m 644 "$repo/logo.svg" "$icons/$id.svg"
@@ -85,6 +95,9 @@ refresh
 
 echo "Installed:"
 [ -z "$bundle" ] || echo "  $libdir"
+if [ -z "$bundle" ] && [ -f "$shipped/libdvdcss.so.2" ]; then
+    echo "  $shipped/libdvdcss.so.2"
+fi
 echo "  $bindir/bloom"
 echo "  $apps/$id.desktop"
 echo "  $icons/$id.svg"

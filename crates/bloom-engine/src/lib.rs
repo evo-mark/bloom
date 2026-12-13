@@ -12,12 +12,14 @@
 //! libbluray handles are single-threaded, so one thread owns the [`Disc`]
 //! and everything else talks to it through channels.
 
+mod dvd;
 mod engine;
 mod file;
 mod overlay_schedule;
 mod sink;
 
 pub use bloom_disc::{AudioTrack, PlaylistInfo, SubtitleTrack, VideoTrack};
+pub use dvd::dvd_streams;
 pub use engine::{
     Command, DiscTitle, Engine, EngineConfig, EngineEvent, PlaybackPosition, SkipMenus, StartMode,
     Streams,
