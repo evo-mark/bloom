@@ -1,6 +1,6 @@
 //! The video's right-click menu: transport controls, Video (Aspect Ratio
-//! and Crop), a disc's Titles and camera Angles, screenshot, Top Menu and
-//! fullscreen, opened where the pointer is.
+//! and Crop), Audio and Subtitles tracks, a disc's Titles and camera
+//! Angles, screenshot, Top Menu and fullscreen, opened where the pointer is.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Pixels, Point, SharedString, Stateful, anchored, deferred,
@@ -14,6 +14,7 @@ use bloom_engine::disc::{Uo, UoMask};
 
 use super::PlayerView;
 use super::framing::{AspectRatio, CropMode};
+use super::media_menu::{AudioChoice, SubtitleChoice};
 use super::overlay::card;
 use super::theme::colors;
 
@@ -40,6 +41,10 @@ pub(super) struct VideoMenuModel {
     /// Camera angles of what's playing, and the one shown (0-based).
     pub angles: u8,
     pub angle: u32,
+    /// The audio tracks and subtitles to choose from (as in the media
+    /// panel), the ones in use ticked.
+    pub audio: Vec<AudioChoice>,
+    pub subtitles: Vec<SubtitleChoice>,
 }
 
 /// The menu's submenus open: Video, and then one of its own.
@@ -50,6 +55,8 @@ pub(super) enum VideoSub {
     Video,
     Aspect,
     Crop,
+    Audio,
+    Subtitles,
     Titles,
     Angle,
 }
@@ -64,6 +71,8 @@ const MENU_W: f32 = 240.;
 const SUB_W: f32 = 200.;
 const CHOICES_W: f32 = 160.;
 const TITLES_W: f32 = 300.;
+/// Wide enough for a language, its track number and a name ("SDH").
+const TRACKS_W: f32 = 280.;
 /// Tallest the Titles list grows before it scrolls.
 const TITLES_MAX_H: f32 = 420.;
 const MENU_PAD: f32 = 4.;
@@ -193,7 +202,11 @@ pub(super) fn menu(
             }
         })
         .collect();
-    let mut extra = vec![video_row(&model, cx)];
+    let mut extra = vec![
+        video_row(&model, cx),
+        audio_row(&model, cx),
+        subtitles_row(&model, cx),
+    ];
     if model.disc {
         extra.push(titles_row(&model, cx));
         if model.angles > 1 {
@@ -357,23 +370,7 @@ fn titles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElemen
         .flex()
         .flex_col()
         .when(open, |d| {
-            d.child(
-                deferred(
-                    anchored()
-                        .offset(point(px(MENU_W - MENU_PAD), px(-MENU_PAD - 1.)))
-                        .snap_to_window()
-                        .child(
-                            card("video-menu-titles")
-                                .w(px(TITLES_W))
-                                .max_h(px(TITLES_MAX_H))
-                                .overflow_y_scroll()
-                                .flex_col()
-                                .p(px(MENU_PAD))
-                                .children(rows),
-                        ),
-                )
-                .with_priority(2),
-            )
+            d.child(scrolling_beside("video-menu-titles".into(), TITLES_W, rows))
         })
         .child(row)
         .into_any_element()
@@ -414,6 +411,174 @@ fn angle_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
         })
         .child(row)
         .into_any_element()
+}
+
+/// "Audio ›": what's playing's audio tracks, the one heard ticked.
+fn audio_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let rows = model
+        .audio
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let number = a.number;
+            track_choice(
+                ("vm-audio-choice", i).into(),
+                a.label.clone(),
+                Some(a.detail.clone()),
+                a.checked,
+                a.enabled,
+            )
+            .when(a.enabled, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| {
+                    view.close_video_menu(cx);
+                    view.pick_audio(number, cx);
+                }))
+            })
+            .into_any_element()
+        })
+        .collect();
+    tracks_row(
+        "vm-audio",
+        t!("media.audio").into(),
+        VideoSub::Audio,
+        model.playing && !model.audio.is_empty(),
+        model,
+        rows,
+        cx,
+    )
+}
+
+/// "Subtitles ›": Off, what's playing's subtitle tracks and a loaded
+/// subtitle file, the one showing ticked.
+fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let rows = model
+        .subtitles
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let pick = s.pick;
+            track_choice(
+                ("vm-subtitle-choice", i).into(),
+                s.label.clone(),
+                s.detail.clone(),
+                s.checked,
+                s.enabled,
+            )
+            .when(s.enabled, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| {
+                    view.close_video_menu(cx);
+                    view.pick_subtitle(pick, cx);
+                }))
+            })
+            .into_any_element()
+        })
+        .collect();
+    tracks_row(
+        "vm-subtitles",
+        t!("media.subtitles").into(),
+        VideoSub::Subtitles,
+        model.playing,
+        model,
+        rows,
+        cx,
+    )
+}
+
+/// A row opening `sub`, a list of tracks beside it (scrolling if long).
+fn tracks_row(
+    id: &'static str,
+    label: SharedString,
+    sub: VideoSub,
+    enabled: bool,
+    model: &VideoMenuModel,
+    rows: Vec<AnyElement>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let open = enabled && model.sub == sub;
+    let row = submenu_row(id, label, open, enabled).when(enabled, |d| {
+        d.on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+            if *hovered {
+                view.set_video_sub(sub, cx);
+            }
+        }))
+        .on_click(cx.listener(move |view, _, _, cx| view.set_video_sub(sub, cx)))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .when(open, |d| {
+            d.child(scrolling_beside(
+                SharedString::from(format!("{id}-list")),
+                TRACKS_W,
+                rows,
+            ))
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// A submenu beside the main menu whose rows scroll when there are many.
+fn scrolling_beside(id: SharedString, w: f32, rows: Vec<AnyElement>) -> impl IntoElement {
+    deferred(
+        anchored()
+            .offset(point(px(MENU_W - MENU_PAD), px(-MENU_PAD - 1.)))
+            .snap_to_window()
+            .child(
+                card(id)
+                    .w(px(w))
+                    .max_h(px(TITLES_MAX_H))
+                    .overflow_y_scroll()
+                    .flex_col()
+                    .p(px(MENU_PAD))
+                    .children(rows),
+            ),
+    )
+    .with_priority(2)
+}
+
+/// A track to choose: its name, a muted detail on the right (number,
+/// codec…), ticked if it's in use, greyed out if the disc won't allow it.
+fn track_choice(
+    id: ElementId,
+    label: SharedString,
+    detail: Option<SharedString>,
+    checked: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .text_sm()
+        .map(|d| {
+            if enabled {
+                d.cursor_pointer()
+                    .text_color(colors().text)
+                    .hover(|s| s.bg(colors().hover))
+            } else {
+                d.text_color(colors().disabled)
+            }
+        })
+        .child(
+            div()
+                .w(px(14.))
+                .flex_none()
+                .text_color(colors().highlight)
+                .when(checked, |d| d.child("✓")),
+        )
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .children(detail.map(|detail| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(colors().muted)
+                .child(detail)
+        }))
 }
 
 /// A greyed-out row saying what's being waited for.

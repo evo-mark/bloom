@@ -1197,13 +1197,17 @@ impl PlayerView {
             self.want_frames(vec![source.clone()], cx);
         }
         let resuming = matches!(start, StartMode::Resume(_));
-        if resuming {
+        // The tracks chosen for it before come back when resuming, and
+        // whenever a file plays again. (A disc reports its intro clips'
+        // tracks first: a choice applied then would be used up on them.)
+        let restore = (resuming || is_media_file(&source)) && self.remembers_choices(&source);
+        if restore {
             self.restore_subtitles(&source, cx);
             self.restore_audio(&source);
         }
         if self.config.subtitles.find_files && is_media_file(&source) {
             // A choice being restored isn't to be overridden.
-            let restoring = resuming && self.recent.subtitles(&source).is_some();
+            let restoring = restore && self.recent.subtitles(&source).is_some();
             self.find_subtitles_beside(&source, !restoring, cx);
         }
         self.restore_framing(&source);
@@ -3228,24 +3232,7 @@ impl PlayerView {
                 rows
             })
             .unwrap_or_default();
-        let audio = self
-            .streams
-            .audio
-            .iter()
-            .map(|a| {
-                let mut detail = a.codec().to_string();
-                if let Some(ch) = a.channels() {
-                    detail.push_str(&format!(" · {ch}"));
-                }
-                AudioChoice {
-                    number: a.number,
-                    label: language_name(&a.language).into(),
-                    detail: detail.into(),
-                    checked: self.nav.audio_stream == Some(a.number),
-                    enabled: !self.disc_blocked().blocks(Uo::PrimaryAudioChange),
-                }
-            })
-            .collect();
+        let audio = self.audio_choices();
         let secondary = self.secondary.as_ref().map(|s| SecondaryView {
             name: s.name.clone().into(),
             gain: s.gain,
@@ -3261,6 +3248,28 @@ impl PlayerView {
         }
     }
 
+    /// The audio tracks to choose from (the media panel's Audio tab, the
+    /// video menu's Audio), the one playing ticked.
+    fn audio_choices(&self) -> Vec<AudioChoice> {
+        self.streams
+            .audio
+            .iter()
+            .map(|a| {
+                let mut detail = a.codec().to_string();
+                if let Some(ch) = a.channels() {
+                    detail.push_str(&format!(" · {ch}"));
+                }
+                AudioChoice {
+                    number: a.number,
+                    label: language_name(&a.language).into(),
+                    detail: detail.into(),
+                    checked: self.nav.audio_stream == Some(a.number),
+                    enabled: !self.disc_blocked().blocks(Uo::PrimaryAudioChange),
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn pick_audio(&mut self, number: u32, cx: &mut Context<Self>) {
         if self.refused(Uo::PrimaryAudioChange, cx) {
             return;
@@ -3268,7 +3277,7 @@ impl PlayerView {
         self.send_engine(Command::SelectAudio(number));
         self.nav.audio_stream = Some(number); // the disc confirms with an event
         if let (Some(source), Some(track)) = (
-            self.source.clone(),
+            self.source.clone().filter(|s| self.remembers_choices(s)),
             self.streams.audio.iter().find(|t| t.number == number),
         ) {
             let saved = SavedAudio {
@@ -3463,7 +3472,7 @@ impl PlayerView {
         }
     }
 
-    fn subtitle_choices(&self) -> Vec<SubtitleChoice> {
+    pub(super) fn subtitle_choices(&self) -> Vec<SubtitleChoice> {
         let disc_on = self.nav.pg_enabled && !self.external_active;
         let allowed = |pick| {
             self.subtitle_uo(pick)
@@ -3597,7 +3606,7 @@ impl PlayerView {
     /// Record the subtitle choice for the playing source (saved with the
     /// recent list, restored on resume).
     fn remember_subtitles(&mut self, saved: SavedSubtitles) {
-        if let Some(source) = self.source.clone() {
+        if let Some(source) = self.source.clone().filter(|s| self.remembers_choices(s)) {
             tracing::debug!(?saved, "subtitle choice remembered");
             self.recent.set_subtitles(&source, saved);
             self.save_session();
@@ -7284,6 +7293,13 @@ impl PlayerView {
         !self.config.privacy.excludes(source, name)
     }
 
+    /// The tracks chosen for `source` may be kept with its recent entry
+    /// (Settings → Privacy: recent items saved, and it isn't one never to
+    /// remember).
+    fn remembers_choices(&self, source: &Path) -> bool {
+        self.config.privacy.save_recent && self.remembers(source)
+    }
+
     /// Drop `source` from the recent list and the "Restart playback"
     /// session.
     fn forget_history_of(&mut self, source: &Path) {
@@ -10964,6 +10980,8 @@ impl Render for PlayerView {
                         current_playlist: self.playlist.as_ref().map(|p| p.playlist),
                         angles: self.playlist.as_ref().map_or(1, |p| p.angle_count),
                         angle: self.nav.angle.unwrap_or(0),
+                        audio: self.audio_choices(),
+                        subtitles: self.subtitle_choices(),
                     },
                     at,
                     cx,
