@@ -228,10 +228,12 @@ pub(super) fn autocomplete(
                     .py_1p5()
                     .rounded_md()
                     .cursor_pointer()
-                    .truncate()
+                    // Rows keep their height: the list scrolls instead of
+                    // squeezing them (a clipped flex item may shrink to nothing).
+                    .flex_none()
                     .when(row == state.highlighted, |d| d.bg(colors().hover))
                     .hover(|s| s.bg(colors().hover))
-                    .child(label)
+                    .child(div().truncate().child(label))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _, window, cx| {

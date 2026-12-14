@@ -8945,6 +8945,7 @@ impl PlayerView {
         on_disk.interface = self.config.interface.clone();
         on_disk.video = self.config.video.clone();
         on_disk.player = self.config.player.clone();
+        on_disk.subtitles = self.config.subtitles.clone();
         on_disk.audio = self.config.audio.clone();
         // The Music tab's view, layout and sorting.
         on_disk.music = self.config.music.clone();
