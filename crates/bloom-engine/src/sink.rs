@@ -61,6 +61,13 @@ pub trait StreamSink: Send + 'static {
     /// Pause or resume presentation (audio and video hold their position).
     fn set_paused(&mut self, _paused: bool) {}
 
+    /// Play at `speed` (1.0: normal), from now on.
+    fn set_speed(&mut self, _speed: f32) {}
+
+    /// Play files backwards (the picture only), from the next
+    /// [`seek_file`](Self::seek_file).
+    fn set_reverse(&mut self, _reverse: bool) {}
+
     /// Freeze on the current frame (still) or resume.
     fn set_still(&mut self, _still: bool) {}
 

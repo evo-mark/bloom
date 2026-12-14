@@ -193,6 +193,11 @@ pub enum Command {
         gain: f32,
         offset_ms: i64,
     },
+    /// Play at this speed (1.0: normal), keeping the sound's pitch.
+    SetSpeed(f32),
+    /// Play a file backwards (the picture only), or forwards again; a
+    /// disc only plays forwards.
+    SetReverse(bool),
     /// Seek within the current playlist.
     Seek(Duration),
     NextChapter,
@@ -211,6 +216,8 @@ impl Command {
                 | Command::ListTitles
                 | Command::SetVolume(_)
                 | Command::SetAudioDevice(_)
+                | Command::SetSpeed(_)
+                | Command::SetReverse(_)
         )
     }
 }
@@ -572,6 +579,11 @@ fn run(
                     sink.set_volume(gain);
                     continue;
                 }
+                Command::SetSpeed(speed) => {
+                    sink.set_speed(speed);
+                    continue;
+                }
+                Command::SetReverse(_) => continue,
                 Command::SetAudioDevice(device) => {
                     sink.set_audio_device(device);
                     continue;
@@ -1124,6 +1136,8 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
         // Handled in the main loop (they need its state).
         Command::SetPaused(_)
         | Command::SetVolume(_)
+        | Command::SetSpeed(_)
+        | Command::SetReverse(_)
         | Command::SetAudioDevice(_)
         | Command::SelectSubtitle(_)
         | Command::SelectAudio(_)

@@ -363,8 +363,34 @@ keys.page_up:
 keys.page_down:
   en-GB: "Page Down"
 
+media.playback:
+  en-GB: "Playback"
 media.video:
   en-GB: "Video"
+media.reverse:
+  en-GB: "Reverse"
+media.reverse_note:
+  en-GB: "Play the picture backwards, without sound"
+media.reverse_files_only:
+  en-GB: "Only for video files, not discs"
+media.sleep_timer:
+  en-GB: "Sleep Timer"
+media.sleep_note:
+  en-GB: "Fade out and stop after a while"
+media.sleep_left:
+  en-GB: "Stops in %{time}"
+media.sleep_minutes:
+  en-GB: "%{n} minutes"
+media.sleep_hour:
+  en-GB: "1 hour"
+media.sleep_hours:
+  en-GB: "%{n} hours"
+media.sleep_hours_minutes:
+  en-GB: "%{h} h %{m} min"
+media.speed:
+  en-GB: "Speed"
+media.speed_normal:
+  en-GB: "Normal"
 media.audio:
   en-GB: "Audio"
 media.subtitles:
@@ -1311,6 +1337,8 @@ shortcut.fullscreen:
   en-GB: "Toggle fullscreen"
 shortcut.cycle_subtitles:
   en-GB: "Next subtitles"
+shortcut.cycle_audio:
+  en-GB: "Next audio track"
 shortcut.screenshot:
   en-GB: "Take screenshot"
 shortcut.quit:
@@ -1390,6 +1418,40 @@ settings.token_help.copy:
   en-GB: "Copy the user token and paste it into the field above."
 settings.token_help.reset:
   en-GB: "You can also reset your token with the \"Reset token\" button on the settings page. Bloom will then need the new one."
+settings.listenbrainz_rejected:
+  en-GB: "ListenBrainz didn't accept this token. Check it matches the one on your ListenBrainz settings page."
+settings.librefm:
+  en-GB: "Libre.fm"
+settings.librefm.account:
+  en-GB: "Account"
+settings.librefm.account_info:
+  en-GB: "Connect your Libre.fm account to scrobble what you play to it. Libre.fm's site opens so you can sign in and allow Bloom; Bloom never sees your password. You can take Bloom's access away again on Libre.fm."
+settings.librefm.not_connected:
+  en-GB: "Not connected"
+settings.librefm.unavailable:
+  en-GB: "Not available in this build of Bloom"
+settings.librefm.connect:
+  en-GB: "Connect"
+settings.librefm.connecting:
+  en-GB: "Connecting…"
+settings.librefm.waiting:
+  en-GB: "Waiting for you to allow Bloom on Libre.fm…"
+settings.librefm.open_again:
+  en-GB: "Open the Libre.fm page again"
+settings.librefm.connected_as:
+  en-GB: "Connected as %{user}"
+settings.librefm.disconnect:
+  en-GB: "Disconnect"
+settings.librefm.reconnect:
+  en-GB: "Connect again"
+settings.librefm.rejected:
+  en-GB: "Libre.fm no longer accepts Bloom's connection. Connect again to carry on scrobbling."
+settings.librefm.failed:
+  en-GB: "Couldn't connect to Libre.fm: %{error}"
+settings.librefm.timed_out:
+  en-GB: "Bloom wasn't allowed in time. Press Connect to try again."
+settings.librefm.scrobble_info:
+  en-GB: "Send what you play to your Libre.fm profile as scrobbles, so it shows up in your listening history and statistics."
 settings.decryption:
   en-GB: "Decryption"
 settings.history:
@@ -1755,6 +1817,10 @@ toast.subtitles_off:
   en-GB: "Subtitles off"
 toast.no_subtitles:
   en-GB: "No subtitles"
+toast.audio:
+  en-GB: "Audio: %{name}"
+toast.no_other_audio:
+  en-GB: "No other audio tracks"
 toast.paused:
   en-GB: "Paused"
 toast.playing:

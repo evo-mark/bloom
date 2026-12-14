@@ -46,10 +46,21 @@ The **Window** settings (keep on top, filename in title, remember size and posit
 
 ### Integrations
 
+Bloom can [scrobble](./music#scrobbling) what you play to ListenBrainz and Libre.fm.
+
+**ListenBrainz**
+
 | Setting | What it does |
 |---|---|
 | **Enable scrobbling** | Send what you play to your [ListenBrainz](https://listenbrainz.org) profile, so it shows in your listening history and statistics. |
 | **User token** | Your private ListenBrainz key. **How to get your user token** explains where to find it. Keep it secret: anyone with it can add listens as you. It's stored in Bloom's settings file, readable only by you. |
+
+**Libre.fm**
+
+| Setting | What it does |
+|---|---|
+| **Account** | **Connect** opens Libre.fm's site so you can sign in and allow Bloom. Bloom never sees your password. Once you're connected it shows your user name. **Disconnect** forgets the account. If Libre.fm stops accepting Bloom's connection (for example, you took its access away), **Connect again** fixes it. |
+| **Enable scrobbling** | Send what you play to your [Libre.fm](https://libre.fm) profile. Shown once you're connected, and switched on when you connect. |
 
 ### Controls
 

@@ -73,6 +73,7 @@ actions!(
         TogglePause,
         TakeScreenshot,
         CycleSubtitles,
+        CycleAudio,
         ToggleFullscreen,
         NextChapter,
         PreviousChapter,

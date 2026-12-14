@@ -57,9 +57,14 @@ With **Minimise to tray on close** on (Settings → App → Interface), the musi
 
 Bloom keeps count of how often you've played each song, and when you last did. A play counts once you've listened to half the song or four minutes of it, whichever comes first. Skipping ahead doesn't count as listening, and songs of 30 seconds or less are never counted. Counts belong to the song (its artist, album and title), not the file, so they're kept if you move, rename or re-encode your music. Nothing is counted while Settings → Privacy → **Save recently played items** is off, and **Clear history now** resets the counts. To reset one song's count, right-click it and choose **Reset play history**.
 
-### ListenBrainz
+### Scrobbling
 
-Bloom can send what you play to your [ListenBrainz](https://listenbrainz.org) profile, so it shows in your listening history and statistics. In **Settings → App → Integrations**, paste your ListenBrainz user token and switch on **Enable scrobbling**. **How to get your user token** there explains where to find it.
+Bloom can send what you play to [ListenBrainz](https://listenbrainz.org) and [Libre.fm](https://libre.fm), so it shows in your listening history and statistics there. Each song is sent as it starts ("now playing") and again once it counts as a play, using the same rule as play counts. Bloom sends the song's own artist, its title, album, album artist, track number and length. Songs matching Settings → Privacy → **Never remember items matching** are never sent.
+
+If a service can't be reached (for example, you're offline), Bloom keeps the plays and sends them later, even after a restart. Turning a service's scrobbling off forgets any plays still waiting for it.
+
+- **ListenBrainz:** in **Settings → App → Integrations**, paste your ListenBrainz user token and switch on **Enable scrobbling**. **How to get your user token** there explains where to find it.
+- **Libre.fm:** in **Settings → App → Integrations**, press **Connect**. Libre.fm's site opens in your browser. Sign in and allow Bloom, and Bloom connects within a few seconds. Bloom never sees your password. **Disconnect** forgets the account. To take Bloom's access away completely, do it from your settings on Libre.fm.
 
 ## Editing tags
 

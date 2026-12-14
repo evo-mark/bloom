@@ -397,12 +397,19 @@ pub struct Listening {
     last: Option<Duration>,
     heard: Duration,
     counted: bool,
+    /// When it was first seen playing (what scrobbles are timed by).
+    began: Option<SystemTime>,
 }
 
 impl Listening {
     /// The song's at `position`. True the once it's been heard long
     /// enough to count as a play.
     pub fn at(&mut self, position: Duration, length: Option<Duration>) -> bool {
+        self.began.get_or_insert_with(|| {
+            SystemTime::now()
+                .checked_sub(position)
+                .unwrap_or(UNIX_EPOCH)
+        });
         if let Some(last) = self.last.replace(position)
             && position > last
             && position - last <= MOST_PER_STEP
@@ -414,6 +421,11 @@ impl Listening {
         }
         self.counted = true;
         true
+    }
+
+    /// When the song started playing this time.
+    pub fn began(&self) -> Option<SystemTime> {
+        self.began
     }
 }
 

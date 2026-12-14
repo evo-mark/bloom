@@ -21,7 +21,15 @@ use crate::hdr::{
 use crate::hw;
 use crate::input::Generation;
 
-pub(crate) type FrameTx = SyncSender<(u64, VideoFrame)>;
+/// What the video thread hands the presenter.
+pub(crate) enum Out {
+    Frame(VideoFrame),
+    /// Playing backwards: a stretch's frames have all been sent (in order),
+    /// to be shown last first.
+    StretchEnd,
+}
+
+pub(crate) type FrameTx = SyncSender<(u64, Out)>;
 
 pub(crate) fn run(
     packets: Receiver<Msg<decoder::Video>>,
@@ -32,6 +40,8 @@ pub(crate) fn run(
     let mut current: Option<(u64, decoder::Video, Rational)> = None;
     // Frames before this (90 kHz) are discarded: see `Msg::Start`.
     let mut from = crate::decode::NO_SKIP;
+    // Playing backwards: frames from this (90 kHz) on aren't this stretch's.
+    let mut until = None;
     let mut converter = Converter::new(control);
     let mut decoded = ffmpeg::frame::Video::empty();
     let mut ready = Vec::new();
@@ -50,8 +60,10 @@ pub(crate) fn run(
                 decoder,
                 time_base,
                 from: skip,
+                until: end,
             } => {
                 from = skip;
+                until = end;
                 current = Some((generation, decoder, time_base));
                 reported = false;
                 deint = Deint::default();
@@ -60,6 +72,24 @@ pub(crate) fn run(
             Msg::Stop => {
                 current = None;
                 deint = Deint::default();
+                continue;
+            }
+            Msg::Restart {
+                generation,
+                from: skip,
+                until: end,
+            } => {
+                if let Some((active, decoder, _)) = current.as_mut()
+                    && *active == generation
+                {
+                    decoder.flush();
+                    // Earlier frames than it last had: libplacebo would hold them
+                    // as yet to come.
+                    converter.restart();
+                    from = skip;
+                    until = end;
+                    deint = Deint::default();
+                }
                 continue;
             }
             Msg::Packet { generation, packet } => (generation, Some(packet)),
@@ -89,6 +119,9 @@ pub(crate) fn run(
             if pts < from {
                 continue; // before where a seek was asked to go
             }
+            if until.is_some_and(|until| pts >= until) {
+                continue; // the next stretch back's: already shown
+            }
             let rate = decoder.frame_rate().filter(|r| r.numerator() > 0);
             let on_gpu = hw::is_hw_frame(&decoded);
             if !reported {
@@ -117,7 +150,10 @@ pub(crate) fn run(
             }
             for mut frame in ready.drain(..) {
                 frame.aspect = aspect;
-                if frames.send((generation, frame)).is_err() {
+                if until.is_some_and(|until| frame.pts >= until) {
+                    continue;
+                }
+                if frames.send((generation, Out::Frame(frame))).is_err() {
                     return; // presenter gone: shutting down
                 }
             }
@@ -136,11 +172,20 @@ pub(crate) fn run(
                 }
             }
             fields.clear();
+            if until.is_some() {
+                converter.finish(&mut ready);
+            }
             for mut frame in ready.drain(..) {
                 frame.aspect = aspect;
-                if frames.send((generation, frame)).is_err() {
+                if until.is_some_and(|until| frame.pts >= until) {
+                    continue;
+                }
+                if frames.send((generation, Out::Frame(frame))).is_err() {
                     return;
                 }
+            }
+            if until.is_some() && frames.send((generation, Out::StretchEnd)).is_err() {
+                return;
             }
         }
     }
@@ -228,7 +273,7 @@ impl Deint {
 
 /// The size to show a `size` frame at within `target` (device pixels):
 /// scaled down to fit, keeping its shape, unless that would save little.
-fn fit(size: (u32, u32), target: Option<(u32, u32)>) -> (u32, u32) {
+pub(crate) fn fit(size: (u32, u32), target: Option<(u32, u32)>) -> (u32, u32) {
     let Some((tw, th)) = target else { return size };
     let (w, h) = size;
     let scale = (f64::from(tw) / f64::from(w)).min(f64::from(th) / f64::from(h));
@@ -327,6 +372,26 @@ impl Converter {
             dovi_seen: false,
             out: ffmpeg::frame::Video::empty(),
         }
+    }
+
+    /// A stretch played backwards has ended: the frame libplacebo holds
+    /// back is wanted now (the conversion's started afresh for the next).
+    fn finish(&mut self, frames: &mut Vec<VideoFrame>) {
+        if let Some(ConvertPath::Gpu(graph)) = &mut self.path {
+            let mut out = Vec::new();
+            if let Err(e) = graph.flush(&mut out) {
+                tracing::debug!(error = %e, "libplacebo flush");
+            }
+            frames.extend(out.iter().map(|(pts, f)| packed(f, *pts)));
+        }
+        self.restart();
+    }
+
+    /// Start the conversion afresh (playing backwards, each stretch comes
+    /// before the last).
+    fn restart(&mut self) {
+        self.path = None;
+        self.key = None;
     }
 
     /// Convert `src` (decoded in `generation`), adding finished frames to

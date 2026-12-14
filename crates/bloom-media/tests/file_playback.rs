@@ -254,3 +254,117 @@ fn real_subtitles() {
     }
     assert!(events.len() > 1, "cues were read");
 }
+
+#[test]
+fn plays_faster_and_backwards() {
+    let dir = std::env::temp_dir().join(format!("bloom-rate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(film) = make_film(&dir) else {
+        eprintln!("no ffmpeg command: skipped");
+        return;
+    };
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let control = VideoControl::new(ToneMapping::default(), false);
+    let mut sink = FfmpegSink::new(None, control, {
+        let frames = frames.clone();
+        move |f| frames.lock().unwrap().push(f.pts)
+    })
+    .unwrap();
+    sink.set_volume(0.0);
+    let info = sink.open_file(&film, Duration::ZERO).unwrap();
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("frames", &|| frames.lock().unwrap().len() >= 5);
+
+    // Twice as fast: two seconds of film a second.
+    sink.set_speed(2.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let (before, at) = (sink.pts().unwrap(), Instant::now());
+    std::thread::sleep(Duration::from_millis(1000));
+    let rate = (sink.pts().unwrap() - before) as f64 / 90_000.0 / at.elapsed().as_secs_f64();
+    assert!((1.6..=2.4).contains(&rate), "played at {rate}×");
+
+    // Backwards from 5 s, at normal speed, to the start (from the one key
+    // frame each time: the slowest case).
+    sink.set_speed(1.0);
+    sink.set_reverse(true);
+    frames.lock().unwrap().clear();
+    sink.seek_file(Duration::from_secs(5));
+    wait_for("frames going backwards", &|| {
+        frames.lock().unwrap().len() >= 10
+    });
+    let start = Instant::now();
+    wait_for("the start", &|| {
+        frames
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|&p| p - info.start_pts < 9_000)
+    });
+    let shown = frames.lock().unwrap().clone();
+    let first = shown[0] - info.start_pts;
+    assert!(
+        (4 * 90_000..=5 * 90_000).contains(&first),
+        "first frame at {first}"
+    );
+    assert!(
+        shown.windows(2).all(|w| w[1] < w[0]),
+        "not all backwards: {shown:?}"
+    );
+    // 5 s of 25 fps, about as long as it takes going forwards.
+    assert!(shown.len() >= 100, "only {} frames", shown.len());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "took {took:?}");
+    // It stays at the start, rather than ending.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sink.file_ended());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How smoothly a real file plays backwards:
+/// `BLOOM_REVERSE_FILE=film.mkv cargo test -p bloom-media --release --test file_playback reverse_rate -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn reverse_rate() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    let Some(film) = std::env::var_os("BLOOM_REVERSE_FILE") else {
+        return;
+    };
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let control = VideoControl::new(
+        ToneMapping::default(),
+        std::env::var_os("BLOOM_NO_HW").is_none(),
+    );
+    if std::env::var_os("BLOOM_FULL").is_none() {
+        control.set_output_size(Some((1920, 1080)));
+    }
+    let mut sink = FfmpegSink::new(None, control, {
+        let frames = frames.clone();
+        move |f| frames.lock().unwrap().push(f.pts)
+    })
+    .unwrap();
+    sink.set_volume(0.0);
+    sink.set_reverse(true);
+    sink.open_file(Path::new(&film), Duration::from_secs(600))
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let (before, at) = (frames.lock().unwrap().len(), Instant::now());
+    let pts = frames.lock().unwrap().last().copied();
+    std::thread::sleep(Duration::from_secs(8));
+    let shown = frames.lock().unwrap().len() - before;
+    let went = pts
+        .zip(frames.lock().unwrap().last().copied())
+        .map(|(a, b)| (a - b) as f64 / 90_000.0);
+    println!(
+        "{:.1} frames/s backwards, {went:?} s of film in {:.1} s",
+        shown as f64 / at.elapsed().as_secs_f64(),
+        at.elapsed().as_secs_f64()
+    );
+}

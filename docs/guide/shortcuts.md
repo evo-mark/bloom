@@ -31,6 +31,7 @@ When you use one of these, a note in the top-right corner briefly shows what it 
 | <kbd>Page Up</kbd> | Previous chapter |
 | <kbd>Page Down</kbd> | Next chapter |
 | <kbd>S</kbd> | Next subtitles: each track in turn, a subtitle file if you've added one, then off (the note names the one chosen) |
+| <kbd>L</kbd> | Next audio track, round to the first after the last (the note names the one chosen) |
 | <kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Micro skip back or forward (3 seconds) |
 | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Short skip back or forward (10 seconds) |
 | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Medium skip back or forward (1 minute) |

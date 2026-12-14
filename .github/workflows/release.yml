@@ -68,6 +68,11 @@ jobs:
       TAG: ${{ needs.tag.outputs.new_tag }}
       # linuxdeploy is itself an AppImage, and the runner has no FUSE.
       APPIMAGE_EXTRACT_AND_RUN: 1
+      # API credentials built in (see secrets.env.example); the build fails
+      # without them rather than releasing a Bloom that lacks them.
+      BLOOM_REQUIRE_SECRETS: 1
+      BLOOM_LIBREFM_API_KEY: ${{ secrets.BLOOM_LIBREFM_API_KEY }}
+      BLOOM_LIBREFM_SECRET: ${{ secrets.BLOOM_LIBREFM_SECRET }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -194,6 +199,11 @@ jobs:
     container: ${{ matrix.distro.image }}
     env:
       TAG: ${{ needs.tag.outputs.new_tag }}
+      # API credentials built in (see secrets.env.example); the build fails
+      # without them rather than releasing a Bloom that lacks them.
+      BLOOM_REQUIRE_SECRETS: 1
+      BLOOM_LIBREFM_API_KEY: ${{ secrets.BLOOM_LIBREFM_API_KEY }}
+      BLOOM_LIBREFM_SECRET: ${{ secrets.BLOOM_LIBREFM_SECRET }}
     steps:
       - uses: actions/checkout@v4
         with:

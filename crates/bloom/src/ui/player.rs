@@ -47,8 +47,8 @@ use super::image_cache::Pictures;
 use super::inertia::{Inertia, Scrollers};
 use super::key_toast::{self, KeyToast};
 use super::media_menu::{
-    AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, SecondaryView, SubtitleChoice,
-    SubtitlePick, language_name,
+    self, AudioChoice, MediaAnchor, MediaMenuModel, MediaTab, PlaybackView, SecondaryView,
+    SubtitleChoice, SubtitlePick, language_name,
 };
 use super::music::{self, SearchBox};
 use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
@@ -65,8 +65,8 @@ use super::quick_menu::{self, QuickMenu};
 use super::recent::{self, RecentModel, RecentTab, SongItem, VideoArt, VideoItem};
 use super::resume_prompt;
 use super::settings::{
-    self, IntegrationsState, KeySection, KeysState, PrivacyState, SettingsPage, SkipEdit,
-    SkipFields, SkipLength,
+    self, IntegrationsState, KeySection, KeysState, LibreFmLink, PrivacyState, SettingsPage,
+    SkipEdit, SkipFields, SkipLength,
 };
 use super::shortcut_editor::{self, ShortcutEditor};
 use super::shortcuts;
@@ -114,6 +114,7 @@ use crate::playlists::{self, PlaylistKind, Playlists};
 use crate::queues::{self, SavedQueues, SavedSong, SavedVideo};
 use crate::regions::DiscRegions;
 use crate::screenshot;
+use crate::scrobble::{self, Scrobbler};
 use crate::session::Session;
 use crate::subtitles::ExternalSubtitles;
 use crate::tags::{self, Field, TagError, Tags};
@@ -326,8 +327,13 @@ pub struct PlayerView {
     /// Settings → Subtitles → "Font".
     pub(super) subtitle_font: AutocompleteState,
     /// Settings → Audio: the folder field and the audio found.
-    /// Settings → Integrations: the ListenBrainz token field.
+    /// Settings → Integrations: the ListenBrainz token field and the
+    /// Libre.fm sign-in.
     integrations: IntegrationsState,
+    /// Signing in to Libre.fm (dropped to give up).
+    _librefm_link: Option<Task<()>>,
+    /// Sends what's played to ListenBrainz and Libre.fm.
+    scrobbler: Scrobbler,
     /// Settings → Controls: the skip length fields.
     skip_fields: SkipFields,
     /// "Edit Keyboard Shortcuts", while open.
@@ -467,6 +473,18 @@ pub struct PlayerView {
     _notice_timer: Option<Task<()>>,
     /// Dragging the volume slider.
     volume_drag: bool,
+    /// How fast playback goes (1.0: normal): the Playback tab's Speed. Kept
+    /// from one video to the next.
+    speed: f32,
+    speed_drag: bool,
+    speed_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// The file's playing backwards.
+    reverse: bool,
+    /// The sleep timer, if it's set; its ticks stop when this moves on.
+    sleep: Option<SleepTimer>,
+    sleep_generation: u64,
+    /// How far (1 down to 0) the sleep timer has faded the sound out.
+    sleep_fade: f32,
     /// Disc subtitle streams of what's playing.
     streams: Streams,
     /// A loaded external subtitle file, and whether it's the one shown.
@@ -537,6 +555,8 @@ pub struct PlayerView {
     /// next press goes on from there (the engine confirms later), and the
     /// toast names it.
     cycled_subtitles: Option<(SubtitlePick, SharedString, Instant)>,
+    /// What Next Audio chose, and when (for its toast).
+    cycled_audio: Option<(SharedString, Instant)>,
     _keystrokes: Subscription,
     /// Media keys, the panel's media controls, keeping the screen on.
     desktop: Desktop,
@@ -851,7 +871,10 @@ impl PlayerView {
             .unwrap_or_default();
         let disc_regions_path = DiscRegions::default_path();
         let play_stats_path = PlayStats::default_path();
+        let scrobbler = Scrobbler::start(scrobble::Accounts::from_config(&config));
         Self {
+            scrobbler,
+            _librefm_link: None,
             config,
             config_path,
             session_path,
@@ -904,6 +927,7 @@ impl PlayerView {
             integrations: IntegrationsState {
                 token_focus: cx.focus_handle(),
                 show_token: false,
+                librefm: LibreFmLink::Idle,
             },
             skip_fields: SkipFields {
                 focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -988,6 +1012,13 @@ impl PlayerView {
             notice: None,
             _notice_timer: None,
             volume_drag: false,
+            speed: 1.0,
+            speed_drag: false,
+            speed_bounds: Rc::default(),
+            reverse: false,
+            sleep: None,
+            sleep_generation: 0,
+            sleep_fade: 1.0,
             streams: Streams::default(),
             external_subs: None,
             external_active: false,
@@ -1021,6 +1052,7 @@ impl PlayerView {
             key_toast: None,
             _key_toast_timer: None,
             cycled_subtitles: None,
+            cycled_audio: None,
             _keystrokes,
             desktop,
             _media_commands,
@@ -1136,7 +1168,7 @@ impl PlayerView {
             },
         ) {
             Ok(mut sink) => {
-                sink.set_volume(self.config.audio.gain());
+                sink.set_volume(self.gain());
                 let (subs_tx, subs_rx) = async_channel::unbounded::<SubtitleEvent>();
                 sink.on_subtitles(move |event| {
                     let _ = subs_tx.try_send(event);
@@ -1169,7 +1201,13 @@ impl PlayerView {
         match Engine::start(engine_config, sink, move |ev| {
             let _ = tx.try_send(ev);
         }) {
-            Ok(engine) => self.engine = Some(engine),
+            Ok(engine) => {
+                // The speed carries on into the next video; backwards doesn't.
+                if self.speed != 1.0 {
+                    engine.send(Command::SetSpeed(self.speed));
+                }
+                self.engine = Some(engine);
+            }
             Err(e) => {
                 self.error = Some(t!("error.playback_thread", error = e).into());
                 cx.notify();
@@ -2605,7 +2643,7 @@ impl PlayerView {
         let request = self.song_request;
         let path = track.path.clone();
         let device = self.config.audio.device.clone();
-        let gain = self.config.audio.gain();
+        let gain = self.gain();
         let normalise = self.config.audio.normalise;
         let opening = cx.background_executor().spawn(async move {
             let paused = paused_at.is_some();
@@ -2642,6 +2680,7 @@ impl PlayerView {
                         view.publish_to_desktop();
                         if paused_at.is_none() {
                             view.notify_song();
+                            view.announce_song();
                         }
                         view.queues_changed(cx);
                     }
@@ -2869,7 +2908,7 @@ impl PlayerView {
                 cx.background_executor().timer(FADE / STEPS).await;
                 let fading = this
                     .update(cx, |view, _| {
-                        let gain = view.config.audio.gain();
+                        let gain = view.gain();
                         match &view.song {
                             // Paused (or stopped) meanwhile: no need.
                             Some(song) if !song.player.paused() => {
@@ -2901,7 +2940,7 @@ impl PlayerView {
             let _ = this.update(cx, |view, _| {
                 view.fade = None;
                 if let Some(song) = &view.song {
-                    song.player.set_volume(view.config.audio.gain());
+                    song.player.set_volume(view.gain());
                 }
             });
         }));
@@ -2969,6 +3008,7 @@ impl PlayerView {
         self.measure_waveform(cx);
         self.publish_to_desktop();
         self.notify_song();
+        self.announce_song();
         self.queues_changed(cx);
         cx.notify();
     }
@@ -2995,6 +3035,7 @@ impl PlayerView {
                         .listening
                         .at(song.player.position(), song.player.duration());
                     if heard {
+                        view.scrobble_play();
                         view.count_play(cx);
                     }
                     let Some(song) = &view.song else {
@@ -3031,6 +3072,61 @@ impl PlayerView {
         };
         let pixels_per_sec = self.bar_width() / length.as_secs_f32().max(1.0);
         Duration::from_secs_f32(0.25 / pixels_per_sec).clamp(SONG_FRAME, SONG_TICK)
+    }
+
+    /// The song playing, as scrobbled: by its own artist (else its
+    /// album's), unless it's never to be remembered (Settings → Privacy →
+    /// "Never remember items matching") or its tags don't say enough.
+    fn scrobble_track(&self) -> Option<scrobble::Track> {
+        let song = self.song.as_ref()?;
+        if self
+            .config
+            .privacy
+            .excludes(&song.track.path, Some(&song.track.title))
+        {
+            return None;
+        }
+        let album_artist = Some(song.artist.clone()).filter(|a| !a.trim().is_empty());
+        let artist = song
+            .track
+            .artist
+            .clone()
+            .filter(|a| !a.trim().is_empty())
+            .or_else(|| album_artist.clone())?;
+        let track = scrobble::Track {
+            album_artist: album_artist.filter(|a| *a != artist),
+            artist,
+            title: song.track.title.clone(),
+            album: song.album.clone(),
+            number: song.track.number,
+            duration: song.track.duration_ms / 1000,
+            started: scrobble::unix_time(
+                song.listening
+                    .began()
+                    .unwrap_or_else(std::time::SystemTime::now),
+            ),
+        };
+        track.is_complete().then_some(track)
+    }
+
+    /// Tell the scrobbling services what's started playing.
+    fn announce_song(&self) {
+        if let Some(track) = self.scrobble_track() {
+            self.scrobbler.now_playing(track);
+        }
+    }
+
+    /// The song's been heard long enough to count: scrobble it.
+    fn scrobble_play(&self) {
+        if let Some(track) = self.scrobble_track() {
+            self.scrobbler.played(track);
+        }
+    }
+
+    /// Who to scrobble as, after the settings change.
+    fn sync_scrobbler(&self) {
+        self.scrobbler
+            .set_accounts(scrobble::Accounts::from_config(&self.config));
     }
 
     /// The song's been listened to long enough to count as a play: add it
@@ -3152,6 +3248,7 @@ impl PlayerView {
             volume_bounds: self.volume_bounds.clone(),
             subtitles_on: false,
             secondary_on: false,
+            playback_on: false,
             media_menu: None,
             queued: self.queue_len(),
             queue: self.queue_model(),
@@ -3480,9 +3577,9 @@ impl PlayerView {
 
     fn apply_volume(&mut self, cx: &mut Context<Self>) {
         if let Some(song) = &self.song {
-            song.player.set_volume(self.config.audio.gain());
+            song.player.set_volume(self.gain());
         }
-        self.send(Command::SetVolume(self.config.audio.gain()));
+        self.send(Command::SetVolume(self.gain()));
         self.publish_to_desktop();
         self.controls_activity(cx);
         cx.notify();
@@ -3551,6 +3648,7 @@ impl PlayerView {
         });
         MediaMenuModel {
             tab,
+            playback: self.playback_view(),
             transition: self.media_transition.filter(|(from, _)| *from != tab),
             video,
             audio,
@@ -3726,10 +3824,178 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// The output volume: the chosen one, faded by the sleep timer.
+    fn gain(&self) -> f32 {
+        self.config.audio.gain() * self.sleep_fade
+    }
+
+    /// The Playback tab's Speed: play at `speed` (snapped to steps).
+    pub(super) fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        let speed = snap_speed(speed);
+        if speed != self.speed {
+            // Where it is now, at the old speed: the new one runs from here.
+            self.clock = self.playback_time().map(|t| (t, Instant::now()));
+            self.speed = speed;
+            self.send_engine(Command::SetSpeed(speed));
+        }
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    pub(super) fn begin_speed_drag(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.speed_drag = true;
+        self.drag_speed(pos, cx);
+    }
+
+    fn drag_speed(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(b) = self.speed_bounds.get() else {
+            return;
+        };
+        let width = f32::from(b.size.width).max(1.0);
+        let fraction = (f32::from(pos.x - b.origin.x) / width).clamp(0.0, 1.0);
+        self.set_speed(media_menu::speed_at(fraction), cx);
+    }
+
+    fn end_speed_drag(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.speed_drag) {
+            cx.notify();
+        }
+    }
+
+    /// Reverse can be turned on: a file's playing (a disc's read forwards,
+    /// through its menus).
+    fn can_reverse(&self) -> bool {
+        self.song.is_none() && self.playing_file() && self.engine.is_some()
+    }
+
+    /// The Playback tab's Reverse.
+    pub(super) fn set_reverse(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.reverse || (on && !self.can_reverse()) {
+            return;
+        }
+        self.clock = self.playback_time().map(|t| (t, Instant::now()));
+        self.reverse = on;
+        self.send_engine(Command::SetReverse(on));
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
+    /// Playing backwards has reached the start: stop there, paused, ready
+    /// to play forwards.
+    fn watch_for_reverse_start(&mut self, p: PlaybackPosition) {
+        if self.reverse && p.time < REVERSE_START {
+            tracing::info!("played back to the start");
+            self.reverse = false;
+            self.send_engine(Command::SetReverse(false));
+            self.send_engine(Command::SetPaused(true));
+        }
+    }
+
+    /// The Playback tab's Sleep Timer: stop playback after `minutes`
+    /// (fading out first), or never (`None`).
+    pub(super) fn set_sleep_timer(&mut self, minutes: Option<u32>, cx: &mut Context<Self>) {
+        self.sleep_generation += 1;
+        self.sleep = minutes.map(|minutes| SleepTimer {
+            minutes,
+            ends: Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
+        });
+        if self.sleep_fade < 1.0 {
+            self.sleep_fade = 1.0;
+            self.restore_volume();
+        }
+        if self.sleep.is_some() {
+            let generation = self.sleep_generation;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(SLEEP_TICK).await;
+                    let going = this
+                        .update(cx, |view, cx| view.sleep_tick(generation, cx))
+                        .unwrap_or(false);
+                    if !going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// The sleep timer's tick: fade out over its last moments, then stop.
+    /// False once it's done with (or replaced).
+    fn sleep_tick(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        if generation != self.sleep_generation {
+            return false;
+        }
+        let Some(timer) = self.sleep else {
+            return false;
+        };
+        let left = timer.ends.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            tracing::info!(minutes = timer.minutes, "sleep timer: stopping");
+            self.sleep = None;
+            self.sleep_generation += 1;
+            if self.source.is_some() || self.song.is_some() {
+                self.stop_by_user(cx);
+            }
+            // Back to the chosen volume for whatever plays next.
+            self.sleep_fade = 1.0;
+            self.restore_volume();
+            cx.notify();
+            return false;
+        }
+        let fade = (left.as_secs_f32() / SLEEP_FADE.as_secs_f32()).min(1.0);
+        if (fade - self.sleep_fade).abs() > f32::EPSILON {
+            self.sleep_fade = fade;
+            self.restore_volume();
+        }
+        // The time left shows in the Playback tab.
+        if self
+            .media_menu
+            .is_some_and(|(_, tab)| tab == MediaTab::Playback)
+        {
+            cx.notify();
+        }
+        true
+    }
+
+    /// Put the output at [`Self::gain`] (not as a change of the volume
+    /// setting: nothing's saved or shown).
+    fn restore_volume(&self) {
+        if let Some(song) = &self.song {
+            song.player.set_volume(self.gain());
+        }
+        self.send_engine(Command::SetVolume(self.gain()));
+    }
+
+    /// What the Playback tab shows.
+    fn playback_view(&self) -> PlaybackView {
+        PlaybackView {
+            reverse: self.reverse,
+            can_reverse: self.can_reverse(),
+            speed: self.speed,
+            speed_dragging: self.speed_drag,
+            speed_bounds: self.speed_bounds.clone(),
+            sleep: self.sleep.map(|s| s.minutes),
+            sleep_left: self
+                .sleep
+                .map(|s| s.ends.saturating_duration_since(Instant::now())),
+            sleep_open: self.open_select == Some(media_menu::SLEEP_SELECT),
+        }
+    }
+
     /// Playback time now, interpolated between engine position updates.
     fn playback_time(&self) -> Option<Duration> {
         let (t, at) = self.clock?;
-        Some(if self.paused { t } else { t + at.elapsed() })
+        if self.paused {
+            return Some(t);
+        }
+        let passed = at.elapsed().mul_f32(self.speed);
+        Some(if self.reverse {
+            t.saturating_sub(passed)
+        } else {
+            t + passed
+        })
     }
 
     /// Open the media popover from `anchor` on `tab`, or close it if it's
@@ -3766,6 +4032,9 @@ impl PlayerView {
 
     pub(super) fn close_media_menu(&mut self, cx: &mut Context<Self>) {
         self.media_menu = None;
+        if self.open_select == Some(media_menu::SLEEP_SELECT) {
+            self.open_select = None;
+        }
         self.controls.pinned = false;
         self.controls_activity(cx);
         cx.notify();
@@ -3856,6 +4125,33 @@ impl PlayerView {
             self.remember_subtitles(saved);
         }
         cx.notify();
+    }
+
+    /// The Next Audio shortcut: the next audio track, round again after
+    /// the last.
+    fn cycle_audio(&mut self, cx: &mut Context<Self>) {
+        self.cycled_audio = None;
+        if self.source.is_none() || self.overlay_open() {
+            return;
+        }
+        let choices = self.audio_choices();
+        let current = choices.iter().position(|c| c.checked).unwrap_or(0);
+        let next = (1..choices.len())
+            .map(|step| &choices[(current + step) % choices.len()])
+            .find(|c| c.enabled);
+        let Some(next) = next else {
+            // Nothing else to choose: say so.
+            self.cycled_audio = Some((t!("toast.no_other_audio").into(), Instant::now()));
+            return;
+        };
+        let name: SharedString = t!(
+            "toast.audio",
+            name = format!("{} ({})", next.label, next.detail)
+        )
+        .into();
+        let number = next.number;
+        self.pick_audio(number, cx);
+        self.cycled_audio = Some((name, Instant::now()));
     }
 
     /// The Cycle Subtitles shortcut: the next subtitles the disc allows
@@ -4451,6 +4747,12 @@ impl PlayerView {
             // What it chose (nothing to say if it didn't run).
             "cycle_subtitles" => match &self.cycled_subtitles {
                 Some((_, name, at)) if at.elapsed() < Duration::from_secs(1) => {
+                    Cow::Owned(name.to_string())
+                }
+                _ => return,
+            },
+            "cycle_audio" => match &self.cycled_audio {
+                Some((name, at)) if at.elapsed() < Duration::from_secs(1) => {
                     Cow::Owned(name.to_string())
                 }
                 _ => return,
@@ -7405,10 +7707,11 @@ impl PlayerView {
         self.reset_confirm = false;
         let old = std::mem::take(&mut self.config);
         self.config = old.reset();
+        self.sync_scrobbler();
         // Apply what takes effect immediately; the rest is read when used.
         rust_i18n::set_locale(self.config.general.language.code());
         theme::apply(self.config.general.theme, self.appearance);
-        self.send_engine(Command::SetVolume(self.config.audio.gain()));
+        self.send_engine(Command::SetVolume(self.gain()));
         if self.config.audio.device != old.audio.device {
             self.send_engine(Command::SetAudioDevice(None));
         }
@@ -7546,6 +7849,7 @@ impl PlayerView {
         change(&mut self.config);
         if toml::to_string(&self.config).ok() != before {
             self.save_settings();
+            self.sync_scrobbler();
         }
         cx.notify();
     }
@@ -7710,9 +8014,95 @@ impl PlayerView {
         if token != lb.token {
             lb.token = token;
             self.save_settings();
+            self.sync_scrobbler();
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Settings → Integrations → Libre.fm → "Connect": ask Libre.fm for a
+    /// token, open the page where the user allows Bloom, then wait for them
+    /// to do so (asking every few seconds, for a while).
+    pub(super) fn connect_librefm(&mut self, cx: &mut Context<Self>) {
+        self.integrations.librefm = LibreFmLink::Starting;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        self._librefm_link = Some(cx.spawn(async move |this, cx| {
+            let begun = executor.spawn(async { scrobble::librefm::begin() }).await;
+            let (token, url) = match begun {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(error = %e, "can't connect to Libre.fm");
+                    let _ = this.update(cx, |view, cx| {
+                        view.integrations.librefm =
+                            LibreFmLink::Failed(t!("settings.librefm.failed", error = e).into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let opened = this.update(cx, |view, cx| {
+                cx.open_url(&url);
+                view.integrations.librefm = LibreFmLink::Waiting { url };
+                cx.notify();
+            });
+            if opened.is_err() {
+                return;
+            }
+            let mut tries = 0;
+            let outcome = loop {
+                executor.timer(LIBREFM_ASK_EVERY).await;
+                tries += 1;
+                let token = token.clone();
+                match executor
+                    .spawn(async move { scrobble::librefm::session(&token) })
+                    .await
+                {
+                    Ok(scrobble::librefm::Session::Ready { user, key }) => break Ok((user, key)),
+                    Ok(scrobble::librefm::Session::Waiting) if tries < LIBREFM_ASKS => {}
+                    Ok(scrobble::librefm::Session::Waiting) => {
+                        break Err(t!("settings.librefm.timed_out").into_owned());
+                    }
+                    Err(e) => break Err(t!("settings.librefm.failed", error = e).into_owned()),
+                }
+            };
+            let _ = this.update(cx, |view, cx| {
+                match outcome {
+                    Ok((user, key)) => {
+                        view.integrations.librefm = LibreFmLink::Idle;
+                        view.update_config(
+                            |c| {
+                                let lfm = &mut c.integrations.librefm;
+                                lfm.username = Some(user);
+                                lfm.session = Some(key);
+                                lfm.scrobble = true;
+                            },
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Libre.fm not connected");
+                        view.integrations.librefm = LibreFmLink::Failed(e.into());
+                    }
+                }
+                view._librefm_link = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Stop waiting for the user to allow Bloom on Libre.fm.
+    pub(super) fn cancel_librefm(&mut self, cx: &mut Context<Self>) {
+        self._librefm_link = None;
+        self.integrations.librefm = LibreFmLink::Idle;
+        cx.notify();
+    }
+
+    /// Settings → Integrations → Libre.fm → "Disconnect": forget the
+    /// account (Bloom's access is taken away on Libre.fm's site).
+    pub(super) fn disconnect_librefm(&mut self, cx: &mut Context<Self>) {
+        self.cancel_librefm(cx);
+        self.update_config(|c| c.integrations.librefm = Default::default(), cx);
     }
 
     pub(super) fn toggle_token_visible(&mut self, cx: &mut Context<Self>) {
@@ -9320,6 +9710,7 @@ impl PlayerView {
     /// Stop playback and clear all playback state.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.engine = None; // joins the engine thread
+        self.reverse = false;
         // Framing is for what was playing.
         self.aspect_ratio = AspectRatio::default();
         self.crop_mode = CropMode::default();
@@ -9743,6 +10134,7 @@ impl PlayerView {
             }
             EngineEvent::Position(p) => {
                 self.watch_for_film_end(p);
+                self.watch_for_reverse_start(p);
                 self.position = Some(p);
                 self.clock = Some((p.time, Instant::now()));
                 if let Some(source) = self.source.clone()
@@ -9810,6 +10202,14 @@ impl PlayerView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.speed_drag {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.drag_speed(ev.position, cx);
+            } else {
+                self.end_speed_drag(cx); // released outside the window
+            }
+            return;
+        }
         if self.volume_drag {
             if ev.pressed_button == Some(MouseButton::Left) {
                 self.drag_volume(ev.position, cx);
@@ -10618,6 +11018,9 @@ impl PlayerView {
             volume_bounds: self.volume_bounds.clone(),
             subtitles_on: self.external_active || self.nav.pg_enabled,
             secondary_on: self.secondary.is_some(),
+            playback_on: !media_menu::is_normal_speed(self.speed)
+                || self.reverse
+                || self.sleep.is_some(),
             media_menu: self
                 .media_menu
                 .map(|(anchor, tab)| (anchor, self.media_menu_model(tab))),
@@ -10849,6 +11252,11 @@ const HOME_ITEMS: usize = 8;
 /// often busy for a moment).
 const CD_LOOKUP_TRIES: u32 = 5;
 
+/// How often Libre.fm is asked whether the user has allowed Bloom yet…
+const LIBREFM_ASK_EVERY: Duration = Duration::from_secs(5);
+/// …and how many times, before giving up (five minutes).
+const LIBREFM_ASKS: u32 = 60;
+
 /// How often the controller's time moves while a song plays, at slowest.
 const SONG_TICK: Duration = Duration::from_millis(250);
 /// The fastest it moves: about one display frame.
@@ -11004,6 +11412,7 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| this.toggle_pause(cx)))
             .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
             .on_action(cx.listener(|this, _: &CycleSubtitles, _, cx| this.cycle_subtitles(cx)))
+            .on_action(cx.listener(|this, _: &CycleAudio, _, cx| this.cycle_audio(cx)))
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
             .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {
@@ -11089,7 +11498,10 @@ impl Render for PlayerView {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.end_volume_drag(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.end_volume_drag(cx);
+                    this.end_speed_drag(cx);
+                }),
             )
             .when(!self.fullscreen, |d| d.child(self.header(window, cx)))
             .child(
@@ -11139,6 +11551,10 @@ impl Render for PlayerView {
                         video_types: self.video_types.as_ref(),
                         integrations: &self.integrations,
                         token_focused: self.integrations.token_focus.is_focused(window),
+                        listenbrainz_rejected: self
+                            .scrobbler
+                            .rejected(scrobble::Service::ListenBrainz),
+                        librefm_rejected: self.scrobbler.rejected(scrobble::Service::LibreFm),
                         skip_fields: &self.skip_fields,
                         skip_focused: std::array::from_fn(|i| {
                             self.skip_fields.focus[i].is_focused(window)
@@ -11694,4 +12110,24 @@ mod tests {
         let trailer = Duration::from_secs(150);
         assert!(!near_film_end(5, trailer, at(5, 2, 20)));
     }
+}
+
+/// The sleep timer.
+#[derive(Debug, Clone, Copy)]
+struct SleepTimer {
+    minutes: u32,
+    ends: Instant,
+}
+
+/// How often the sleep timer looks at the time.
+const SLEEP_TICK: Duration = Duration::from_millis(250);
+/// The sleep timer fades the sound out over its last this long.
+const SLEEP_FADE: Duration = Duration::from_secs(30);
+/// Playing backwards stops this near the start.
+const REVERSE_START: Duration = Duration::from_millis(250);
+
+/// `speed` to the Speed slider's steps, within its range.
+fn snap_speed(speed: f32) -> f32 {
+    let speed = speed.clamp(bloom_media::MIN_SPEED, bloom_media::MAX_SPEED);
+    (speed / media_menu::SPEED_STEP).round() * media_menu::SPEED_STEP
 }

@@ -34,6 +34,9 @@ struct Block {
     data: Vec<f32>,
     /// Next sample (not frame) to play.
     pos: usize,
+    /// How fast it was stretched to play: each sample covers this many of
+    /// the stream's.
+    speed: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +47,8 @@ struct ClockPoint {
     audible_at: Instant,
     /// When the callback ran.
     updated: Instant,
+    /// How fast the stream's time passes, against the wall clock.
+    speed: f32,
 }
 
 #[derive(Default)]
@@ -88,9 +93,9 @@ impl AudioQueue {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Queue samples decoded for `generation`; dropped if a flush happened
-    /// since.
-    pub(crate) fn push(&self, generation: u64, pts: i64, data: Vec<f32>) {
+    /// Queue samples decoded for `generation` (stretched to play at `speed`);
+    /// dropped if a flush happened since.
+    pub(crate) fn push(&self, generation: u64, pts: i64, data: Vec<f32>, speed: f32) {
         let channels = usize::from(self.format.channels);
         if data.is_empty() || channels == 0 {
             return;
@@ -100,7 +105,12 @@ impl AudioQueue {
             return;
         }
         s.buffered_frames += data.len() / channels;
-        s.blocks.push_back(Block { pts, data, pos: 0 });
+        s.blocks.push_back(Block {
+            pts,
+            data,
+            pos: 0,
+            speed,
+        });
     }
 
     /// Discard queued audio and the clock; only data for `generation` is
@@ -165,7 +175,7 @@ impl AudioQueue {
         } else {
             -ticks(cp.audible_at - now)
         };
-        Some(cp.pts + offset)
+        Some(cp.pts + (offset as f64 * f64::from(cp.speed)) as i64)
     }
 
     /// Device callback: fill `out` and update the clock.
@@ -180,6 +190,7 @@ impl AudioQueue {
             return;
         }
         let mut first_pts = None;
+        let mut speed = 1.0;
         let mut written = 0;
         // Mix in f32, then convert once.
         let mut mix = std::mem::take(&mut s.scratch);
@@ -191,7 +202,9 @@ impl AudioQueue {
                 break;
             };
             if first_pts.is_none() {
-                first_pts = Some(block.pts + (block.pos / channels) as i64 * 90_000 / rate);
+                let played = (block.pos / channels) as f64 * 90_000.0 / rate as f64;
+                first_pts = Some(block.pts + (played * f64::from(block.speed)) as i64);
+                speed = block.speed;
             }
             let n = (out.len() - written).min(block.data.len() - block.pos);
             for (o, &v) in mix[written..written + n]
@@ -207,8 +220,14 @@ impl AudioQueue {
             }
         }
         s.buffered_frames = s.buffered_frames.saturating_sub(written / channels);
-        // Secondary audio follows the film: only while the main audio plays.
-        if let (Some(sec), Some(pts), Some(offset)) = (&s.secondary, first_pts, s.timeline) {
+        // Secondary audio follows the film: only while the main audio plays,
+        // at its own speed.
+        if let (Some(sec), Some(pts), Some(offset), true) = (
+            &s.secondary,
+            first_pts,
+            s.timeline,
+            crate::rate::is_normal(speed),
+        ) {
             sec.mix_into(&mut mix[..written], pts + offset);
         }
         // Underrun leaves silence (zeros) in the rest.
@@ -221,6 +240,7 @@ impl AudioQueue {
                 pts,
                 audible_at: now + latency,
                 updated: now,
+                speed,
             });
         }
     }
@@ -438,8 +458,8 @@ mod tests {
     #[test]
     fn fill_drains_blocks_and_sets_clock() {
         let q = queue();
-        q.push(0, 90_000, vec![0.5; 960]); // 480 frames = 10 ms
-        q.push(0, 90_900, vec![0.25; 960]);
+        q.push(0, 90_000, vec![0.5; 960], 1.0); // 480 frames = 10 ms
+        q.push(0, 90_900, vec![0.25; 960], 1.0);
         assert_eq!(q.buffered(), Duration::from_millis(20));
 
         let mut out = vec![0f32; 1440]; // 720 frames
@@ -463,7 +483,7 @@ mod tests {
     #[test]
     fn pause_freezes_clock_and_keeps_audio() {
         let q = queue();
-        q.push(0, 0, vec![0.5; 9600]); // 100 ms
+        q.push(0, 0, vec![0.5; 9600], 1.0); // 100 ms
         let mut out = vec![0f32; 960];
         q.fill(&mut out, Duration::ZERO);
         let before = q.buffered();
@@ -485,12 +505,12 @@ mod tests {
     fn gain_scales_samples() {
         let q = queue();
         q.set_gain(0.25);
-        q.push(0, 0, vec![0.8; 4]);
+        q.push(0, 0, vec![0.8; 4], 1.0);
         let mut out = vec![0f32; 4];
         q.fill(&mut out, Duration::ZERO);
         assert!((out[0] - 0.2).abs() < 1e-6);
         q.set_gain(7.0); // clamped
-        q.push(0, 0, vec![0.5; 4]);
+        q.push(0, 0, vec![0.5; 4], 1.0);
         q.fill(&mut out, Duration::ZERO);
         assert_eq!(out[0], 0.5);
     }
@@ -499,9 +519,9 @@ mod tests {
     fn stale_generation_is_dropped() {
         let q = queue();
         q.clear(3);
-        q.push(2, 0, vec![1.0; 10]);
+        q.push(2, 0, vec![1.0; 10], 1.0);
         assert_eq!(q.buffered(), Duration::ZERO);
-        q.push(3, 0, vec![1.0; 10]);
+        q.push(3, 0, vec![1.0; 10], 1.0);
         assert!(q.buffered() > Duration::ZERO);
     }
 }

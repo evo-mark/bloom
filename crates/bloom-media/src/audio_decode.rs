@@ -15,6 +15,7 @@ use ffmpeg_next as ffmpeg;
 use crate::audio::{AudioQueue, OutputFormat};
 use crate::decode::{Msg, to_90k};
 use crate::input::Generation;
+use crate::rate::{self, Rate, Tempo};
 
 /// Decode at most this far ahead of what the device is playing.
 const MAX_BUFFERED: Duration = Duration::from_millis(400);
@@ -23,12 +24,15 @@ pub(crate) fn run(
     packets: Receiver<Msg<decoder::Audio>>,
     latest: Arc<Generation>,
     queue: Option<Arc<AudioQueue>>,
+    rate: Arc<Rate>,
 ) {
     let mut current: Option<(u64, decoder::Audio, Rational)> = None;
     // Audio before this (90 kHz) is discarded: see `Msg::Start`.
     let mut from = crate::decode::NO_SKIP;
     let mut resampler = Resampler::default();
     let mut decoded = ffmpeg::frame::Audio::empty();
+    let mut tempo = Tempo::default();
+    let mut stretched = Vec::new();
 
     while let Ok(msg) = packets.recv() {
         let Some(queue) = &queue else { continue }; // no device: discard
@@ -38,8 +42,10 @@ pub(crate) fn run(
                 decoder,
                 time_base,
                 from: skip,
+                ..
             } => {
                 from = skip;
+                tempo.reset();
                 // New stream (segment start or track change): drop audio of
                 // the previous one.
                 queue.clear(generation);
@@ -50,6 +56,8 @@ pub(crate) fn run(
             }
             // Its last few milliseconds of audio aren't worth draining.
             Msg::End { .. } => {}
+            // Only video plays backwards.
+            Msg::Restart { .. } => {}
             Msg::Packet { generation, packet } => {
                 let Some((active, decoder, time_base)) = current.as_mut() else {
                     continue;
@@ -65,21 +73,37 @@ pub(crate) fn run(
                     let Some(pts) = decoded.timestamp().or(decoded.pts()) else {
                         continue;
                     };
-                    if to_90k(pts, *time_base) < from {
+                    let pts = to_90k(pts, *time_base);
+                    if pts < from {
                         continue;
                     }
-                    let samples = match resampler.run(&mut decoded, queue.format()) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "audio resample failed");
-                            continue;
-                        }
-                    };
-                    // Backpressure against the device, abandoning on flush.
-                    while queue.buffered() > MAX_BUFFERED && generation == latest.get() {
-                        std::thread::sleep(Duration::from_millis(5));
+                    // Faster or slower: stretched first, keeping its pitch.
+                    let speed = rate.speed();
+                    if rate::is_normal(speed) {
+                        tempo.reset();
+                        stretched.push((
+                            pts,
+                            std::mem::replace(&mut decoded, ffmpeg::frame::Audio::empty()),
+                        ));
+                    } else if let Err(e) = tempo.run(&mut decoded, pts, speed, &mut stretched) {
+                        tracing::warn!(error = %e, speed, "audio time-stretch failed");
+                        continue;
                     }
-                    queue.push(generation, to_90k(pts, *time_base), samples);
+                    let speed = if rate::is_normal(speed) { 1.0 } else { speed };
+                    for (pts, mut frame) in stretched.drain(..) {
+                        let samples = match resampler.run(&mut frame, queue.format()) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "audio resample failed");
+                                continue;
+                            }
+                        };
+                        // Backpressure against the device, abandoning on flush.
+                        while queue.buffered() > MAX_BUFFERED && generation == latest.get() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        queue.push(generation, pts, samples, speed);
+                    }
                 }
             }
         }

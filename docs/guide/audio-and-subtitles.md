@@ -4,7 +4,7 @@ description: "Choose audio tracks and subtitles in Bloom: a disc's own subtitle 
 
 # Audio and subtitles
 
-The **Audio** (waveform) and **Subtitles** buttons on the control bar open a panel with three tabs: **Video**, **Audio** and **Subtitles**.
+The **Audio** (waveform) and **Subtitles** buttons on the control bar open a panel with four tabs: **Playback** (see [Speed, reverse and sleep timer](./playing#speed-reverse-and-sleep-timer)), **Video**, **Audio** and **Subtitles**.
 
 For a quicker choice, right-click the picture. **Audio** has **Mute** and a **Track** submenu listing the soundtracks; **Subtitles** has **Off** and a **Track** submenu listing the subtitle tracks.
 
@@ -18,7 +18,7 @@ The Video tab shows details about the picture: its codec, resolution and frame r
 
 ### Choosing a soundtrack
 
-Under **Disc audio**, pick any of the disc's soundtracks, such as another language or the director's commentary.
+Under **Disc audio**, pick any of the disc's soundtracks, such as another language or the director's commentary. <kbd>L</kbd> moves on to the next one (and round to the first), naming it in the top-right corner.
 
 ### Adding a separate audio file
 

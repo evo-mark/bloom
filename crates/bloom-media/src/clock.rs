@@ -21,8 +21,9 @@ impl Clock {
         *self = Self::default();
     }
 
-    /// How long to wait before presenting `pts` (zero = present now).
-    pub(crate) fn delay(&mut self, pts: i64, now: Instant) -> Duration {
+    /// How long to wait before presenting `pts` (zero = present now), with
+    /// playback at `speed` and going backwards if `reverse`.
+    pub(crate) fn delay(&mut self, pts: i64, now: Instant, speed: f32, reverse: bool) -> Duration {
         let jumped = self
             .last_pts
             .is_some_and(|last| (pts - last).abs() > MAX_JUMP);
@@ -32,12 +33,13 @@ impl Clock {
         self.last_pts = Some(pts);
 
         let (t0, p0) = *self.base.get_or_insert((now, pts));
-        let offset = pts - p0;
+        let offset = if reverse { p0 - pts } else { pts - p0 };
         if offset < 0 {
             self.base = Some((now, pts));
             return Duration::ZERO;
         }
-        let due = t0 + Duration::from_micros((offset as u64) * 1_000_000 / TICKS_PER_SEC as u64);
+        let wall = (offset as f64 / TICKS_PER_SEC as f64) / f64::from(speed.max(0.01));
+        let due = t0 + Duration::from_secs_f64(wall);
         if now > due + MAX_LATE {
             self.base = Some((now, pts));
             return Duration::ZERO;
@@ -56,25 +58,39 @@ mod tests {
     fn paces_frames_and_rebases_on_jumps() {
         let t = Instant::now();
         let mut c = Clock::default();
-        assert_eq!(c.delay(1000, t), Duration::ZERO);
-        let d = c.delay(1000 + FRAME, t);
+        assert_eq!(c.delay(1000, t, 1.0, false), Duration::ZERO);
+        let d = c.delay(1000 + FRAME, t, 1.0, false);
         assert!((41..=42).contains(&d.as_millis()), "{d:?}");
 
         // Huge forward jump (new clip timeline): present immediately.
-        assert_eq!(c.delay(10_000_000, t), Duration::ZERO);
+        assert_eq!(c.delay(10_000_000, t, 1.0, false), Duration::ZERO);
         // Backwards jump: also immediate.
-        assert_eq!(c.delay(5_000, t), Duration::ZERO);
+        assert_eq!(c.delay(5_000, t, 1.0, false), Duration::ZERO);
     }
 
     #[test]
     fn late_frames_rebase() {
         let t = Instant::now();
         let mut c = Clock::default();
-        c.delay(0, t);
+        c.delay(0, t, 1.0, false);
         // Next frame arrives 2 s late (after a still): show now, then pace from there.
         let later = t + Duration::from_secs(2);
-        assert_eq!(c.delay(FRAME, later), Duration::ZERO);
-        let d = c.delay(2 * FRAME, later);
+        assert_eq!(c.delay(FRAME, later, 1.0, false), Duration::ZERO);
+        let d = c.delay(2 * FRAME, later, 1.0, false);
+        assert!((41..=42).contains(&d.as_millis()), "{d:?}");
+    }
+
+    #[test]
+    fn paces_by_speed_and_direction() {
+        let t = Instant::now();
+        let mut c = Clock::default();
+        c.delay(100_000, t, 2.0, false);
+        let d = c.delay(100_000 + FRAME, t, 2.0, false);
+        assert!((20..=21).contains(&d.as_millis()), "{d:?}");
+
+        let mut c = Clock::default();
+        c.delay(100_000, t, 1.0, true);
+        let d = c.delay(100_000 - FRAME, t, 1.0, true);
         assert!((41..=42).contains(&d.as_millis()), "{d:?}");
     }
 }

@@ -15,7 +15,9 @@ use crate::control::VideoControl;
 use crate::decode::{self, AudioSelection, Outputs};
 use crate::file::{self, Files, Request};
 use crate::input::{self, Chunk, Generation};
+use crate::rate::Rate;
 use crate::secondary::Secondary;
+use crate::video::Out;
 use crate::{audio_decode, video};
 
 /// Stream chunks buffered ahead of the demuxer (~32 × 192 KiB ≈ 6 MiB).
@@ -52,6 +54,10 @@ pub struct FfmpegSink {
     /// Secondary audio file being mixed in (decoder thread lives here).
     secondary: Option<Secondary>,
     paused: Arc<AtomicBool>,
+    /// How fast, and which way, it plays.
+    rate: Arc<Rate>,
+    /// Files are to play backwards (from the next request).
+    reverse: bool,
     /// File requests for the demux thread, and the file playing.
     files: Arc<Files>,
     file: Option<PathBuf>,
@@ -89,6 +95,7 @@ impl FfmpegSink {
         let selection = Arc::new(AudioSelection::default());
         let video_pts = Arc::new(AtomicI64::new(-1));
         let paused = Arc::new(AtomicBool::new(false));
+        let rate = Arc::new(Rate::default());
         let files = Arc::new(Files::default());
         let (video_tx, video_rx) = std::sync::mpsc::sync_channel(VIDEO_PACKETS);
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(AUDIO_PACKETS);
@@ -119,15 +126,16 @@ impl FfmpegSink {
                 Box::new(move || video::run(video_rx, latest, frame_tx, control))
             })?,
             spawn("bloom-audiodec", {
-                let (latest, audio) = (latest.clone(), audio.clone());
-                Box::new(move || audio_decode::run(audio_rx, latest, audio))
+                let (latest, audio, rate) = (latest.clone(), audio.clone(), rate.clone());
+                Box::new(move || audio_decode::run(audio_rx, latest, audio, rate))
             })?,
             spawn("bloom-present", {
-                let (latest, video_pts, audio, paused) = (
+                let (latest, video_pts, audio, paused, rate) = (
                     latest.clone(),
                     video_pts.clone(),
                     audio.clone(),
                     paused.clone(),
+                    rate.clone(),
                 );
                 Box::new(move || {
                     present(
@@ -136,6 +144,7 @@ impl FfmpegSink {
                         &video_pts,
                         &paused,
                         audio.as_deref(),
+                        &rate,
                         on_frame,
                     )
                 })
@@ -150,6 +159,8 @@ impl FfmpegSink {
             audio,
             secondary: None,
             paused,
+            rate,
+            reverse: false,
             files,
             file: None,
             threads,
@@ -166,7 +177,17 @@ impl FfmpegSink {
     /// Play the file at `path` from `start`, dropping what's queued.
     fn request_file(&mut self, path: PathBuf, start: Duration) {
         self.set_paused(false);
-        let generation = self.files.ask(Request { path, start }, &self.latest);
+        // Set with the request, so the presenter sees it with its frames.
+        self.rate.set_reverse(self.reverse);
+        let reverse = self.reverse;
+        let generation = self.files.ask(
+            Request {
+                path,
+                start,
+                reverse,
+            },
+            &self.latest,
+        );
         self.video_pts.store(-1, Ordering::Release);
         if let Some(audio) = &self.audio {
             audio.clear(generation);
@@ -189,6 +210,8 @@ impl StreamSink for FfmpegSink {
 
     fn flush(&mut self) {
         self.set_paused(false);
+        // A disc's stream only plays forwards.
+        self.rate.set_reverse(false);
         let generation = self.latest.bump();
         self.video_pts.store(-1, Ordering::Release);
         if let Some(audio) = &self.audio {
@@ -255,6 +278,14 @@ impl StreamSink for FfmpegSink {
         }
     }
 
+    fn set_speed(&mut self, speed: f32) {
+        self.rate.set_speed(speed);
+    }
+
+    fn set_reverse(&mut self, reverse: bool) {
+        self.reverse = reverse;
+    }
+
     fn select_audio(&mut self, pid: Option<u16>) {
         self.selection.set(pid);
     }
@@ -311,22 +342,21 @@ impl Drop for FfmpegSink {
 }
 
 fn present(
-    frames: Receiver<(u64, VideoFrame)>,
+    frames: Receiver<(u64, Out)>,
     latest: &Generation,
     video_pts: &AtomicI64,
     paused: &AtomicBool,
     audio: Option<&AudioQueue>,
+    rate: &Rate,
     on_frame: impl Fn(VideoFrame),
 ) {
     let mut clock = Clock::default();
+    let mut feed = Feed::new(frames);
     let mut current = None;
     let mut last_shown = Instant::now();
     let mut stats = SyncStats::default();
 
-    'frames: while let Ok((generation, frame)) = frames.recv() {
-        if generation != latest.get() {
-            continue; // flushed while queued
-        }
+    'frames: while let Some((generation, frame)) = feed.next(latest, rate) {
         if current != Some(generation) {
             clock.reset();
             current = Some(generation);
@@ -351,15 +381,19 @@ fn present(
                         stats.dropped += 1;
                         continue 'frames; // late: drop to catch up with audio
                     }
-                    let ahead = ahead - LEAD;
-                    Duration::from_micros(ahead.max(0) as u64 * 1_000_000 / 90_000)
+                    // `LEAD` of the stream's time: less or more of the
+                    // wall clock's, at other speeds.
+                    let ahead = (ahead - LEAD) as f64 / f64::from(rate.speed());
+                    Duration::from_micros(ahead.max(0.0) as u64 * 1_000 / 90)
                 }
-                None => clock.delay(frame.pts, now),
+                None => clock.delay(frame.pts, now, rate.speed(), feed.backwards),
             };
             if wait.is_zero() {
                 break;
             }
             std::thread::sleep(wait.min(MAX_WAIT));
+            // Playing backwards: take in the next stretch meanwhile.
+            feed.poll(latest);
             if generation != latest.get() {
                 continue 'frames;
             }
@@ -369,6 +403,99 @@ fn present(
         // Audio-paced frames go out `LEAD` early; report when they're due.
         stats.shown(frame.pts - LEAD, audio.and_then(|a| a.clock(last_shown)));
         on_frame(frame);
+    }
+}
+
+/// The frames to present, in the order they're shown. Going forwards,
+/// that's as they come; backwards, each stretch is gathered and shown last
+/// frame first, while the next stretch (the one before it) comes in.
+struct Feed {
+    rx: Receiver<(u64, Out)>,
+    /// The generation the frames held are for.
+    generation: Option<u64>,
+    /// It's playing backwards.
+    backwards: bool,
+    /// Being shown: the next one is the last.
+    showing: Vec<VideoFrame>,
+    /// The stretch coming in…
+    incoming: Vec<VideoFrame>,
+    /// …and one that's all in, to show after this one.
+    complete: Option<Vec<VideoFrame>>,
+}
+
+impl Feed {
+    fn new(rx: Receiver<(u64, Out)>) -> Self {
+        Self {
+            rx,
+            generation: None,
+            backwards: false,
+            showing: Vec::new(),
+            incoming: Vec::new(),
+            complete: None,
+        }
+    }
+
+    /// The next frame to show, and its generation; `None` when the video
+    /// thread's gone (shutting down).
+    fn next(&mut self, latest: &Generation, rate: &Rate) -> Option<(u64, VideoFrame)> {
+        loop {
+            if self.generation.is_some_and(|g| g != latest.get()) {
+                self.forget();
+            }
+            if let (Some(generation), Some(frame)) = (self.generation, self.showing.pop()) {
+                return Some((generation, frame));
+            }
+            if let Some(stretch) = self.complete.take() {
+                self.showing = stretch;
+                continue;
+            }
+            let (generation, out) = self.rx.recv().ok()?;
+            self.take(generation, out, latest, rate);
+        }
+    }
+
+    /// Take in what's come, without waiting (backwards, while a stretch is
+    /// being shown and the next isn't all in).
+    fn poll(&mut self, latest: &Generation) {
+        while self.backwards && self.complete.is_none() {
+            let Ok((generation, out)) = self.rx.try_recv() else {
+                return;
+            };
+            if Some(generation) != self.generation || generation != latest.get() {
+                continue; // stale
+            }
+            self.add(out);
+        }
+    }
+
+    fn take(&mut self, generation: u64, out: Out, latest: &Generation, rate: &Rate) {
+        if generation != latest.get() {
+            return; // flushed while queued
+        }
+        if self.generation != Some(generation) {
+            self.forget();
+            self.generation = Some(generation);
+            self.backwards = rate.reverse();
+        }
+        self.add(out);
+    }
+
+    fn add(&mut self, out: Out) {
+        match out {
+            Out::Frame(frame) if self.backwards => self.incoming.push(frame),
+            Out::Frame(frame) => self.showing.push(frame),
+            Out::StretchEnd if self.backwards => {
+                self.complete = Some(std::mem::take(&mut self.incoming));
+            }
+            Out::StretchEnd => {}
+        }
+    }
+
+    fn forget(&mut self) {
+        self.generation = None;
+        self.showing.clear();
+        self.incoming.clear();
+        self.complete = None;
     }
 }
 

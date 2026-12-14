@@ -591,6 +591,29 @@ impl PlaceboGraph {
             .ok_or(ffmpeg::Error::Bug)?
             .source()
             .add(src)?;
+        self.drain(pts, out)
+    }
+
+    /// No more frames are coming: give up the one held back. The graph
+    /// takes no more after this.
+    pub(crate) fn flush(
+        &mut self,
+        out: &mut Vec<(i64, ffmpeg::frame::Video)>,
+    ) -> Result<(), ffmpeg::Error> {
+        self.graph
+            .get("in")
+            .ok_or(ffmpeg::Error::Bug)?
+            .source()
+            .flush()?;
+        self.drain(0, out)
+    }
+
+    /// Collect what's come out (timed `pts` if libplacebo doesn't say).
+    fn drain(
+        &mut self,
+        pts: i64,
+        out: &mut Vec<(i64, ffmpeg::frame::Video)>,
+    ) -> Result<(), ffmpeg::Error> {
         let mut sink = self.graph.get("out").ok_or(ffmpeg::Error::Bug)?;
         // libplacebo picks its own output time base: back to 90 kHz, so
         // frames can be matched with their source (e.g. for screenshots).

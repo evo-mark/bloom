@@ -70,6 +70,7 @@ Move the mouse over the video to show the control bar along the bottom of the wi
 - **Length.** Click it to switch between the film's length and the time remaining.
 - **Volume.** Click the speaker to mute, or drag the slider.
 - **Audio and Subtitles.** See [Audio and subtitles](./audio-and-subtitles).
+- **Playback.** Speed, playing backwards and a sleep timer: see [Speed, reverse and sleep timer](#speed-reverse-and-sleep-timer) below. The button lights up while any of them is in use.
 
 You can also **click the picture itself to pause or play**, except when a disc menu is showing, where clicks go to the menu. What clicking, double-clicking and scrolling over the picture do can be changed in **Settings → App → Controls**: for example, double-click for fullscreen, or scroll for the volume.
 
@@ -78,6 +79,14 @@ To jump back or forward, use <kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Ctrl</kbd> o
 The controls hide when you stop moving the mouse, and the pointer hides with them. You can change when and how quickly this happens in [Settings](./settings#interface).
 
 **Right-click the picture** for a menu with the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
+
+### Speed, reverse and sleep timer
+
+The **Playback** button on the control bar opens a panel whose first tab, **Playback**, has three settings:
+
+- **Reverse** plays the picture backwards from where you are, without sound. It works for video files, not discs, because a disc is read forwards through its menus. Turn it off to carry on forwards from there. When it reaches the start of the video, it stops there, paused.
+- **Sleep Timer** stops playback after 15 minutes to 2 hours. The sound fades out over the last 30 seconds. While a timer is running, the panel shows how long is left. Set it back to **Off** to cancel it.
+- **Speed** plays anything from a quarter of normal speed (0.25×) to twice as fast (2×). Voices keep their usual pitch. Click **Normal** to go back to 1×. The speed carries on into the next video until you change it. A secondary audio file is muted while the speed isn't normal.
 
 ### Chapters
 

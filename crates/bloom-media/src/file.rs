@@ -24,6 +24,8 @@ pub(crate) type OnSubtitle = Box<dyn Fn(SubtitleEvent) + Send>;
 pub(crate) struct Request {
     pub(crate) path: PathBuf,
     pub(crate) start: Duration,
+    /// Play backwards from `start` (the picture only).
+    pub(crate) reverse: bool,
 }
 
 /// Hands file requests from the sink to the demux thread.
@@ -234,6 +236,7 @@ fn coding_type(codec: ffmpeg::codec::Id) -> u8 {
 /// Play `request` from the demux thread until the file ends or a seek or
 /// stop changes the generation. Returns `false` if the decoder threads
 /// have shut down.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn demux(
     request: Request,
     generation: u64,
@@ -242,6 +245,8 @@ pub(crate) fn demux(
     out: &Outputs,
     hw: Option<&HwDevice>,
     files: &Files,
+    // The most pixels frames are shown at (they're made smaller to fit).
+    shown: Option<(u32, u32)>,
 ) -> bool {
     let mut input = match ffmpeg::format::input(&request.path) {
         Ok(input) => input,
@@ -252,6 +257,11 @@ pub(crate) fn demux(
         }
     };
     let start_pts = start_pts(&input);
+    if request.reverse {
+        return demux_backwards(
+            input, &request, start_pts, generation, latest, out, hw, shown,
+        );
+    }
     let mut from = crate::decode::NO_SKIP;
     if !request.start.is_zero() {
         let start_us = i64::try_from(request.start.as_micros()).unwrap_or(i64::MAX);
@@ -279,7 +289,7 @@ pub(crate) fn demux(
 
     let mut video_index = None;
     if let Some(stream) = input.streams().best(media::Type::Video) {
-        match start_video(&stream, generation, &out.video, hw, from) {
+        match start_video(&stream, generation, &out.video, hw, from, None) {
             Some(index) => video_index = index,
             None => return false,
         }
@@ -327,4 +337,132 @@ pub(crate) fn demux(
     }
     files.end(generation);
     video_index.is_none() || out.video.send(Msg::End { generation }).is_ok()
+}
+
+/// The most memory a stretch played backwards holds (its frames are kept
+/// until it's all decoded, as it's shown last first; the presenter holds
+/// one while the next is decoded).
+const BACKWARDS_BUDGET: u64 = 256 * 1024 * 1024;
+/// The fewest and most frames a stretch has.
+const BACKWARDS_FRAMES: std::ops::RangeInclusive<u64> = 8..=48;
+
+/// How long each stretch played backwards is (90 kHz), for frames of
+/// `size` at `fps`: as long as memory allows, within reason.
+fn backwards_stretch(size: (u32, u32), fps: f64) -> i64 {
+    let frame_bytes = u64::from(size.0) * u64::from(size.1) * 4;
+    let frames = (BACKWARDS_BUDGET / frame_bytes.max(1))
+        .clamp(*BACKWARDS_FRAMES.start(), *BACKWARDS_FRAMES.end());
+    (frames as f64 / fps.max(1.0) * 90_000.0) as i64
+}
+
+/// Play the picture backwards from `request.start`: a stretch at a time,
+/// each decoded from the key frame before it and shown last frame first,
+/// stepping back until the start of the file (where the first frame
+/// stays). No sound or subtitles. Returns `false` if the decoder threads
+/// have shut down.
+#[allow(clippy::too_many_arguments)]
+fn demux_backwards(
+    mut input: Input,
+    request: &Request,
+    start_pts: i64,
+    generation: u64,
+    latest: &Generation,
+    out: &Outputs,
+    hw: Option<&HwDevice>,
+    shown: Option<(u32, u32)>,
+) -> bool {
+    if out.audio.send(Msg::Stop).is_err() {
+        return false;
+    }
+    let Some((index, time_base, stretch)) = input.streams().best(media::Type::Video).map(|s| {
+        let rate = s.avg_frame_rate();
+        let fps = if rate.numerator() > 0 && rate.denominator() > 0 {
+            f64::from(rate)
+        } else {
+            24.0
+        };
+        (
+            s.index(),
+            s.time_base(),
+            // Held at the size they're shown at.
+            backwards_stretch(crate::video::fit(video_size(&s), shown), fps),
+        )
+    }) else {
+        return out.video.send(Msg::Stop).is_ok();
+    };
+    let start_us = i64::try_from(request.start.as_micros()).unwrap_or(i64::MAX);
+    let mut until = start_pts + to_90k(start_us, Rational::new(1, 1_000_000));
+    tracing::debug!(stretch, "playing backwards");
+    let mut started = false;
+
+    while until > start_pts {
+        if latest.get() != generation {
+            return true;
+        }
+        let from = (until - stretch).max(start_pts);
+        let ts = from * 100 / 9; // microseconds
+        if let Err(e) = input.seek(ts, ..ts + 1) {
+            tracing::warn!(error = %e, "seek failed playing backwards");
+            return true;
+        }
+        // One decoder throughout, started again for each stretch.
+        if started {
+            let restart = Msg::Restart {
+                generation,
+                from,
+                until: Some(until),
+            };
+            if out.video.send(restart).is_err() {
+                return false;
+            }
+        } else {
+            let Some(stream) = input.stream(index) else {
+                return true;
+            };
+            match start_video(&stream, generation, &out.video, hw, from, Some(until)) {
+                Some(Some(_)) => started = true,
+                Some(None) => return true, // can't decode it
+                None => return false,
+            }
+        }
+        for (stream, packet) in input.packets() {
+            if latest.get() != generation {
+                return true;
+            }
+            if stream.index() != index {
+                continue;
+            }
+            // Packets come in decoding order, and a picture's shown no
+            // sooner than it's decoded: from here on, all are later.
+            let decoded_at = packet.dts().or(packet.pts()).map(|t| to_90k(t, time_base));
+            if decoded_at.is_some_and(|t| t >= until) {
+                break;
+            }
+            if out.video.send(Msg::Packet { generation, packet }).is_err() {
+                return false;
+            }
+        }
+        if out.video.send(Msg::End { generation }).is_err() {
+            return false;
+        }
+        until = from;
+    }
+    // At the start: the first frame stays, until told otherwise.
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backwards_stretches_fit_memory() {
+        // SD: the most frames; 1080p: as many as fit.
+        assert_eq!(backwards_stretch((720, 576), 25.0), 48 * 90_000 / 25);
+        assert_eq!(backwards_stretch((1920, 1080), 24.0), 32 * 90_000 / 24);
+        // 4K: fewer, but never too few.
+        let uhd = backwards_stretch((3840, 2160), 24.0);
+        assert!((8 * 90_000 / 24..48 * 90_000 / 24).contains(&uhd), "{uhd}");
+        assert_eq!(backwards_stretch((7680, 4320), 60.0), 8 * 90_000 / 60);
+    }
 }

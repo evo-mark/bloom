@@ -525,6 +525,12 @@ impl Player {
                 self.sink.set_volume(gain);
                 Ok(())
             }
+            Command::SetSpeed(speed) => {
+                self.sink.set_speed(speed);
+                Ok(())
+            }
+            // A DVD only plays forwards.
+            Command::SetReverse(_) => Ok(()),
             Command::SetAudioDevice(device) => {
                 self.sink.set_audio_device(device);
                 Ok(())

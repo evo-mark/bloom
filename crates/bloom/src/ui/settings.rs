@@ -238,6 +238,21 @@ pub(super) struct IntegrationsState {
     pub token_focus: FocusHandle,
     /// Show the token as typed rather than as dots.
     pub show_token: bool,
+    /// Signing in to Libre.fm.
+    pub librefm: LibreFmLink,
+}
+
+/// Where signing in to Libre.fm has got to.
+pub(super) enum LibreFmLink {
+    Idle,
+    /// Asking Libre.fm for a token.
+    Starting,
+    /// Waiting for the user to allow Bloom on the page at `url`.
+    Waiting {
+        url: String,
+    },
+    /// It didn't work, and why.
+    Failed(SharedString),
 }
 
 /// Settings → Privacy state, kept by the player.
@@ -311,6 +326,10 @@ pub(super) struct PanelModel<'a> {
     pub integrations: &'a IntegrationsState,
     /// The ListenBrainz token field has keyboard focus.
     pub token_focused: bool,
+    /// ListenBrainz turned down the token…
+    pub listenbrainz_rejected: bool,
+    /// …or Libre.fm the session.
+    pub librefm_rejected: bool,
     pub skip_fields: &'a SkipFields,
     /// Which skip length field has keyboard focus.
     pub skip_focused: [bool; 4],
@@ -339,6 +358,8 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         video_types,
         integrations,
         token_focused,
+        listenbrainz_rejected,
+        librefm_rejected,
         skip_fields,
         skip_focused,
         audio_devices,
@@ -729,28 +750,10 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
             }
             SettingsPage::Integrations => {
                 let lb = &config.integrations.listenbrainz;
-                d.child(
-                    div()
-                        .mx_3()
-                        .pb_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(colors().border)
-                        .child(
-                            img("logos/listenbrainz.svg")
-                                .flex_none()
-                                .w(px(14.))
-                                .h(px(16.)),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(colors().highlight)
-                                .child(t!("settings.listenbrainz")),
-                        ),
-                )
+                d.child(integration_heading(
+                    Some("logos/listenbrainz.svg"),
+                    t!("settings.listenbrainz"),
+                ))
                 .child(setting_row(
                     "listenbrainz-scrobble",
                     t!("settings.scrobble"),
@@ -764,10 +767,16 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         cx,
                     ),
                 ))
-                .child(setting_row(
+                .child(setting_row_with_detail(
                     "listenbrainz-token",
                     t!("settings.user_token"),
                     t!("settings.user_token_info"),
+                    (listenbrainz_rejected && lb.scrobble).then(|| {
+                        div()
+                            .text_color(colors().error)
+                            .child(t!("settings.listenbrainz_rejected"))
+                            .into_any_element()
+                    }),
                     token_field(
                         lb.token.as_deref().unwrap_or_default(),
                         integrations,
@@ -780,6 +789,14 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     t!("settings.token_help"),
                     advanced,
                     vec![token_help(cx).into_any_element()],
+                    cx,
+                ))
+                .child(div().h(px(16.)))
+                .child(integration_heading(None, t!("settings.librefm")))
+                .children(librefm_rows(
+                    config,
+                    integrations,
+                    librefm_rejected,
                     cx,
                 ))
             }
@@ -1707,6 +1724,148 @@ fn horizontal_scroll_label(value: HorizontalScrollAction) -> Cow<'static, str> {
         HorizontalScrollAction::Seek => t!("settings.mouse.seek"),
         HorizontalScrollAction::Nothing => t!("settings.mouse.nothing"),
     }
+}
+
+/// The heading over one service's settings, with its logo if Bloom has
+/// one.
+fn integration_heading(logo: Option<&'static str>, title: Cow<'static, str>) -> impl IntoElement {
+    div()
+        .mx_3()
+        .pb_1()
+        .flex()
+        .items_center()
+        .gap_2()
+        .border_b_1()
+        .border_color(colors().border)
+        .children(logo.map(|logo| img(logo).flex_none().w(px(14.)).h(px(16.))))
+        .child(div().text_sm().text_color(colors().highlight).child(title))
+}
+
+/// Settings → Integrations → Libre.fm: the account (and connecting or
+/// disconnecting it), then, once connected, whether to scrobble.
+fn librefm_rows(
+    config: &Config,
+    state: &IntegrationsState,
+    rejected: bool,
+    cx: &mut Context<PlayerView>,
+) -> Vec<AnyElement> {
+    if !crate::scrobble::librefm_available() {
+        return vec![
+            setting_row_with_detail(
+                "librefm-account",
+                t!("settings.librefm.account"),
+                t!("settings.librefm.account_info"),
+                Some(t!("settings.librefm.unavailable").into_any_element()),
+                div(),
+            )
+            .into_any_element(),
+        ];
+    }
+    let lfm = &config.integrations.librefm;
+    let connected = lfm.session.is_some();
+    let detail_text =
+        |text: Cow<'static, str>, colour| div().text_color(colour).child(text).into_any_element();
+    let (detail, control): (AnyElement, AnyElement) = match &state.librefm {
+        LibreFmLink::Starting => (
+            detail_text(t!("settings.librefm.connecting"), colors().muted),
+            secondary_button("librefm-cancel", t!("common.cancel"))
+                .on_click(cx.listener(|view, _, _, cx| view.cancel_librefm(cx)))
+                .into_any_element(),
+        ),
+        LibreFmLink::Waiting { url } => {
+            let url = url.clone();
+            (
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(t!("settings.librefm.waiting"))
+                    .child(
+                        div()
+                            .id("librefm-open-again")
+                            .text_color(colors().highlight)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child(t!("settings.librefm.open_again"))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                    )
+                    .into_any_element(),
+                secondary_button("librefm-cancel", t!("common.cancel"))
+                    .on_click(cx.listener(|view, _, _, cx| view.cancel_librefm(cx)))
+                    .into_any_element(),
+            )
+        }
+        _ if connected => {
+            let user = lfm.username.clone().unwrap_or_default();
+            let detail = if rejected && lfm.scrobble {
+                detail_text(t!("settings.librefm.rejected"), colors().error)
+            } else {
+                detail_text(
+                    t!("settings.librefm.connected_as", user = user),
+                    colors().success,
+                )
+            };
+            let buttons = div()
+                .flex()
+                .gap_2()
+                .when(rejected && lfm.scrobble, |d| {
+                    d.child(add_button(
+                        "librefm-reconnect",
+                        t!("settings.librefm.reconnect"),
+                        |view, cx| view.connect_librefm(cx),
+                        cx,
+                    ))
+                })
+                .child(
+                    secondary_button("librefm-disconnect", t!("settings.librefm.disconnect"))
+                        .on_click(cx.listener(|view, _, _, cx| view.disconnect_librefm(cx))),
+                );
+            (detail, buttons.into_any_element())
+        }
+        link => {
+            let detail = match link {
+                LibreFmLink::Failed(e) => detail_text(e.to_string().into(), colors().error),
+                _ => detail_text(t!("settings.librefm.not_connected"), colors().muted),
+            };
+            (
+                detail,
+                add_button(
+                    "librefm-connect",
+                    t!("settings.librefm.connect"),
+                    |view, cx| view.connect_librefm(cx),
+                    cx,
+                )
+                .into_any_element(),
+            )
+        }
+    };
+    let mut rows = vec![
+        setting_row_with_detail(
+            "librefm-account",
+            t!("settings.librefm.account"),
+            t!("settings.librefm.account_info"),
+            Some(detail),
+            control,
+        )
+        .into_any_element(),
+    ];
+    if connected {
+        rows.push(
+            setting_row(
+                "librefm-scrobble",
+                t!("settings.scrobble"),
+                t!("settings.librefm.scrobble_info"),
+                switch(
+                    "librefm-scrobble-switch",
+                    lfm.scrobble,
+                    |view, on, cx| view.update_config(|c| c.integrations.librefm.scrobble = on, cx),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        );
+    }
+    rows
 }
 
 /// Width of the ListenBrainz token field (a token is 36 characters).
@@ -2749,7 +2908,7 @@ const SWITCH_KNOB: f32 = 14.;
 
 /// On/off switch: an accent-coloured track with the knob on the right when
 /// on, a plain track with it on the left when off. Clicking flips it.
-fn switch(
+pub(super) fn switch(
     id: &'static str,
     on: bool,
     on_change: fn(&mut PlayerView, bool, &mut Context<PlayerView>),

@@ -357,6 +357,34 @@ impl SubtitleEncoding {
 #[serde(default)]
 pub struct IntegrationsConfig {
     pub listenbrainz: ListenBrainzConfig,
+    pub librefm: LibreFmConfig,
+}
+
+/// Scrobbling to Libre.fm (libre.fm), as the account the user signed in to
+/// (Settings → Integrations → "Connect").
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibreFmConfig {
+    /// Scrobble what's played (needs `session`).
+    pub scrobble: bool,
+    /// The Libre.fm user signed in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Their session key, for Bloom's API key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl std::fmt::Debug for LibreFmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the session key (e.g. in logs).
+        let session = self.session.as_ref().map(|_| "<set>");
+        f.debug_struct("LibreFmConfig")
+            .field("scrobble", &self.scrobble)
+            .field("username", &self.username)
+            .field("session", &session)
+            .finish()
+    }
 }
 
 /// Submitting listens to ListenBrainz (listenbrainz.org).
@@ -986,8 +1014,8 @@ impl AudioConfig {
 impl Config {
     /// "Reset all settings": every setting back to its default, keeping only
     /// what's set by hand in the file (key file path, default source and
-    /// OpenSubtitles and TheTVDB API keys) and the ListenBrainz token (a credential, not
-    /// a preference).
+    /// OpenSubtitles and TheTVDB API keys), the ListenBrainz token and the
+    /// Libre.fm sign-in (credentials, not preferences).
     pub fn reset(&self) -> Self {
         let mut reset = Self {
             keydb: self.keydb.clone(),
@@ -997,6 +1025,8 @@ impl Config {
             ..Self::default()
         };
         reset.integrations.listenbrainz.token = self.integrations.listenbrainz.token.clone();
+        reset.integrations.librefm.username = self.integrations.librefm.username.clone();
+        reset.integrations.librefm.session = self.integrations.librefm.session.clone();
         reset
     }
 
@@ -1013,6 +1043,7 @@ impl Config {
         self.opensubtitles.api_key.is_some()
             || self.thetvdb.api_key.is_some()
             || self.integrations.listenbrainz.token.is_some()
+            || self.integrations.librefm.session.is_some()
     }
 }
 
@@ -1708,6 +1739,30 @@ mod tests {
             r.integrations.listenbrainz.token.as_deref(),
             Some("tok-secret")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn librefm_session_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(!Config::default().integrations.librefm.scrobble, "opt-in");
+        let dir = std::env::temp_dir().join(format!("bloom-lfm-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        c.integrations.librefm.scrobble = true;
+        c.integrations.librefm.username = Some("someone".into());
+        c.integrations.librefm.session = Some("sk-secret".into());
+        c.save(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let back = Config::load(Some(&path)).unwrap().integrations.librefm;
+        assert!(back.scrobble);
+        assert_eq!(back.session.as_deref(), Some("sk-secret"));
+        assert!(!format!("{c:?}").contains("sk-secret"));
+        let r = c.reset().integrations.librefm;
+        assert!(!r.scrobble);
+        assert_eq!(r.username.as_deref(), Some("someone"));
+        assert_eq!(r.session.as_deref(), Some("sk-secret"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

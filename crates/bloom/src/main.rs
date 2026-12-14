@@ -22,6 +22,7 @@ mod play_stats;
 mod playlists;
 mod queues;
 mod regions;
+mod scrobble;
 mod screenshot;
 mod session;
 mod subtitles;

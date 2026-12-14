@@ -196,6 +196,8 @@ pub(super) struct ControlsModel<'a> {
     pub subtitles_on: bool,
     /// A secondary audio track is mixed in.
     pub secondary_on: bool,
+    /// Playback isn't as usual: another speed, backwards, or a sleep timer.
+    pub playback_on: bool,
     /// The open media popover and the button it hangs from.
     pub media_menu: Option<(MediaAnchor, MediaMenuModel)>,
     /// How many songs or videos are queued after this one.
@@ -356,8 +358,13 @@ pub(super) fn controller(
                 &mut menu,
                 cx,
             ))
-            // Not wired up yet.
-            .child(icon_button("playback-settings", "icons/settings.svg", 20.))
+            .child(media_button(
+                MediaAnchor::Playback,
+                "icons/settings.svg",
+                model.playback_on,
+                &mut menu,
+                cx,
+            ))
         })
         .child(queue_button(model.queued, model.queue, cx));
 
@@ -547,6 +554,7 @@ fn media_button(
         .take_if(|(a, _)| *a == anchor)
         .map(|(_, model)| media_menu::popover(model, ROW_H, cx));
     let (id, tab) = match anchor {
+        MediaAnchor::Playback => ("playback-button", MediaTab::Playback),
         MediaAnchor::Audio => ("audio-button", MediaTab::Audio),
         MediaAnchor::Subtitles => ("subtitles-button", MediaTab::Subtitles),
     };

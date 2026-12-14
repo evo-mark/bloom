@@ -845,7 +845,7 @@ impl Output<'_> {
             }
         };
         *self.next = Some(pts + (samples.len() / self.channels) as i64 * 90_000 / self.rate);
-        self.queue.push(self.generation, pts, samples);
+        self.queue.push(self.generation, pts, samples, 1.0);
     }
 }
 

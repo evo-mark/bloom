@@ -1,32 +1,39 @@
-//! The media popover, opened from the controller's Audio and Subtitles
-//! buttons: tabs for Video (stream info), Audio (disc tracks + a secondary
-//! audio file with offset/volume) and Subtitles (disc tracks, files,
-//! OpenSubtitles).
+//! The media popover, opened from the controller's Playback, Audio and
+//! Subtitles buttons: tabs for Playback (reverse, sleep timer, speed), Video
+//! (stream info), Audio (disc tracks + a secondary audio file with
+//! offset/volume) and Subtitles (disc tracks, files, OpenSubtitles).
 
 use std::borrow::Cow;
 
 use rust_i18n::t;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use bloom_media::{MAX_SPEED, MIN_SPEED};
+
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, Context, Div, ElementId, SharedString, Stateful,
-    anchored, deferred, div, ease_out_quint, point, prelude::*, px, relative,
+    Anchor, Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Stateful, anchored, canvas, deferred, div,
+    ease_out_quint, point, prelude::*, px, relative,
 };
 
 use super::PlayerView;
 use super::inertia::{Inertial, ScrollArea};
 use super::overlay::card;
+use super::settings;
 use super::theme::colors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaTab {
+    Playback,
     Video,
     Audio,
     Subtitles,
 }
 
 impl MediaTab {
-    const ALL: [Self; 3] = [Self::Video, Self::Audio, Self::Subtitles];
+    const ALL: [Self; 4] = [Self::Playback, Self::Video, Self::Audio, Self::Subtitles];
 
     fn index(self) -> usize {
         self as usize
@@ -34,6 +41,7 @@ impl MediaTab {
 
     fn id(self) -> &'static str {
         match self {
+            Self::Playback => "media-tab-playback",
             Self::Video => "media-tab-video",
             Self::Audio => "media-tab-audio",
             Self::Subtitles => "media-tab-subtitles",
@@ -42,6 +50,7 @@ impl MediaTab {
 
     fn label(self) -> Cow<'static, str> {
         match self {
+            Self::Playback => t!("media.playback"),
             Self::Video => t!("media.video"),
             Self::Audio => t!("media.audio"),
             Self::Subtitles => t!("media.subtitles"),
@@ -52,6 +61,7 @@ impl MediaTab {
 /// Which controller button the popover hangs from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaAnchor {
+    Playback,
     Audio,
     Subtitles,
 }
@@ -94,6 +104,7 @@ pub(super) struct SecondaryView {
 /// Everything the popover shows.
 pub(super) struct MediaMenuModel {
     pub tab: MediaTab,
+    pub playback: PlaybackView,
     /// The tab just switched away from, and a counter that changes on every
     /// switch (so each switch restarts the slide).
     pub transition: Option<(MediaTab, usize)>,
@@ -168,6 +179,7 @@ pub(super) fn popover(
         );
 
     let body = match model.tab {
+        MediaTab::Playback => playback_tab(model.playback, cx),
         MediaTab::Video => video_tab(model.video),
         MediaTab::Audio => audio_tab(model.audio, model.secondary, cx),
         MediaTab::Subtitles => subtitles_tab(model.subtitles, cx),
@@ -201,7 +213,7 @@ pub(super) fn popover(
             .snap_to_window()
             .child(
                 card("media-menu")
-                    .w(px(300.))
+                    .w(px(320.))
                     .flex_col()
                     .text_color(colors().text)
                     .child(tabs)
@@ -216,6 +228,284 @@ fn slide() -> Animation {
     Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint())
 }
 
+/// What the Playback tab shows.
+pub(super) struct PlaybackView {
+    pub reverse: bool,
+    /// Reverse can be turned on (a file's playing).
+    pub can_reverse: bool,
+    pub speed: f32,
+    pub speed_dragging: bool,
+    /// Receives the Speed slider's bounds each frame (for dragging).
+    pub speed_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The sleep timer's length (minutes), if it's set, and the time left.
+    pub sleep: Option<u32>,
+    pub sleep_left: Option<Duration>,
+    pub sleep_open: bool,
+}
+
+/// The Sleep Timer drop-down's id (for which select is open).
+pub(super) const SLEEP_SELECT: &str = "sleep-timer";
+/// The Sleep Timer's lengths, in minutes.
+const SLEEP_MINUTES: [u32; 6] = [15, 30, 45, 60, 90, 120];
+/// The Speed slider moves in steps this big.
+pub(super) const SPEED_STEP: f32 = 0.05;
+const SPEED_W: f32 = 180.;
+const SPEED_KNOB: f32 = 14.;
+
+/// The speed at `fraction` (0..=1) along the Speed slider.
+pub(super) fn speed_at(fraction: f32) -> f32 {
+    MIN_SPEED + fraction.clamp(0.0, 1.0) * (MAX_SPEED - MIN_SPEED)
+}
+
+/// Where `speed` is along the Speed slider (0..=1).
+fn speed_fraction(speed: f32) -> f32 {
+    ((speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)).clamp(0.0, 1.0)
+}
+
+/// "1.25×".
+pub(super) fn format_speed(speed: f32) -> String {
+    let text = format!("{speed:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text}×")
+}
+
+fn sleep_label(minutes: u32) -> Cow<'static, str> {
+    match minutes {
+        60 => t!("media.sleep_hour"),
+        m if m % 60 == 0 => t!("media.sleep_hours", n = m / 60),
+        m if m > 60 => t!("media.sleep_hours_minutes", h = m / 60, m = m % 60),
+        m => t!("media.sleep_minutes", n = m),
+    }
+}
+
+/// "12:34" left.
+fn format_left(left: Duration) -> String {
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// Playback: Reverse, Sleep Timer and Speed.
+fn playback_tab(view: PlaybackView, cx: &mut Context<PlayerView>) -> AnyElement {
+    let setting = |title: Cow<'static, str>, note: Option<SharedString>| {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .child(div().text_sm().child(title))
+            .children(note.map(|n| div().text_xs().text_color(colors().muted).child(n)))
+    };
+
+    let reverse_note: SharedString = if view.can_reverse {
+        t!("media.reverse_note").into()
+    } else {
+        t!("media.reverse_files_only").into()
+    };
+    let reverse = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(setting(t!("media.reverse"), Some(reverse_note)))
+        .child(
+            settings::switch(
+                "playback-reverse",
+                view.reverse,
+                |view, on, cx| view.set_reverse(on, cx),
+                cx,
+            )
+            .when(!view.can_reverse && !view.reverse, |d| {
+                d.opacity(0.4).cursor_default()
+            }),
+        );
+
+    let options: Vec<(SharedString, Option<u32>)> =
+        std::iter::once((t!("common.off").into(), None))
+            .chain(
+                SLEEP_MINUTES
+                    .iter()
+                    .map(|&m| (sleep_label(m).into(), Some(m))),
+            )
+            .collect();
+    let sleep_note = view
+        .sleep_left
+        .map(|left| SharedString::from(t!("media.sleep_left", time = format_left(left))))
+        .or_else(|| Some(t!("media.sleep_note").into()));
+    let sleep = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(setting(t!("media.sleep_timer"), sleep_note))
+        .child(settings::select_sized(
+            SLEEP_SELECT,
+            120.,
+            &options,
+            view.sleep,
+            view.sleep_open,
+            |view, minutes, cx| view.set_sleep_timer(minutes, cx),
+            cx,
+        ));
+
+    let normal = is_normal_speed(view.speed);
+    let speed = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(setting(t!("media.speed"), None))
+                .when(!normal, |d| {
+                    d.child(
+                        small_button("playback-speed-reset", t!("media.speed_normal"))
+                            .on_click(cx.listener(|view, _, _, cx| view.set_speed(1.0, cx))),
+                    )
+                })
+                .child(
+                    div()
+                        .w(px(44.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_sm()
+                        .text_color(if normal {
+                            colors().muted
+                        } else {
+                            colors().highlight
+                        })
+                        .child(format_speed(view.speed)),
+                ),
+        )
+        .child(speed_slider(
+            view.speed,
+            view.speed_dragging,
+            view.speed_bounds,
+            cx,
+        ))
+        .child(
+            div()
+                .relative()
+                .h(px(14.))
+                .text_xs()
+                .text_color(colors().muted)
+                .children([MIN_SPEED, 1.0, MAX_SPEED].map(|s| {
+                    let at = speed_fraction(s);
+                    div()
+                        .absolute()
+                        .top_0()
+                        .w(px(40.))
+                        .left(relative(at))
+                        .ml(px(-20.))
+                        .flex()
+                        .justify_center()
+                        .when(at == 0.0, |d| d.ml_0().justify_start())
+                        .when(at == 1.0, |d| d.ml(px(-40.)).justify_end())
+                        .child(format_speed(s))
+                })),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .p_3()
+        .child(reverse)
+        .child(sleep)
+        .child(speed)
+        .into_any_element()
+}
+
+/// Near enough normal speed to say so.
+pub(super) fn is_normal_speed(speed: f32) -> bool {
+    (speed - 1.0).abs() < SPEED_STEP / 2.
+}
+
+/// The Speed slider: press anywhere on it and drag.
+fn speed_slider(
+    speed: f32,
+    dragging: bool,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let fraction = speed_fraction(speed);
+    let normal = speed_fraction(1.0);
+    div()
+        .id("playback-speed")
+        .group("playback-speed")
+        .relative()
+        .w_full()
+        .min_w(px(SPEED_W))
+        .h(px(20.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.begin_speed_drag(ev.position, cx);
+            }),
+        )
+        // Records where the slider is on screen, for mapping drags.
+        .child(
+            canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(8.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(colors().control),
+        )
+        // Filled from normal speed to where it's set, either way.
+        .child(
+            div()
+                .absolute()
+                .left(relative(fraction.min(normal)))
+                .top(px(8.))
+                .h(px(4.))
+                .w(relative((fraction - normal).abs()))
+                .rounded_full()
+                .bg(colors().accent),
+        )
+        // Normal speed's mark.
+        .child(
+            div()
+                .absolute()
+                .left(relative(normal))
+                .ml(px(-1.))
+                .top(px(5.))
+                .w(px(2.))
+                .h(px(10.))
+                .rounded_full()
+                .bg(colors().muted),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(relative(fraction))
+                .top(px(10. - SPEED_KNOB / 2.))
+                .ml(px(-SPEED_KNOB / 2.))
+                .size(px(SPEED_KNOB))
+                .rounded_full()
+                .bg(colors().knob)
+                .border_1()
+                .border_color(colors().border)
+                .shadow_sm()
+                .when(dragging, |d| d.border_2().border_color(colors().highlight))
+                .group_hover("playback-speed", |s| {
+                    s.border_2().border_color(colors().highlight)
+                }),
+        )
+}
 fn video_tab(info: Vec<(SharedString, SharedString)>) -> AnyElement {
     div()
         .flex()

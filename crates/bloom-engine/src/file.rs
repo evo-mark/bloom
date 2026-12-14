@@ -87,6 +87,7 @@ pub(crate) fn run(
     sink.set_timeline(Some(-info.start_pts));
 
     let mut paused = false;
+    let mut reverse = false;
     let mut secondary_mix = (1.0f32, 0i64);
     // Where playback is when the clock can't say (just after a seek).
     let mut target = start;
@@ -115,6 +116,23 @@ pub(crate) fn run(
             match cmd {
                 Command::Stop => return Ok(()),
                 Command::SetVolume(gain) => sink.set_volume(gain),
+                Command::SetSpeed(speed) => sink.set_speed(speed),
+                Command::SetReverse(on) => {
+                    if on != reverse {
+                        reverse = on;
+                        // Carries on from where it is, the other way.
+                        let now = time_now(&*sink, target);
+                        sink.set_reverse(on);
+                        sink.seek_file(now);
+                        target = now;
+                        last_pts = None;
+                        moved = Instant::now();
+                        if paused {
+                            paused = false;
+                            emit(EngineEvent::Paused(false));
+                        }
+                    }
+                }
                 Command::SetAudioDevice(device) => sink.set_audio_device(device),
                 Command::SelectAudio(n) => {
                     if let Some(track) = info.audio.iter().find(|a| a.number == n) {

@@ -33,6 +33,16 @@ pub(crate) enum Msg<D> {
         /// Discard what decodes before this (90 kHz): a file seek lands
         /// on the key frame before where it was asked to go.
         from: i64,
+        /// Playing backwards: this is one stretch of it, and what decodes
+        /// from here (90 kHz) on is the next stretch's, already shown.
+        until: Option<i64>,
+    },
+    /// Playing backwards: decode the next stretch back with the same
+    /// decoder (and its frames on the GPU), dropping what it holds.
+    Restart {
+        generation: u64,
+        from: i64,
+        until: Option<i64>,
     },
     /// No stream of this kind until the next `Start`.
     Stop,
@@ -91,7 +101,16 @@ pub(crate) fn run(
     loop {
         // A file to play (or the same one, sought).
         if let Some((request, generation)) = files.take(&latest) {
-            if !file::demux(request, generation, &latest, &selection, &out, hw(), &files) {
+            if !file::demux(
+                request,
+                generation,
+                &latest,
+                &selection,
+                &out,
+                hw(),
+                &files,
+                control.output_size(),
+            ) {
                 return;
             }
             continue;
@@ -162,7 +181,7 @@ fn demux_segment(
     // Video.
     let mut video_index = None;
     if let Some(stream) = primary_video(&input) {
-        match start_video(&stream, generation, &out.video, hw, NO_SKIP) {
+        match start_video(&stream, generation, &out.video, hw, NO_SKIP, None) {
             Some(index) => video_index = index,
             None => return false,
         }
@@ -215,7 +234,7 @@ fn demux_segment(
                 && video_index.is_none()
                 && stream.id() == PRIMARY_VIDEO_PID
             {
-                match start_video(&stream, generation, &out.video, hw, NO_SKIP) {
+                match start_video(&stream, generation, &out.video, hw, NO_SKIP, None) {
                     Some(i) => video_index = i,
                     None => return false,
                 }
@@ -274,6 +293,7 @@ pub(crate) fn start_video(
     tx: &SyncSender<Msg<decoder::Video>>,
     hw: Option<&HwDevice>,
     from: i64,
+    until: Option<i64>,
 ) -> Option<Option<usize>> {
     match open_video(&stream.parameters(), hw) {
         Ok(decoder) => {
@@ -283,6 +303,7 @@ pub(crate) fn start_video(
                 decoder,
                 time_base: stream.time_base(),
                 from,
+                until,
             };
             tx.send(msg).ok().map(|()| Some(stream.index()))
         }
@@ -322,6 +343,7 @@ pub(crate) fn start_audio(
                 decoder,
                 time_base: stream.time_base,
                 from,
+                until: None,
             };
             tx.send(msg).ok().map(|()| Some(stream.index))
         }
