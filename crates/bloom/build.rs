@@ -31,6 +31,7 @@ const CRATES: &[&str] = &[
     "resvg",
     "subparse",
     "isolang",
+    "encoding_rs",
     "dolby_vision",
 ];
 

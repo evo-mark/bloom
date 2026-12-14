@@ -28,6 +28,7 @@ pub struct Config {
     pub audio: AudioConfig,
     pub music: MusicConfig,
     pub player: PlayerConfig,
+    pub subtitles: SubtitlesConfig,
     pub opensubtitles: OpenSubtitlesConfig,
     pub thetvdb: TheTvdbConfig,
     pub privacy: PrivacyConfig,
@@ -144,6 +145,211 @@ pub enum HorizontalScrollAction {
 
 impl HorizontalScrollAction {
     pub const ALL: [Self; 2] = [Self::Seek, Self::Nothing];
+}
+
+/// Settings → Subtitles. The style is for text subtitles (subtitle files,
+/// a file's text tracks); picture subtitles (discs, PGS, VobSub) keep the
+/// look they were made with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitlesConfig {
+    /// Languages wanted, most wanted first (ISO 639-3 codes). Empty: the
+    /// system's language.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    /// Show subtitles in a preferred language when playback starts.
+    pub show_by_default: bool,
+    /// When none are showing, show forced subtitles (signs, other
+    /// languages spoken) in the audio's language.
+    pub forced: bool,
+    /// Load a subtitle file found beside a video file (`film.en.srt`…).
+    pub find_files: bool,
+    /// What subtitle files are written in, when it can't be told.
+    pub encoding: SubtitleEncoding,
+    /// Font family; `None`: the interface's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    pub bold: bool,
+    /// Text size, in percent of the usual (see [`SUBTITLE_SIZE`]).
+    pub size: u32,
+    /// `#rrggbb`.
+    pub colour: String,
+    pub outline: Outline,
+    pub outline_colour: String,
+    pub shadow: bool,
+    /// A box behind the text.
+    pub background: bool,
+    pub background_colour: String,
+    /// The box's opacity, in percent.
+    pub background_opacity: u32,
+    /// Distance from the bottom of the picture, in percent of its height
+    /// (see [`SUBTITLE_POSITION`]).
+    pub position: u32,
+    pub alignment: Alignment,
+}
+
+/// Range of [`SubtitlesConfig::size`], in percent.
+pub const SUBTITLE_SIZE: std::ops::RangeInclusive<u32> = 50..=200;
+/// Range of [`SubtitlesConfig::position`], in percent of the picture.
+pub const SUBTITLE_POSITION: std::ops::RangeInclusive<u32> = 0..=40;
+
+impl Default for SubtitlesConfig {
+    fn default() -> Self {
+        Self {
+            languages: Vec::new(),
+            show_by_default: false,
+            forced: true,
+            find_files: true,
+            encoding: SubtitleEncoding::default(),
+            font: None,
+            bold: false,
+            size: 100,
+            colour: "#ffffff".into(),
+            outline: Outline::default(),
+            outline_colour: "#000000".into(),
+            shadow: false,
+            background: false,
+            background_colour: "#000000".into(),
+            background_opacity: 65,
+            position: 6,
+            alignment: Alignment::default(),
+        }
+    }
+}
+
+impl SubtitlesConfig {
+    /// The languages wanted, most wanted first: those chosen, else the
+    /// system's.
+    pub fn languages(&self) -> Vec<String> {
+        if self.languages.is_empty() {
+            vec![bloom_engine::languages::system().to_string()]
+        } else {
+            self.languages.clone()
+        }
+    }
+
+    /// What subtitle files are read as.
+    pub fn file_encoding(&self) -> crate::subtitles::Encoding {
+        encoding_rs::Encoding::for_label(self.encoding.label()?.as_bytes())
+    }
+
+    /// For the playback engine.
+    pub fn preferences(&self) -> bloom_engine::SubtitlePreferences {
+        bloom_engine::SubtitlePreferences {
+            languages: self.languages(),
+            show: self.show_by_default,
+            forced: self.forced,
+        }
+    }
+}
+
+/// How thick the line around subtitle text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outline {
+    None,
+    Thin,
+    #[default]
+    Normal,
+    Thick,
+}
+
+impl Outline {
+    pub const ALL: [Self; 4] = [Self::None, Self::Thin, Self::Normal, Self::Thick];
+
+    /// Thickness as a fraction of the text size.
+    pub fn fraction(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Thin => 0.035,
+            Self::Normal => 0.06,
+            Self::Thick => 0.1,
+        }
+    }
+}
+
+/// Which side subtitle lines line up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Alignment {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
+impl Alignment {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Centre, Self::Right];
+}
+
+/// The character encoding assumed for subtitle files that don't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleEncoding {
+    /// Guessed from the file's contents.
+    #[default]
+    Auto,
+    Utf8,
+    /// Western European.
+    Windows1252,
+    /// Central European.
+    Windows1250,
+    /// Cyrillic.
+    Windows1251,
+    Windows1253,
+    Windows1254,
+    Windows1255,
+    Windows1256,
+    Windows1257,
+    Windows874,
+    Koi8R,
+    Gbk,
+    Big5,
+    ShiftJis,
+    EucKr,
+}
+
+impl SubtitleEncoding {
+    pub const ALL: [Self; 16] = [
+        Self::Auto,
+        Self::Utf8,
+        Self::Windows1252,
+        Self::Windows1250,
+        Self::Windows1251,
+        Self::Koi8R,
+        Self::Windows1253,
+        Self::Windows1254,
+        Self::Windows1255,
+        Self::Windows1256,
+        Self::Windows1257,
+        Self::Windows874,
+        Self::Gbk,
+        Self::Big5,
+        Self::ShiftJis,
+        Self::EucKr,
+    ];
+
+    /// The WHATWG label, for decoding; `None` to guess.
+    pub fn label(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Auto => return None,
+            Self::Utf8 => "utf-8",
+            Self::Windows1252 => "windows-1252",
+            Self::Windows1250 => "windows-1250",
+            Self::Windows1251 => "windows-1251",
+            Self::Windows1253 => "windows-1253",
+            Self::Windows1254 => "windows-1254",
+            Self::Windows1255 => "windows-1255",
+            Self::Windows1256 => "windows-1256",
+            Self::Windows1257 => "windows-1257",
+            Self::Windows874 => "windows-874",
+            Self::Koi8R => "koi8-r",
+            Self::Gbk => "gbk",
+            Self::Big5 => "big5",
+            Self::ShiftJis => "shift_jis",
+            Self::EucKr => "euc-kr",
+        })
+    }
 }
 
 /// Settings → Integrations.
@@ -794,6 +1000,14 @@ impl Config {
         reset
     }
 
+    /// The disc player's settings: discs pick their subtitles in the most
+    /// wanted language.
+    pub fn player_settings(&self) -> PlayerSettings {
+        let languages = self.subtitles.languages();
+        self.player
+            .to_settings(languages.first().map_or("eng", String::as_str))
+    }
+
     /// The file holds a credential (API key or token).
     fn has_secrets(&self) -> bool {
         self.opensubtitles.api_key.is_some()
@@ -1096,7 +1310,6 @@ pub struct PlayerConfig {
     /// remembers what each disc needed.
     pub region: String,
     pub audio_language: String,
-    pub subtitle_language: String,
     pub menu_language: String,
     pub country_code: String,
     pub parental_age: u32,
@@ -1118,7 +1331,6 @@ impl Default for PlayerConfig {
         Self {
             region: AUTO_REGION.into(),
             audio_language: d.audio_language,
-            subtitle_language: d.subtitle_language,
             menu_language: d.menu_language,
             country_code: d.country_code,
             parental_age: d.parental_age,
@@ -1148,14 +1360,16 @@ impl PlayerConfig {
         }
     }
 
-    pub fn to_settings(&self) -> PlayerSettings {
+    /// The disc player's settings, with subtitles in `subtitle_language`
+    /// (see [`Config::player_settings`]).
+    pub fn to_settings(&self, subtitle_language: &str) -> PlayerSettings {
         let region = self
             .fixed_region()
             .unwrap_or_else(crate::regions::from_locale);
         PlayerSettings {
             region,
             audio_language: self.audio_language.clone(),
-            subtitle_language: self.subtitle_language.clone(),
+            subtitle_language: subtitle_language.to_string(),
             menu_language: self.menu_language.clone(),
             country_code: self.country_code.clone(),
             parental_age: self.parental_age,
@@ -1532,7 +1746,7 @@ mod tests {
         let c: Config =
             toml::from_str("keydb = \"/tmp/KEYDB.cfg\"\n[player]\nregion = \"b\"\n").unwrap();
         assert_eq!(c.keydb.as_deref(), Some(Path::new("/tmp/KEYDB.cfg")));
-        assert_eq!(c.player.to_settings().region, Region::B);
+        assert_eq!(c.player_settings().region, Region::B);
         assert_eq!(c.player.audio_language, "eng");
     }
 }

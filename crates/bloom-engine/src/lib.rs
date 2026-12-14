@@ -15,6 +15,7 @@
 mod dvd;
 mod engine;
 mod file;
+pub mod languages;
 mod overlay_schedule;
 mod sink;
 
@@ -22,7 +23,7 @@ pub use bloom_disc::{AudioTrack, PlaylistInfo, SubtitleTrack, VideoTrack};
 pub use dvd::dvd_streams;
 pub use engine::{
     Command, DiscTitle, Engine, EngineConfig, EngineEvent, PlaybackPosition, SkipMenus, StartMode,
-    Streams,
+    Streams, SubtitlePreferences,
 };
 pub use file::is_media_file;
 pub use sink::{FileInfo, NullSink, PtsClock, StreamSink};

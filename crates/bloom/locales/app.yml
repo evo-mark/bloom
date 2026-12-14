@@ -11,6 +11,8 @@ common.on:
   en-GB: "On"
 common.remove:
   en-GB: "Remove"
+common.no_matches:
+  en-GB: "No matches"
 common.unknown:
   en-GB: "Unknown"
 common.loading:
@@ -509,6 +511,165 @@ settings.page.recording:
   en-GB: "Recording"
 settings.empty:
   en-GB: "No settings here yet."
+settings.subtitles_choosing:
+  en-GB: "Choosing subtitles"
+settings.subtitles_languages:
+  en-GB: "Preferred languages"
+settings.subtitles_languages_info:
+  en-GB: "The languages you'd like subtitles in, most wanted first. Bloom picks the first of them a disc or file has. Discs are told the first one, for the subtitles they choose themselves."
+settings.subtitles_add_language:
+  en-GB: "Add language"
+settings.subtitles_system_language:
+  en-GB: "%{name} (your system's language)"
+settings.move_up:
+  en-GB: "Move up"
+settings.subtitles_show:
+  en-GB: "Show subtitles by default"
+settings.subtitles_show_info:
+  en-GB: "Turn subtitles on in your preferred language when a video starts. Off, subtitles stay off, except for forced ones. Discs played with their menus choose their own."
+settings.subtitles_style:
+  en-GB: "Style"
+settings.subtitles_style_note:
+  en-GB: "For text subtitles: subtitle files, and text subtitles in video files. Disc subtitles are pictures and keep their own look."
+settings.subtitles_preview:
+  en-GB: "The quick brown fox\njumps over the lazy dog."
+settings.subtitles_font:
+  en-GB: "Font"
+settings.subtitles_font_info:
+  en-GB: "The typeface subtitles are written in. \"Default\" uses Bloom's own."
+settings.subtitles_font_search:
+  en-GB: "Search fonts"
+settings.subtitles_font_default:
+  en-GB: "Default"
+settings.subtitles_size:
+  en-GB: "Size"
+settings.subtitles_size_info:
+  en-GB: "How big subtitles are, compared with the usual size. They grow and shrink with the picture."
+settings.percent:
+  en-GB: "%{n}%"
+settings.subtitles_colour:
+  en-GB: "Text colour"
+  en-US: "Text color"
+settings.subtitles_colour_info:
+  en-GB: "The colour of the subtitle text."
+  en-US: "The color of the subtitle text."
+settings.subtitles_outline:
+  en-GB: "Outline"
+settings.subtitles_outline_info:
+  en-GB: "A line around each letter, so subtitles stand out against bright pictures."
+settings.subtitles_outline_colour:
+  en-GB: "Outline colour"
+  en-US: "Outline color"
+settings.subtitles_outline_colour_info:
+  en-GB: "The colour of the outline and shadow."
+  en-US: "The color of the outline and shadow."
+settings.subtitles_shadow:
+  en-GB: "Shadow"
+settings.subtitles_shadow_info:
+  en-GB: "A soft shadow below and to the right of the text."
+settings.subtitles_background:
+  en-GB: "Background"
+settings.subtitles_background_info:
+  en-GB: "Draw a box behind subtitles. Its colour and opacity are in Advanced Options."
+  en-US: "Draw a box behind subtitles. Its color and opacity are in Advanced Options."
+settings.subtitles_position:
+  en-GB: "Position"
+settings.subtitles_position_info:
+  en-GB: "How far above the bottom of the picture subtitles sit, as a share of its height. They still rise above the playback controls while those show."
+settings.subtitles_forced:
+  en-GB: "Show forced subtitles"
+settings.subtitles_forced_info:
+  en-GB: "When subtitles are off, still show a video file's forced subtitles in the language being heard: signs, and lines in other languages. Blu-ray discs show theirs anyway."
+settings.subtitles_find_files:
+  en-GB: "Find subtitle files"
+settings.subtitles_find_files_info:
+  en-GB: "Look for subtitle files named after a video file in its folder (\"Film.srt\", \"Film.en.srt\") and add the best match to the subtitles menu. It's shown when \"Show subtitles by default\" is on and it's in a preferred language."
+settings.subtitles_encoding:
+  en-GB: "Character encoding"
+settings.subtitles_encoding_info:
+  en-GB: "What subtitle files are written in. \"Automatic\" works it out; choose one if accented or non-Latin letters come out garbled. Applies to files loaded from now on."
+settings.subtitles_bold:
+  en-GB: "Bold text"
+settings.subtitles_bold_info:
+  en-GB: "Write subtitles in bold, for a heavier line."
+settings.subtitles_alignment:
+  en-GB: "Alignment"
+settings.subtitles_alignment_info:
+  en-GB: "Which side subtitle lines line up on."
+settings.subtitles_background_colour:
+  en-GB: "Background colour"
+  en-US: "Background color"
+settings.subtitles_background_colour_info:
+  en-GB: "The colour of the box behind subtitles, when Background is on."
+  en-US: "The color of the box behind subtitles, when Background is on."
+settings.subtitles_background_opacity:
+  en-GB: "Background opacity"
+settings.subtitles_background_opacity_info:
+  en-GB: "How solid the box behind subtitles is: at 0% the picture shows through completely."
+settings.colour.white:
+  en-GB: "White"
+settings.colour.yellow:
+  en-GB: "Yellow"
+settings.colour.cyan:
+  en-GB: "Cyan"
+settings.colour.green:
+  en-GB: "Green"
+settings.colour.magenta:
+  en-GB: "Magenta"
+settings.colour.red:
+  en-GB: "Red"
+settings.colour.blue:
+  en-GB: "Blue"
+settings.colour.grey:
+  en-GB: "Grey"
+  en-US: "Gray"
+settings.colour.black:
+  en-GB: "Black"
+settings.outline.none:
+  en-GB: "None"
+settings.outline.thin:
+  en-GB: "Thin"
+settings.outline.normal:
+  en-GB: "Normal"
+settings.outline.thick:
+  en-GB: "Thick"
+settings.alignment.left:
+  en-GB: "Left"
+settings.alignment.centre:
+  en-GB: "Centre"
+  en-US: "Center"
+settings.alignment.right:
+  en-GB: "Right"
+settings.encoding.auto:
+  en-GB: "Automatic"
+settings.encoding.utf8:
+  en-GB: "Unicode (UTF-8)"
+settings.encoding.western:
+  en-GB: "Western European (Windows-1252)"
+settings.encoding.central_european:
+  en-GB: "Central European (Windows-1250)"
+settings.encoding.cyrillic:
+  en-GB: "Cyrillic (%{name})"
+settings.encoding.greek:
+  en-GB: "Greek (Windows-1253)"
+settings.encoding.turkish:
+  en-GB: "Turkish (Windows-1254)"
+settings.encoding.hebrew:
+  en-GB: "Hebrew (Windows-1255)"
+settings.encoding.arabic:
+  en-GB: "Arabic (Windows-1256)"
+settings.encoding.baltic:
+  en-GB: "Baltic (Windows-1257)"
+settings.encoding.thai:
+  en-GB: "Thai (Windows-874)"
+settings.encoding.chinese_simplified:
+  en-GB: "Chinese, Simplified (GBK)"
+settings.encoding.chinese_traditional:
+  en-GB: "Chinese, Traditional (Big5)"
+settings.encoding.japanese:
+  en-GB: "Japanese (Shift JIS)"
+settings.encoding.korean:
+  en-GB: "Korean (EUC-KR)"
 settings.appearance:
   en-GB: "Appearance"
 settings.language:
@@ -1748,6 +1909,8 @@ about.crate.resvg:
   en-GB: "Drawing the tray icon"
 about.crate.subparse:
   en-GB: "Subtitle files"
+about.crate.encoding_rs:
+  en-GB: "Subtitle file character encodings"
 about.crate.isolang:
   en-GB: "Language names"
 about.crate.dolby_vision:

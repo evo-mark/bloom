@@ -38,9 +38,11 @@ Pick any of the disc's subtitle tracks from the Subtitles tab, or turn them off.
 
 Click **Open subtitle file…** to show subtitles from a file on your computer. Bloom reads SubRip (`.srt`), SubStation Alpha (`.ssa`, `.ass`) and MicroDVD (`.sub`) files.
 
+When you play a video file, Bloom also looks in its folder for a subtitle file named after it, such as `Film.srt` or `Film.en.srt`, and adds the best match for your [preferred languages](./settings#subtitles) to the Subtitles tab. Text subtitles are drawn in the font, size, colours and position chosen in [Settings → Subtitles](./settings#subtitles).
+
 ### Searching OpenSubtitles
 
-Bloom can search [opensubtitles.com](https://www.opensubtitles.com) and download subtitles for you. Click **Search OpenSubtitles…**, type the film's name and press <kbd>Enter</kbd>, then pick a result. Results are limited to your preferred subtitle language (English unless you've changed it): click the language chip to search every language instead.
+Bloom can search [opensubtitles.com](https://www.opensubtitles.com) and download subtitles for you. Click **Search OpenSubtitles…**, type the film's name and press <kbd>Enter</kbd>, then pick a result. Results are limited to your first [preferred subtitle language](./settings#subtitles) (your system's language unless you've changed it): click the language chip to search every language instead.
 
 This needs a free OpenSubtitles API key:
 

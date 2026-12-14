@@ -102,9 +102,10 @@ pub(super) struct Palette {
     /// Picture-in-picture buttons.
     pub video_button: Rgba,
     pub video_button_hover: Rgba,
-    /// External subtitle text and its background.
-    pub subtitle_text: Rgba,
-    pub subtitle_bg: Rgba,
+    /// The stand-in picture behind Settings → Subtitles' preview: its
+    /// top and bottom.
+    pub subtitle_preview: Rgba,
+    pub subtitle_preview_alt: Rgba,
 }
 
 static DARK: LazyLock<Palette> = LazyLock::new(|| parse(include_str!("../../themes/dark.toml")));

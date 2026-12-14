@@ -823,6 +823,7 @@ dependencies = [
  "bloom-media",
  "clap",
  "directories",
+ "encoding_rs",
  "fastrand",
  "gpui",
  "gpui_platform",
@@ -876,6 +877,7 @@ version = "0.1.0"
 dependencies = [
  "bloom-disc",
  "bloom-dvd",
+ "isolang",
  "thiserror 2.0.21",
  "tracing",
 ]

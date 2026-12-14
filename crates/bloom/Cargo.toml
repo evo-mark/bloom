@@ -29,6 +29,7 @@ async-channel.workspace = true
 clap.workspace = true
 subparse.workspace = true
 isolang.workspace = true
+encoding_rs.workspace = true
 ureq.workspace = true
 libc = "0.2"
 serde_json.workspace = true

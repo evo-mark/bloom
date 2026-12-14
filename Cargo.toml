@@ -43,6 +43,7 @@ cpal = { version = "0.18", features = ["pipewire"] }
 clap = { version = "4", features = ["derive"] }
 subparse = "0.7"
 isolang = "2.4"
+encoding_rs = "0.8"
 ureq = { version = "3", features = ["json"] }
 serde_json = "1"
 regex = "1"

@@ -32,6 +32,7 @@ use image::{Frame, RgbaImage};
 use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
 use super::audio_cd::{self as audio_cd_ui, CdImport, CdMenu, ImportEvent, ImportPhase};
+use super::autocomplete::AutocompleteState;
 use super::breadcrumbs::{self, Crumb};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
@@ -70,6 +71,7 @@ use super::shortcut_editor::{self, ShortcutEditor};
 use super::shortcuts;
 use super::sidebar::{self, SidebarItem};
 use super::song_menu::{self, SongMenu, SongMenuModel};
+use super::subtitle_text;
 use super::tag_editor::{self, Status as TagStatus, TagEditor};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
@@ -303,6 +305,8 @@ pub struct PlayerView {
     keys: KeysState,
     /// Settings → Privacy: the "Never remember" field and "Clear history".
     privacy: PrivacyState,
+    /// Settings → Subtitles → "Font".
+    pub(super) subtitle_font: AutocompleteState,
     /// Settings → Audio: the folder field and the audio found.
     /// Settings → Integrations: the ListenBrainz token field.
     integrations: IntegrationsState,
@@ -868,6 +872,7 @@ impl PlayerView {
             open_select: None,
             keys: KeysState::default(),
             privacy: PrivacyState::new(cx.focus_handle()),
+            subtitle_font: AutocompleteState::new(cx.focus_handle()),
             integrations: IntegrationsState {
                 token_focus: cx.focus_handle(),
                 show_token: false,
@@ -1080,7 +1085,7 @@ impl PlayerView {
             source: source.clone(),
             keydb: keys::active(self.config.keydb.as_deref()),
             storage_root: Config::storage_root(),
-            settings: self.config.player.to_settings(),
+            settings: self.config.player_settings(),
             start,
             skip_menus: self.config.player.skip_menus(),
             disc_regions: if self.config.player.fixed_region().is_none() {
@@ -1088,6 +1093,7 @@ impl PlayerView {
             } else {
                 Default::default()
             },
+            subtitles: self.config.subtitles.preferences(),
         };
 
         let (tx, rx) = async_channel::unbounded();
@@ -1190,9 +1196,15 @@ impl PlayerView {
             self.recent.touch(&source, volume);
             self.want_frames(vec![source.clone()], cx);
         }
-        if matches!(start, StartMode::Resume(_)) {
+        let resuming = matches!(start, StartMode::Resume(_));
+        if resuming {
             self.restore_subtitles(&source, cx);
             self.restore_audio(&source);
+        }
+        if self.config.subtitles.find_files && is_media_file(&source) {
+            // A choice being restored isn't to be overridden.
+            let restoring = resuming && self.recent.subtitles(&source).is_some();
+            self.find_subtitles_beside(&source, !restoring, cx);
         }
         self.restore_framing(&source);
         self.drive = drive;
@@ -3601,9 +3613,10 @@ impl PlayerView {
         tracing::info!(?saved, "restoring subtitles");
         match saved {
             SavedSubtitles::File { path } => {
+                let encoding = self.config.subtitles.file_encoding();
                 let load = cx
                     .background_executor()
-                    .spawn(async move { ExternalSubtitles::load(&path) });
+                    .spawn(async move { ExternalSubtitles::load(&path, encoding) });
                 cx.spawn(async move |this, cx| {
                     let loaded = load.await;
                     let _ = this.update(cx, |view, cx| {
@@ -3622,6 +3635,49 @@ impl PlayerView {
             }
             other => self.pending_subtitles = Some(other),
         }
+    }
+
+    /// Load a subtitle file found beside the video file `source` (Settings
+    /// → Subtitles → "Find subtitle files"), so it's in the subtitles menu;
+    /// shown straight away if `may_show`, subtitles show by default, and
+    /// it's in a language wanted.
+    fn find_subtitles_beside(&mut self, source: &Path, may_show: bool, cx: &mut Context<Self>) {
+        let subtitles = &self.config.subtitles;
+        let languages = subtitles.languages();
+        let encoding = subtitles.file_encoding();
+        let show = may_show && subtitles.show_by_default;
+        let video = source.to_path_buf();
+        let load = cx.background_executor().spawn(async move {
+            let found = crate::subtitles::find_beside(&video, &languages)?;
+            match ExternalSubtitles::load(&found.path, encoding) {
+                Ok(subs) => Some((subs, found.wanted)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "subtitle file beside the video unreadable");
+                    None
+                }
+            }
+        });
+        let source = source.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let Some((subs, wanted)) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                // Unless playback moved on, or a file was chosen meanwhile.
+                if view.source.as_deref() != Some(source.as_path()) || view.external_subs.is_some()
+                {
+                    return;
+                }
+                tracing::info!(file = %subs.name, wanted, "subtitle file found beside the video");
+                view.external_subs = Some(subs);
+                if show && wanted {
+                    view.external_active = true;
+                    view.send(Command::SelectSubtitle(None));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Apply a saved disc subtitle choice now that the tracks are known:
@@ -3658,6 +3714,7 @@ impl PlayerView {
             multiple: false,
             prompt: Some(t!("media.add_subtitles_prompt").into()),
         });
+        let encoding = self.config.subtitles.file_encoding();
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
@@ -3665,7 +3722,7 @@ impl PlayerView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let loaded = ExternalSubtitles::load(&path);
+            let loaded = ExternalSubtitles::load(&path, encoding);
             let _ = this.update(cx, |view, cx| {
                 match loaded {
                     Ok(subs) => {
@@ -3690,7 +3747,12 @@ impl PlayerView {
         self.close_media_menu(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let language = os_api::search_language(&self.config.player.subtitle_language)
+        let language = self
+            .config
+            .subtitles
+            .languages()
+            .first()
+            .and_then(|l| os_api::search_language(l))
             .map(|code| (code, language_name(code)));
         let has_key = self.config.opensubtitles.api_key().is_some();
         let query = if self.source.is_some() {
@@ -3796,6 +3858,7 @@ impl PlayerView {
         let Some(key) = self.config.opensubtitles.api_key() else {
             return;
         };
+        let encoding = self.config.subtitles.file_encoding();
         let Some(state) = &mut self.os_search else {
             return;
         };
@@ -3807,7 +3870,7 @@ impl PlayerView {
             let file = OpenSubtitles::new(key).download(result.file_id)?;
             tracing::info!(file = %file.file_name, remaining = ?file.remaining, "subtitle downloaded");
             // Cached so a resumed session can reload it without downloading.
-            ExternalSubtitles::save_to_cache(&file.file_name, &file.bytes)
+            ExternalSubtitles::save_to_cache(&file.file_name, &file.bytes, encoding)
         });
         state.task = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -3834,9 +3897,9 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// External subtitle text due now, sized to the video frame.
-    /// The external subtitle line for a picture `frame_h` tall, raised by
-    /// `lift` (to clear the controller).
+    /// The text subtitles due now (a subtitle file's, or a file's text
+    /// track's) for a picture `frame_h` tall, raised by `lift` (to clear
+    /// the controller), in the style chosen in Settings → Subtitles.
     fn external_cue(&self, frame_h: f32, lift: f32) -> Option<impl IntoElement + use<>> {
         let text = if self.external_active {
             self.external_subs
@@ -3847,33 +3910,12 @@ impl PlayerView {
                 .at(self.file_subtitle_stream()?, self.playback_time()?)
                 .text?
         };
-        let size = (frame_h * 0.045).max(if frame_h < 400.0 { 10.0 } else { 14.0 });
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(frame_h * 0.06 + lift))
-                .flex()
-                .justify_center()
-                .px_8()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(colors().subtitle_bg)
-                        .text_color(colors().subtitle_text)
-                        .text_size(px(size))
-                        .line_height(px(size * 1.25))
-                        .text_center()
-                        .children(
-                            text.lines()
-                                .map(|l| div().child(l.to_string()))
-                                .collect::<Vec<_>>(),
-                        ),
-                ),
-        )
+        Some(subtitle_text::cue(
+            &text,
+            &self.config.subtitles,
+            frame_h,
+            lift,
+        ))
     }
 
     /// The playing file's subtitle stream that's showing (its index), if
@@ -7281,6 +7323,36 @@ impl PlayerView {
         self.save_session();
     }
 
+    /// Settings → Subtitles → "Font" opened: "Default" (the interface's
+    /// font), then every installed font.
+    pub(super) fn open_subtitle_font(&mut self, cx: &mut Context<Self>) {
+        let mut fonts: Vec<String> = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            // gpui's own aliases (".SystemUIFont"…).
+            .filter(|f| !f.starts_with('.'))
+            .collect();
+        fonts.sort_by_key(|f| f.to_lowercase());
+        fonts.dedup();
+        let mut options = vec![SharedString::from(t!("settings.subtitles_font_default"))];
+        options.extend(fonts.into_iter().map(SharedString::from));
+        self.subtitle_font.set_options(options);
+    }
+
+    /// A font picked for subtitles (option 0: the default).
+    pub(super) fn pick_subtitle_font(&mut self, index: usize, cx: &mut Context<Self>) {
+        let font = (index > 0)
+            .then(|| {
+                self.subtitle_font
+                    .options()
+                    .get(index)
+                    .map(ToString::to_string)
+            })
+            .flatten();
+        self.update_config(|c| c.subtitles.font = font, cx);
+    }
+
     /// A key press in the "Never remember" field.
     pub(super) fn exclusion_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
@@ -8577,7 +8649,7 @@ impl PlayerView {
                 }
             }
             let keydb = keys::active(self.config.keydb.as_deref());
-            let settings = self.config.player.to_settings();
+            let settings = self.config.player_settings();
             cx.spawn(async move |this, cx| {
                 let source = device.clone();
                 let result = cx
@@ -10723,6 +10795,8 @@ impl Render for PlayerView {
                         keys_state: &self.keys,
                         privacy: &self.privacy,
                         privacy_focused: self.privacy.focus.is_focused(window),
+                        subtitle_font: &self.subtitle_font,
+                        subtitle_font_focused: self.subtitle_font.focus.is_focused(window),
                         // While the first look is under way, "Looking…".
                         audio_types: (!(self.music.extensions.is_empty()
                             && self.library_status.busy()))

@@ -136,6 +136,7 @@ pub(crate) fn run(
         disc_spu: None,
         user_spu: None,
         sent_spu: None,
+        want_subtitles: None,
         pending_seek: None,
         start: None,
         paused: false,
@@ -145,6 +146,12 @@ pub(crate) fn run(
         read_since_skip: 0,
     };
     p.geometry = Geometry::of(&p.dvd);
+    if config.subtitles.show
+        && matches!(config.start, StartMode::FirstPlay)
+        && config.skip_menus.dvd
+    {
+        p.want_subtitles = Some(config.subtitles.clone());
+    }
 
     // Where to begin, once libdvdnav's machine has started (at the first
     // read): a title skips the rest of First Play, as other players do, and
@@ -285,6 +292,9 @@ struct Player {
     user_spu: Option<Option<u8>>,
     /// What the player was last told about subtitles.
     sent_spu: Option<(Option<u32>, bool)>,
+    /// Subtitles to choose by language once the film's streams are known
+    /// (played without menus, with subtitles shown by default).
+    want_subtitles: Option<crate::SubtitlePreferences>,
 
     paused: bool,
     secondary_mix: (f32, i64),
@@ -854,6 +864,7 @@ impl Player {
     fn read_streams(&mut self) {
         self.audio = self.dvd.audio_streams();
         self.spus = self.dvd.spu_streams();
+        self.choose_wanted_subtitles();
         let streams = streams(&self.dvd, &self.audio, &self.spus);
         if streams != self.streams {
             self.streams = streams.clone();
@@ -861,6 +872,36 @@ impl Player {
         }
         self.choose_audio();
         self.report_subtitles();
+    }
+
+    /// Played without menus: once in the film, show subtitles in the most
+    /// wanted language it has (unless the viewer's chosen already).
+    fn choose_wanted_subtitles(&mut self) {
+        let in_title = self.title.is_some_and(|t| t != 0) && self.dvd.in_title();
+        if !in_title || self.spus.is_empty() {
+            return;
+        }
+        let Some(wanted) = self.want_subtitles.take() else {
+            return;
+        };
+        if self.user_spu.is_some() {
+            return;
+        }
+        let preferences = crate::SubtitlePreferences {
+            forced: false,
+            ..wanted
+        };
+        let tracks = self.spus.iter().map(|s| {
+            (
+                u32::from(s.logical),
+                s.language.as_deref().unwrap_or_default(),
+                false,
+            )
+        });
+        if let Some(logical) = preferences.choose(tracks, "") {
+            tracing::info!(logical, "DVD subtitles in a preferred language");
+            self.user_spu = Some(u8::try_from(logical).ok());
+        }
     }
 
     /// Play the audio stream the viewer chose, else the disc's.

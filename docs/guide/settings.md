@@ -1,5 +1,5 @@
 ---
-description: "Every Bloom setting explained: interface, controls, playback, video (HDR tone mapping and SD upscaling), audio, library and updates."
+description: "Every Bloom setting explained: interface, controls, playback, video (HDR tone mapping and SD upscaling), audio, subtitles, library and updates."
 ---
 
 # Settings
@@ -120,7 +120,36 @@ Under **Advanced Options**:
 | **Download missing artwork** | When an album has no cover in its folder or files, or an artist has no picture, look for one on [TheAudioDB](https://www.theaudiodb.com). Only album and artist names are sent. On by default. |
 | **Manually added** | Files and folders you dragged onto Bloom with **Add to library** ticked, from outside the folders above. Remove one to take it out of the library; the file itself stays where it is. |
 
-The **Subtitles** page has no settings yet.
+### Subtitles
+
+| Setting | What it does |
+|---|---|
+| **Preferred languages** | The languages you'd like subtitles in, most wanted first. Until you add one, it's your system's language. **Add language** adds another below the others; **Move up** and **Remove** change the order. Discs are told the first one, for the subtitles they pick themselves. |
+| **Show subtitles by default** | Turn subtitles on in your most preferred language that a video file has when it starts, or a disc when its menus are skipped. Discs played with their menus choose their own. Off by default. |
+
+Under **Style**, for text subtitles: subtitle files, and text subtitles inside video files. Disc subtitles (and picture subtitles in video files, such as PGS or VobSub) are pictures, and keep the look they were made with. A preview shows your choices as you make them.
+
+| Setting | What it does |
+|---|---|
+| **Font** | The typeface subtitles are written in, from the fonts installed on your computer: click the field and type part of a font's name to find it, then pick it with the mouse or the arrow keys and <kbd>Enter</kbd>. **Default** uses Bloom's own. |
+| **Size** | How big subtitles are, from 50% to 200% of the usual size. They grow and shrink with the picture. |
+| **Text colour** | White (the default), yellow, cyan, green, magenta, red, blue, grey or black. |
+| **Outline** | A line around each letter so subtitles stand out against bright pictures: **None**, **Thin**, **Normal** (the default) or **Thick**. |
+| **Outline colour** | The colour of the outline and shadow. Black by default. |
+| **Shadow** | A soft shadow below and to the right of the text. |
+| **Background** | Draw a box behind subtitles. |
+| **Position** | How far above the bottom of the picture subtitles sit, as a share of its height. They still rise above the playback controls while those show. |
+
+Under **Advanced Options**:
+
+| Setting | What it does |
+|---|---|
+| **Show forced subtitles** | When subtitles are off, still show a video file's forced subtitles in the language being heard: signs, and lines spoken in other languages. On by default. Blu-ray discs show theirs anyway. |
+| **Find subtitle files** | Look for subtitle files named after a video file in its folder, such as `Film.srt`, `Film.en.srt` or `Film.French.srt`, and add the best match to the Subtitles tab. It's shown straight away when **Show subtitles by default** is on and it's in a preferred language (or doesn't say). On by default. |
+| **Character encoding** | What subtitle files are written in. **Automatic** works it out; choose one if accented or non-Latin letters come out garbled. |
+| **Bold text** | Write subtitles in bold. |
+| **Alignment** | Which side subtitle lines line up on: **Left**, **Centre** or **Right**. |
+| **Background colour** and **Background opacity** | The colour of the box behind subtitles, and how solid it is. |
 
 ## System
 
@@ -140,13 +169,12 @@ The **Network** page has no settings yet.
 
 ## The settings file
 
-Bloom saves your settings in `~/.config/bloom/config.toml`. You don't normally need to edit it, but a few things can only be set there, such as your [OpenSubtitles API key](./audio-and-subtitles#searching-opensubtitles) and your preferred disc languages:
+Bloom saves your settings in `~/.config/bloom/config.toml`. You don't normally need to edit it, but a few things can only be set there, such as your [OpenSubtitles API key](./audio-and-subtitles#searching-opensubtitles) and your preferred disc audio and menu languages (subtitle languages are under [Subtitles](#subtitles)):
 
 ```toml
 [player]
 region = "auto"           # Blu-ray region: auto, A, B or C
 audio_language = "eng"    # preferred soundtrack language
-subtitle_language = "eng" # preferred subtitle language
 menu_language = "eng"     # preferred menu language
 ```
 

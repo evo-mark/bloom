@@ -95,6 +95,60 @@ pub struct EngineConfig {
     /// Regions to play particular discs with (by [`DiscInfo::key`]),
     /// overriding `settings.region`.
     pub disc_regions: HashMap<String, Region>,
+    /// Which subtitles show when playback starts.
+    pub subtitles: SubtitlePreferences,
+}
+
+/// Which subtitles show when playback starts (Settings → Subtitles).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubtitlePreferences {
+    /// Languages wanted, most wanted first (any ISO 639 code).
+    pub languages: Vec<String>,
+    /// Show subtitles in the first of `languages` there are, rather than
+    /// none (or only forced ones).
+    pub show: bool,
+    /// When none show otherwise, show a file's forced subtitles (the
+    /// lines to read when the film's in your language) in its audio's
+    /// language.
+    pub forced: bool,
+}
+
+impl SubtitlePreferences {
+    /// Of `tracks` (language, is a forced track), the one to show when
+    /// playback starts, if any: the first preferred language's full track
+    /// (its forced-only one if that's all there is), else, with `forced`,
+    /// the forced track in `audio_language`.
+    pub fn choose<'a>(
+        &self,
+        tracks: impl IntoIterator<Item = (u32, &'a str, bool)> + Clone,
+        audio_language: &str,
+    ) -> Option<u32> {
+        use crate::languages;
+        let wanted = self
+            .show
+            .then(|| {
+                tracks
+                    .clone()
+                    .into_iter()
+                    .filter_map(|(n, lang, forced)| {
+                        languages::rank(&self.languages, lang).map(|rank| (rank, forced, n))
+                    })
+                    // Best language first; within it, a full track first.
+                    .min_by_key(|&(rank, forced, n)| (rank, forced, n))
+                    .map(|(_, _, n)| n)
+            })
+            .flatten();
+        wanted.or_else(|| {
+            self.forced
+                .then(|| {
+                    tracks
+                        .into_iter()
+                        .find(|&(_, lang, forced)| forced && languages::same(lang, audio_language))
+                        .map(|(n, _, _)| n)
+                })
+                .flatten()
+        })
+    }
 }
 
 /// Requests from the UI to the engine thread.
@@ -407,17 +461,10 @@ fn run(
     let mut streams = StreamState::default();
     let mut pending_start = None;
     let direct = match config.start {
-        StartMode::Resume(p) => {
-            play_direct(&mut disc, &mut *sink, &mut streams, p, &config.settings)
+        StartMode::Resume(p) => play_direct(&mut disc, &mut *sink, &mut streams, p, &config),
+        StartMode::FirstPlay if config.skip_menus != SkipMenus::default() => {
+            play_main_title(&mut disc, &mut *sink, &mut streams, &config, index_uhd)
         }
-        StartMode::FirstPlay if config.skip_menus != SkipMenus::default() => play_main_title(
-            &mut disc,
-            &mut *sink,
-            &mut streams,
-            &config.settings,
-            config.skip_menus,
-            index_uhd,
-        ),
         _ => false,
     };
     if !direct {
@@ -601,7 +648,7 @@ fn run(
                         playlist: title.playlist,
                         time: Duration::ZERO,
                     };
-                    if !play_direct(&mut disc, &mut *sink, &mut streams, start, &config.settings) {
+                    if !play_direct(&mut disc, &mut *sink, &mut streams, start, &config) {
                         // Back to the menus rather than nothing at all.
                         if let Err(e) = disc.play() {
                             tracing::warn!(error = %e, "could not restart with menus");
@@ -938,8 +985,7 @@ fn play_main_title(
     disc: &mut Disc,
     sink: &mut dyn StreamSink,
     streams: &mut StreamState,
-    settings: &PlayerSettings,
-    skip: SkipMenus,
+    config: &EngineConfig,
     index_uhd: bool,
 ) -> bool {
     let Some(main) = disc.main_title() else {
@@ -953,7 +999,7 @@ fn play_main_title(
             .video_tracks(main.playlist, 0)
             .first()
             .is_some_and(|v| v.is_uhd());
-    if !skip.applies(uhd) {
+    if !config.skip_menus.applies(uhd) {
         return false;
     }
     // Without navigation there's no disc-index title; number it by its
@@ -964,7 +1010,7 @@ fn play_main_title(
         time: Duration::ZERO,
     };
     tracing::info!(?p, duration = ?main.duration, "skipping menus: main title");
-    play_direct(disc, sink, streams, p, settings)
+    play_direct(disc, sink, streams, p, config)
 }
 
 /// Play `p`'s playlist without menus, from `p.time`.
@@ -973,8 +1019,9 @@ fn play_direct(
     sink: &mut dyn StreamSink,
     streams: &mut StreamState,
     p: PlaybackPosition,
-    settings: &PlayerSettings,
+    config: &EngineConfig,
 ) -> bool {
+    let settings = &config.settings;
     // Title search is often masked by the disc (menus, warnings), so a saved
     // position is resumed by playing its playlist directly, like a bookmark.
     if let Err(e) = disc.play_playlist(p.playlist) {
@@ -991,6 +1038,25 @@ fn play_direct(
     let pid = preferred_audio(disc, streams, &settings.audio_language);
     streams.selected_pid = pid;
     sink.select_audio(pid);
+    // Without the disc's menus nobody else chooses subtitles. Blu-ray
+    // streams aren't marked forced: libbluray shows forced captions itself.
+    if config.subtitles.show {
+        let tracks = disc.subtitle_tracks(p.playlist, streams.play_item);
+        let preferences = SubtitlePreferences {
+            forced: false,
+            ..config.subtitles.clone()
+        };
+        let chosen = preferences.choose(
+            tracks
+                .iter()
+                .map(|t| (t.number, t.language.as_str(), false)),
+            "",
+        );
+        if chosen.is_some() {
+            tracing::info!(?chosen, "subtitles in a preferred language");
+            disc.select_subtitle(chosen);
+        }
+    }
     tracing::info!(?p, ?pid, "playing without menus");
     true
 }
@@ -1000,7 +1066,7 @@ fn preferred_audio(disc: &mut Disc, streams: &StreamState, language: &str) -> Op
     let tracks = disc.audio_tracks(streams.playlist?, streams.play_item);
     tracks
         .iter()
-        .find(|t| t.language.eq_ignore_ascii_case(language))
+        .find(|t| crate::languages::same(&t.language, language))
         .or_else(|| tracks.first())
         .map(|t| t.pid)
 }
@@ -1076,6 +1142,39 @@ fn handle_command(disc: &mut Disc, sink: &dyn StreamSink, cmd: Command) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitles_chosen_by_preference() {
+        // (number, language, forced)
+        let tracks = [
+            (1, "eng", true),
+            (2, "fre", false),
+            (3, "eng", false),
+            (4, "ger", true),
+        ];
+        let prefs = |languages: &[&str], show, forced| SubtitlePreferences {
+            languages: languages.iter().map(|l| l.to_string()).collect(),
+            show,
+            forced,
+        };
+        // The best language's full track, not its forced one.
+        assert_eq!(
+            prefs(&["en", "fr"], true, true).choose(tracks, "eng"),
+            Some(3)
+        );
+        assert_eq!(
+            prefs(&["fra", "eng"], true, true).choose(tracks, "eng"),
+            Some(2)
+        );
+        // Only a forced track in that language: it's shown.
+        assert_eq!(prefs(&["deu"], true, false).choose(tracks, "eng"), Some(4));
+        // Not shown: only the forced track in the audio's language.
+        assert_eq!(prefs(&["fra"], false, true).choose(tracks, "eng"), Some(1));
+        assert_eq!(prefs(&["fra"], false, true).choose(tracks, "ger"), Some(4));
+        assert_eq!(prefs(&["fra"], false, false).choose(tracks, "eng"), None);
+        // None in a preferred language: forced ones still.
+        assert_eq!(prefs(&["spa"], true, true).choose(tracks, "eng"), Some(1));
+    }
 
     fn title(number: u32, secs: u64) -> DiscTitle {
         DiscTitle {

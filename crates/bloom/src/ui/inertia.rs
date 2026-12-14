@@ -143,6 +143,8 @@ pub(super) enum ScrollArea {
     OpenSubtitles,
     AudioTracks,
     SubtitleTracks,
+    /// An autocomplete field's suggestions.
+    Autocomplete,
 }
 
 impl ScrollArea {
@@ -179,6 +181,13 @@ impl Scrollers {
         let scroller = self.areas.entry(area).or_default();
         scroller.drawn = true;
         scroller.handle.clone()
+    }
+
+    /// Scroll `area` so its child `ix` shows, if it's drawn.
+    pub fn reveal(&self, area: ScrollArea, ix: usize) {
+        if let Some(s) = self.areas.get(&area) {
+            s.handle.scroll_to_item(ix);
+        }
     }
 
     /// A scroll over `area`. True if it set off a fling.

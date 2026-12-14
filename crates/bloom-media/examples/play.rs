@@ -159,6 +159,7 @@ fn main() {
             },
             start,
             disc_regions: Default::default(),
+            subtitles: Default::default(),
             skip_menus,
         },
         Box::new(sink),

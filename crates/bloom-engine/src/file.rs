@@ -72,10 +72,17 @@ pub(crate) fn run(
         audio: info.audio.clone(),
         subtitles: info.subtitles.clone(),
     }));
-    // Subtitles start off, but for forced ones in your language (signs,
-    // other languages spoken), as a disc shows them.
-    let forced = forced_subtitles(&info, &config.settings.audio_language);
-    select_subtitle(&emit, forced);
+    // Subtitles in a preferred language if they're to show; else off, but
+    // for forced ones in your language (signs, other languages spoken), as
+    // a disc shows them.
+    let chosen = config.subtitles.choose(
+        info.subtitles.iter().map(|s| {
+            let forced = info.forced_subtitles.contains(&s.number);
+            (s.number, s.language.as_str(), forced)
+        }),
+        &config.settings.audio_language,
+    );
+    select_subtitle(&emit, chosen);
     // Film time for secondary audio files.
     sink.set_timeline(Some(-info.start_pts));
 
@@ -201,16 +208,6 @@ fn select_subtitle(emit: &Emit, n: Option<u32>) {
         emit(EngineEvent::Navigation(Event::PgTextStStream(n)));
     }
     emit(EngineEvent::Navigation(Event::PgTextStEnabled(n.is_some())));
-}
-
-/// The forced subtitle track in `language`, if the file has one.
-fn forced_subtitles(info: &crate::FileInfo, language: &str) -> Option<u32> {
-    info.subtitles
-        .iter()
-        .find(|s| {
-            info.forced_subtitles.contains(&s.number) && s.language.eq_ignore_ascii_case(language)
-        })
-        .map(|s| s.number)
 }
 
 fn emit_position(emit: &Emit, time: Duration) {

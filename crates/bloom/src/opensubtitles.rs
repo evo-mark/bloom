@@ -341,7 +341,8 @@ mod tests {
             file.remaining
         );
         let subs =
-            crate::subtitles::ExternalSubtitles::from_bytes(file.file_name, &file.bytes).unwrap();
+            crate::subtitles::ExternalSubtitles::from_bytes(file.file_name, &file.bytes, None)
+                .unwrap();
         eprintln!(
             "first line at 10 min: {:?}",
             subs.text_at(std::time::Duration::from_secs(600))
