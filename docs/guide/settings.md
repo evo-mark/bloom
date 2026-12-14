@@ -115,6 +115,7 @@ Under **Advanced Options**:
 |---|---|
 | **Show waveform** | While music plays, draw the track's waveform on the seek bar, turning teal as it plays. On by default. |
 | **Device output** | The speakers or headphones Bloom plays through. **System default** follows your computer's sound settings. |
+| **Equaliser** | Shape the sound of everything Bloom plays: music, videos and discs. Off by default. Choose a preset (**Bass boost**, **Treble boost**, **Rock**, **Pop**, **Jazz**, **Classical**, **Electronic**, **Acoustic**, **Vocal** or **Loudness**), or **Custom** for your own. While it's on, ten sliders show the curve, from 31 Hz (deep bass) to 16 kHz (the highest treble), each raising or lowering its part of the sound by up to 12 dB. Moving a slider changes the sound straight away and saves your curve as **Custom**, starting from the preset you had. **Reset to flat** sets every slider back to 0. Where a curve raises some frequencies, Bloom turns everything down a little first, so loud passages don't distort. |
 | **Normalise volume** | Play every song at the same loudness, so quiet and loud recordings sound alike. Off by default. Switching it while a song plays takes effect straight away. Films aren't affected. |
 | **Pause for other players** | While Bloom is in the mini-player or the tray, fade out and pause the music when another app starts playing, such as a video in your browser. |
 | **Import** and **Format** | How audio CDs are imported: **Secure** or **Fast**, as **FLAC** or **MP3**. See [Audio CDs](./audio-cds#import-settings). |

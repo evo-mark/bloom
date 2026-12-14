@@ -27,10 +27,10 @@ use super::update_prompt::UpdateState;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
     AUTO_REGION, Alignment, AutoHide, CdFormat, CdImportMode, ClickAction, Config,
-    ContrastRecovery, ControlsConfig, Decryption, DoubleClickAction, FitToVideo, GamutMapping,
-    HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, Outline, PlayOnInsert,
-    RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction, SdUpscaling, SubtitleEncoding,
-    Theme, ToneMapping, UnlockDrive, WhilePlaying,
+    ContrastRecovery, ControlsConfig, Decryption, DoubleClickAction, EqPreset, FitToVideo,
+    GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, Outline,
+    PlayOnInsert, RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction, SdUpscaling,
+    SubtitleEncoding, Theme, ToneMapping, UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::mmbd;
@@ -131,6 +131,7 @@ pub(super) const RESTART_PLAYBACK: &str = "restart-playback";
 pub(super) const PLAY_ON_INSERT: &str = "play-on-insert";
 pub(super) const WHILE_PLAYING: &str = "while-playing";
 pub(super) const CD_IMPORT: &str = "cd-import";
+pub(super) const EQ_PRESET: &str = "eq-preset";
 pub(super) const CD_FORMAT: &str = "cd-format";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
@@ -1029,6 +1030,24 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     t!("settings.sound_output_info"),
                     output_select(config, audio_devices, open_select == Some(AUDIO_DEVICE), cx),
                 ))
+                .child(setting_row(
+                    "equaliser",
+                    t!("settings.equaliser"),
+                    t!("settings.equaliser_info"),
+                    select(
+                        EQ_PRESET,
+                        &EqPreset::ALL.map(|v| (eq_preset_label(v), v)),
+                        config.audio.equaliser.preset,
+                        open_select == Some(EQ_PRESET),
+                        |view, value, cx| {
+                            view.update_config(|c| c.audio.equaliser.preset = value, cx)
+                        },
+                        cx,
+                    ),
+                ))
+                .when(config.audio.equaliser.preset != EqPreset::Off, |d| {
+                    d.child(equaliser_editor(config, slider_bounds, cx))
+                })
                 .child(setting_row(
                     "normalise",
                     t!("settings.normalise"),
@@ -3213,6 +3232,260 @@ fn auto_hide_label(value: AutoHide) -> Cow<'static, str> {
         AutoHide::Always => t!("settings.auto_hide.always"),
         AutoHide::Never => t!("settings.auto_hide.never"),
     }
+}
+
+/// Shown name of an equaliser preset.
+fn eq_preset_label(value: EqPreset) -> Cow<'static, str> {
+    match value {
+        EqPreset::Off => t!("common.off"),
+        EqPreset::BassBoost => t!("settings.eq.bass_boost"),
+        EqPreset::TrebleBoost => t!("settings.eq.treble_boost"),
+        EqPreset::Rock => t!("settings.eq.rock"),
+        EqPreset::Pop => t!("settings.eq.pop"),
+        EqPreset::Jazz => t!("settings.eq.jazz"),
+        EqPreset::Classical => t!("settings.eq.classical"),
+        EqPreset::Electronic => t!("settings.eq.electronic"),
+        EqPreset::Acoustic => t!("settings.eq.acoustic"),
+        EqPreset::Vocal => t!("settings.eq.vocal"),
+        EqPreset::Loudness => t!("settings.eq.loudness"),
+        EqPreset::Custom => t!("settings.eq.custom"),
+    }
+}
+
+/// The equaliser's bands' slider ids…
+const EQ_SLIDERS: [&str; 10] = [
+    "eq-band-0",
+    "eq-band-1",
+    "eq-band-2",
+    "eq-band-3",
+    "eq-band-4",
+    "eq-band-5",
+    "eq-band-6",
+    "eq-band-7",
+    "eq-band-8",
+    "eq-band-9",
+];
+/// …and what dragging each does: its gain, from -12 dB at the bottom to
+/// +12 dB at the top.
+const EQ_APPLY: [fn(&mut Config, f32); 10] = [
+    |c, f| set_eq_band(c, 0, f),
+    |c, f| set_eq_band(c, 1, f),
+    |c, f| set_eq_band(c, 2, f),
+    |c, f| set_eq_band(c, 3, f),
+    |c, f| set_eq_band(c, 4, f),
+    |c, f| set_eq_band(c, 5, f),
+    |c, f| set_eq_band(c, 6, f),
+    |c, f| set_eq_band(c, 7, f),
+    |c, f| set_eq_band(c, 8, f),
+    |c, f| set_eq_band(c, 9, f),
+];
+
+fn set_eq_band(c: &mut Config, band: usize, fraction: f32) {
+    let db = (fraction * 2.0 - 1.0) * bloom_media::EQ_MAX_GAIN;
+    c.audio.equaliser.set_band(band, db);
+}
+
+/// A band's frequency, short: "31", "1k", "16k".
+fn band_label(hz: f32) -> String {
+    if hz >= 1000.0 {
+        format!("{}k", hz / 1000.0)
+    } else {
+        format!("{hz}")
+    }
+}
+
+/// A gain, with its sign: "+3", "−1.5", "0".
+fn gain_label(db: f32) -> String {
+    if db.abs() < 0.05 {
+        "0".into()
+    } else if db > 0.0 {
+        format!("+{db}")
+    } else {
+        format!("\u{2212}{}", -db)
+    }
+}
+
+const EQ_TRACK_H: f32 = 120.;
+
+/// Settings → Audio → "Equaliser": a vertical slider for each band, showing
+/// the curve in use. Moving one adjusts it (as "Custom").
+fn equaliser_editor(
+    config: &Config,
+    slider_bounds: &SliderBounds,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let eq = &config.audio.equaliser;
+    let gains = eq.gains().unwrap_or_default();
+    let max = bloom_media::EQ_MAX_GAIN;
+    let scale = div()
+        .flex_none()
+        .h(px(EQ_TRACK_H))
+        .mt(px(20.))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .items_end()
+        .text_xs()
+        .text_color(colors().muted)
+        .child(format!("+{max} dB"))
+        .child("0 dB")
+        .child(format!("\u{2212}{max} dB"));
+    let bands = bloom_media::EQ_BANDS.iter().enumerate().map(|(i, hz)| {
+        let fraction = (gains[i] / max + 1.0) / 2.0;
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .h(px(16.))
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .child(gain_label(gains[i])),
+            )
+            .child(vertical_slider(
+                SliderDrag {
+                    id: EQ_SLIDERS[i],
+                    apply: EQ_APPLY[i],
+                },
+                fraction,
+                slider_bounds,
+                cx,
+            ))
+            .child(div().text_xs().child(band_label(*hz)))
+    });
+    div()
+        .mx_3()
+        .mb_2()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(colors().border)
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .child(scale)
+                .child(div().flex_1().flex().children(bands)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(colors().muted)
+                        .child(t!("settings.eq.hint")),
+                )
+                .child(
+                    secondary_button("eq-reset", t!("settings.eq.reset")).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.update_config(
+                                |c| {
+                                    c.audio.equaliser.preset = EqPreset::Custom;
+                                    c.audio.equaliser.custom = Default::default();
+                                },
+                                cx,
+                            )
+                        },
+                    )),
+                ),
+        )
+}
+
+/// A slider standing up, at `fraction` (0 at the bottom, 1 at the top),
+/// its fill running from the middle. Dragged like [`slider`].
+fn vertical_slider(
+    drag: SliderDrag,
+    fraction: f32,
+    bounds: &SliderBounds,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let group: SharedString = format!("{}-slider", drag.id).into();
+    let bounds = bounds.clone();
+    let (fill_top, fill_h) = if fraction >= 0.5 {
+        (1.0 - fraction, fraction - 0.5)
+    } else {
+        (0.5, 0.5 - fraction)
+    };
+    div()
+        .id(drag.id)
+        .group(group.clone())
+        .relative()
+        .w(px(20.))
+        .h(px(EQ_TRACK_H))
+        .flex_none()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.begin_slider_drag(drag, ev.position, cx);
+            }),
+        )
+        .child(
+            canvas(
+                move |b, _, _| {
+                    bounds.borrow_mut().insert(drag.id, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(8.))
+                .w(px(4.))
+                .rounded_full()
+                .bg(colors().control),
+        )
+        // The 0 dB line.
+        .child(
+            div()
+                .absolute()
+                .top(gpui::relative(0.5))
+                .left(px(4.))
+                .w(px(12.))
+                .h(px(1.))
+                .bg(colors().border),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(gpui::relative(fill_top))
+                .h(gpui::relative(fill_h))
+                .left(px(8.))
+                .w(px(4.))
+                .rounded_full()
+                .bg(colors().accent),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(gpui::relative(1.0 - fraction))
+                .mt(px(-SLIDER_KNOB / 2.))
+                .left(px(10. - SLIDER_KNOB / 2.))
+                .size(px(SLIDER_KNOB))
+                .rounded_full()
+                .bg(colors().knob)
+                .border_1()
+                .border_color(colors().border)
+                .shadow_sm()
+                .group_hover(group, |s| s.border_2().border_color(colors().highlight)),
+        )
 }
 
 /// Where each settings slider was last drawn, by id (for mapping drags).

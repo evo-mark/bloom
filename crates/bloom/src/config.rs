@@ -918,6 +918,95 @@ pub struct AudioConfig {
     /// when a CD AccurateRip knows is imported.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub drive_offsets: BTreeMap<String, i32>,
+    /// The graphic equaliser over everything played.
+    pub equaliser: EqualiserConfig,
+}
+
+/// Settings → Audio → "Equaliser".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqualiserConfig {
+    pub preset: EqPreset,
+    /// The "Custom" curve: dB for each of [`bloom_media::EQ_BANDS`].
+    pub custom: bloom_media::EqGains,
+}
+
+impl EqualiserConfig {
+    /// The gains to play with (`None`: off).
+    pub fn gains(&self) -> Option<bloom_media::EqGains> {
+        match self.preset {
+            EqPreset::Off => None,
+            EqPreset::Custom => Some(self.custom),
+            preset => preset.gains(),
+        }
+    }
+
+    /// Set band `band` to `db` (whole and half dB). From a preset, its
+    /// curve becomes the custom one first, so a preset can be adjusted.
+    pub fn set_band(&mut self, band: usize, db: f32) {
+        if let Some(gains) = self.gains().filter(|_| self.preset != EqPreset::Custom) {
+            self.custom = gains;
+        }
+        self.preset = EqPreset::Custom;
+        if let Some(g) = self.custom.get_mut(band) {
+            let max = bloom_media::EQ_MAX_GAIN;
+            *g = ((db * 2.0).round() / 2.0).clamp(-max, max);
+        }
+    }
+}
+
+/// An equaliser curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EqPreset {
+    #[default]
+    Off,
+    BassBoost,
+    TrebleBoost,
+    Rock,
+    Pop,
+    Jazz,
+    Classical,
+    Electronic,
+    Acoustic,
+    Vocal,
+    Loudness,
+    Custom,
+}
+
+impl EqPreset {
+    pub const ALL: [Self; 12] = [
+        Self::Off,
+        Self::BassBoost,
+        Self::TrebleBoost,
+        Self::Rock,
+        Self::Pop,
+        Self::Jazz,
+        Self::Classical,
+        Self::Electronic,
+        Self::Acoustic,
+        Self::Vocal,
+        Self::Loudness,
+        Self::Custom,
+    ];
+
+    /// The preset's curve: dB at 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8 and
+    /// 16 kHz. `None` for Off and Custom.
+    pub fn gains(self) -> Option<bloom_media::EqGains> {
+        Some(match self {
+            Self::Off | Self::Custom => return None,
+            Self::BassBoost => [6.0, 5.0, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::TrebleBoost => [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0, 4.0, 5.0, 6.0],
+            Self::Rock => [4.0, 3.0, 2.0, 0.5, -1.0, -1.0, 0.5, 2.0, 3.0, 3.5],
+            Self::Pop => [-1.0, 0.0, 1.5, 3.0, 3.5, 2.5, 1.0, 0.0, -0.5, -1.0],
+            Self::Jazz => [3.0, 2.0, 1.0, 1.5, -1.0, -1.0, 0.0, 1.0, 2.0, 2.5],
+            Self::Classical => [3.5, 3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+            Self::Electronic => [5.0, 4.0, 1.5, 0.0, -1.5, 0.5, 0.0, 1.5, 3.0, 4.0],
+            Self::Acoustic => [3.0, 2.5, 1.5, 0.5, 1.0, 1.0, 2.0, 2.5, 2.0, 1.5],
+            Self::Vocal => [-2.0, -1.5, -0.5, 1.5, 3.5, 4.0, 3.0, 1.5, 0.0, -1.0],
+            Self::Loudness => [5.0, 4.0, 1.5, 0.0, -1.0, 0.0, 0.0, 1.0, 3.5, 4.5],
+        })
+    }
 }
 
 /// How an audio CD is read when it's imported.
@@ -981,6 +1070,7 @@ impl Default for AudioConfig {
             cd_import: CdImportMode::default(),
             cd_format: CdFormat::default(),
             drive_offsets: BTreeMap::new(),
+            equaliser: EqualiserConfig::default(),
         }
     }
 }
@@ -1764,6 +1854,30 @@ mod tests {
         assert_eq!(r.username.as_deref(), Some("someone"));
         assert_eq!(r.session.as_deref(), Some("sk-secret"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn equaliser_presets() {
+        let mut eq = EqualiserConfig::default();
+        assert_eq!(eq.gains(), None, "off by default");
+        for preset in EqPreset::ALL {
+            let Some(gains) = preset.gains() else {
+                continue;
+            };
+            assert!(gains.iter().all(|g| g.abs() <= bloom_media::EQ_MAX_GAIN));
+        }
+        // Adjusting a preset starts from its curve.
+        eq.preset = EqPreset::Rock;
+        eq.set_band(0, 1.26);
+        assert_eq!(eq.preset, EqPreset::Custom);
+        let mut want = EqPreset::Rock.gains().unwrap();
+        want[0] = 1.5;
+        assert_eq!(eq.gains(), Some(want));
+        eq.set_band(9, 40.0);
+        assert_eq!(eq.custom[9], bloom_media::EQ_MAX_GAIN);
+        let toml = toml::to_string(&eq).unwrap();
+        assert!(toml.contains("preset = \"custom\""), "{toml}");
+        assert_eq!(toml::from_str::<EqualiserConfig>(&toml).unwrap(), eq);
     }
 
     #[test]

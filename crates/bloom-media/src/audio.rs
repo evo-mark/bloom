@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
+use crate::equaliser::Equaliser;
 use crate::secondary::SecondaryShared;
 
 /// The clock is considered stopped if the device hasn't consumed queued
@@ -66,6 +67,8 @@ struct State {
     secondary: Option<Arc<SecondaryShared>>,
     /// Ticks to add to a stream PTS to get film (playlist) time.
     timeline: Option<i64>,
+    /// Settings → Audio → "Equaliser", over everything played.
+    equaliser: Equaliser,
 }
 
 /// State shared between the decoder thread and the device callback.
@@ -230,6 +233,8 @@ impl AudioQueue {
         ) {
             sec.mix_into(&mut mix[..written], pts + offset);
         }
+        s.equaliser
+            .process(&mut mix[..written], self.format.rate, channels);
         // Underrun leaves silence (zeros) in the rest.
         for (o, &v) in out.iter_mut().zip(&mix) {
             *o = T::from_sample(v.clamp(-1.0, 1.0));

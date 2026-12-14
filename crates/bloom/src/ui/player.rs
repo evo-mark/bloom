@@ -872,6 +872,7 @@ impl PlayerView {
         let disc_regions_path = DiscRegions::default_path();
         let play_stats_path = PlayStats::default_path();
         let scrobbler = Scrobbler::start(scrobble::Accounts::from_config(&config));
+        bloom_media::set_equaliser(config.audio.equaliser.gains());
         Self {
             scrobbler,
             _librefm_link: None,
@@ -7708,6 +7709,7 @@ impl PlayerView {
         let old = std::mem::take(&mut self.config);
         self.config = old.reset();
         self.sync_scrobbler();
+        self.apply_equaliser();
         // Apply what takes effect immediately; the rest is read when used.
         rust_i18n::set_locale(self.config.general.language.code());
         theme::apply(self.config.general.theme, self.appearance);
@@ -7809,6 +7811,12 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Settings → Audio → "Equaliser", on whatever's playing (and played
+    /// next): every output takes it up at once.
+    fn apply_equaliser(&self) {
+        bloom_media::set_equaliser(self.config.audio.equaliser.gains());
+    }
+
     /// Press on a settings slider: start dragging it, and jump to `pos`.
     pub(super) fn begin_slider_drag(
         &mut self,
@@ -7826,9 +7834,15 @@ impl PlayerView {
         let Some(b) = self.slider_bounds.borrow().get(drag.id).copied() else {
             return;
         };
-        let width = f32::from(b.size.width).max(1.0);
-        let fraction = (f32::from(pos.x - b.origin.x) / width).clamp(0.0, 1.0);
-        (drag.apply)(&mut self.config, fraction);
+        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+        // Taller than wide: a slider standing up, its top the far end.
+        let fraction = if height > width {
+            1.0 - f32::from(pos.y - b.origin.y) / height.max(1.0)
+        } else {
+            f32::from(pos.x - b.origin.x) / width.max(1.0)
+        };
+        (drag.apply)(&mut self.config, fraction.clamp(0.0, 1.0));
+        self.apply_equaliser();
         cx.notify();
     }
 
@@ -7850,6 +7864,7 @@ impl PlayerView {
         if toml::to_string(&self.config).ok() != before {
             self.save_settings();
             self.sync_scrobbler();
+            self.apply_equaliser();
         }
         cx.notify();
     }
