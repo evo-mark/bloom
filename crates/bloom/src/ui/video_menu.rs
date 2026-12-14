@@ -1,6 +1,7 @@
 //! The video's right-click menu: transport controls, Video (Aspect Ratio
-//! and Crop), Audio and Subtitles tracks, a disc's Titles and camera
-//! Angles, screenshot, Top Menu and fullscreen, opened where the pointer is.
+//! and Crop), Audio and Subtitles (each with a Track submenu), Chapters
+//! (with chapters added in Bloom), a disc's Titles and camera Angles,
+//! screenshot, Top Menu and fullscreen, opened where the pointer is.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Pixels, Point, SharedString, Stateful, anchored, deferred,
@@ -8,6 +9,7 @@ use gpui::{
 };
 use rust_i18n::t;
 use std::borrow::Cow;
+use std::time::Duration;
 
 use bloom_engine::DiscTitle;
 use bloom_engine::disc::{Uo, UoMask};
@@ -45,6 +47,21 @@ pub(super) struct VideoMenuModel {
     /// panel), the ones in use ticked.
     pub audio: Vec<AudioChoice>,
     pub subtitles: Vec<SubtitleChoice>,
+    pub muted: bool,
+    /// The playing title's chapters and the one playing.
+    pub chapters: Vec<ChapterChoice>,
+    pub current_chapter: Option<usize>,
+    /// "Add New Chapter" can add one now.
+    pub can_add_chapter: bool,
+}
+
+/// One of the playing title's chapters, in the Chapters submenu.
+#[derive(Debug, Clone)]
+pub(super) struct ChapterChoice {
+    pub start: Duration,
+    /// Added in Bloom (so it can be renamed and removed), with the name
+    /// given it, if one was.
+    pub added: Option<Option<String>>,
 }
 
 /// The menu's submenus open: Video, and then one of its own.
@@ -56,14 +73,27 @@ pub(super) enum VideoSub {
     Aspect,
     Crop,
     Audio,
+    AudioTrack,
     Subtitles,
+    SubtitleTrack,
+    Chapters,
     Titles,
     Angle,
 }
 
 impl VideoSub {
+    /// The main menu's submenu this is, or is inside.
+    pub(super) fn top(self) -> Self {
+        match self {
+            Self::Aspect | Self::Crop => Self::Video,
+            Self::AudioTrack => Self::Audio,
+            Self::SubtitleTrack => Self::Subtitles,
+            other => other,
+        }
+    }
+
     fn video_open(self) -> bool {
-        matches!(self, Self::Video | Self::Aspect | Self::Crop)
+        self.top() == Self::Video
     }
 }
 
@@ -206,6 +236,7 @@ pub(super) fn menu(
         video_row(&model, cx),
         audio_row(&model, cx),
         subtitles_row(&model, cx),
+        chapters_row(&model, cx),
     ];
     if model.disc {
         extra.push(titles_row(&model, cx));
@@ -370,7 +401,13 @@ fn titles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElemen
         .flex()
         .flex_col()
         .when(open, |d| {
-            d.child(scrolling_beside("video-menu-titles".into(), TITLES_W, rows))
+            d.child(scrolling_beside(
+                MENU_W,
+                "video-menu-titles".into(),
+                TITLES_W,
+                rows,
+                2,
+            ))
         })
         .child(row)
         .into_any_element()
@@ -413,9 +450,27 @@ fn angle_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
         .into_any_element()
 }
 
-/// "Audio ›": what's playing's audio tracks, the one heard ticked.
+/// "Audio ›": Mute, and "Track ›" with what's playing's audio tracks, the
+/// one heard ticked.
 fn audio_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
-    let rows = model
+    let mute = track_choice(
+        "vm-mute".into(),
+        t!("video_menu.mute").into(),
+        None,
+        model.muted,
+        true,
+    )
+    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+        if *hovered {
+            view.set_video_sub(VideoSub::Audio, cx);
+        }
+    }))
+    .on_click(cx.listener(|view, _, _, cx| {
+        view.close_video_menu(cx);
+        view.toggle_mute(cx);
+    }))
+    .into_any_element();
+    let tracks = model
         .audio
         .iter()
         .enumerate()
@@ -437,24 +492,54 @@ fn audio_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
             .into_any_element()
         })
         .collect();
-    tracks_row(
+    let track = nested_row(
+        "vm-audio-track",
+        VideoSub::AudioTrack,
+        !model.audio.is_empty(),
+        model,
+        tracks,
+        cx,
+    );
+    submenu(
         "vm-audio",
         t!("media.audio").into(),
+        SUB_W,
         VideoSub::Audio,
-        model.playing && !model.audio.is_empty(),
+        model.playing,
         model,
-        rows,
+        vec![mute, track],
         cx,
     )
 }
 
-/// "Subtitles ›": Off, what's playing's subtitle tracks and a loaded
-/// subtitle file, the one showing ticked.
+/// "Subtitles ›": Off, and "Track ›" with what's playing's subtitle tracks
+/// and a loaded subtitle file, the one showing ticked.
 fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
-    let rows = model
-        .subtitles
-        .iter()
-        .enumerate()
+    let mut choices = model.subtitles.iter().enumerate();
+    // The first choice is always Off.
+    let off = choices.next().map(|(_, s)| {
+        let pick = s.pick;
+        track_choice(
+            "vm-subtitles-off".into(),
+            s.label.clone(),
+            None,
+            s.checked,
+            s.enabled,
+        )
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            if *hovered {
+                view.set_video_sub(VideoSub::Subtitles, cx);
+            }
+        }))
+        .when(s.enabled, |d| {
+            d.on_click(cx.listener(move |view, _, _, cx| {
+                view.close_video_menu(cx);
+                view.pick_subtitle(pick, cx);
+            }))
+        })
+        .into_any_element()
+    });
+    let tracks: Vec<AnyElement> = choices
         .map(|(i, s)| {
             let pick = s.pick;
             track_choice(
@@ -473,10 +558,124 @@ fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyEle
             .into_any_element()
         })
         .collect();
-    tracks_row(
+    let track = nested_row(
+        "vm-subtitle-track",
+        VideoSub::SubtitleTrack,
+        !tracks.is_empty(),
+        model,
+        tracks,
+        cx,
+    );
+    submenu(
         "vm-subtitles",
         t!("media.subtitles").into(),
+        SUB_W,
         VideoSub::Subtitles,
+        model.playing,
+        model,
+        off.into_iter().chain([track]).collect(),
+        cx,
+    )
+}
+
+/// "Chapters ›": the playing title's chapters (the one playing ticked;
+/// choosing one plays from it), those added in Bloom marked and
+/// removable, then "Add New Chapter".
+fn chapters_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement {
+    let mut rows: Vec<AnyElement> = model
+        .chapters
+        .iter()
+        .enumerate()
+        .map(|(i, chapter)| {
+            let start = chapter.start;
+            let added = chapter.added.is_some();
+            let label: SharedString = match chapter.added.as_ref().and_then(|name| name.as_deref())
+            {
+                Some(name) => name.to_string().into(),
+                None => t!("controls.chapter", chapter = i + 1).into(),
+            };
+            let detail = if added {
+                format!(
+                    "{} · {}",
+                    super::disc_picker::format_length(start),
+                    t!("video_menu.added")
+                )
+            } else {
+                super::disc_picker::format_length(start)
+            };
+            track_choice(
+                ("vm-chapter", i).into(),
+                label,
+                Some(detail.into()),
+                model.current_chapter == Some(i),
+                true,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.close_video_menu(cx);
+                view.go_to_chapter(start, cx);
+            }))
+            .when(added, |d| {
+                d.child(
+                    div()
+                        .id(("vm-chapter-rename", i))
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .text_color(colors().muted)
+                        .hover(|s| s.bg(colors().control).text_color(colors().text))
+                        .tooltip(super::overlay::tooltip(t!("video_menu.rename_chapter")))
+                        .child("✎")
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.close_video_menu(cx);
+                            view.open_rename_chapter(start, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("vm-chapter-remove", i))
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .text_color(colors().muted)
+                        .hover(|s| s.bg(colors().control).text_color(colors().text))
+                        .tooltip(super::overlay::tooltip(t!("video_menu.remove_chapter")))
+                        .child("×")
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            // Not the row's click: the menu stays open.
+                            cx.stop_propagation();
+                            view.remove_chapter(start, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(waiting_row(t!("video_menu.no_chapters").into()));
+    }
+    rows.push(separator());
+    rows.push(
+        track_choice(
+            "vm-add-chapter".into(),
+            t!("video_menu.add_chapter").into(),
+            None,
+            false,
+            model.can_add_chapter,
+        )
+        .when(model.can_add_chapter, |d| {
+            d.on_click(cx.listener(|view, _, window, cx| {
+                view.close_video_menu(cx);
+                view.open_add_chapter(window, cx);
+            }))
+        })
+        .into_any_element(),
+    );
+    submenu(
+        "vm-chapters",
+        t!("video_menu.chapters").into(),
+        TRACKS_W,
+        VideoSub::Chapters,
         model.playing,
         model,
         rows,
@@ -484,10 +683,47 @@ fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyEle
     )
 }
 
-/// A row opening `sub`, a list of tracks beside it (scrolling if long).
-fn tracks_row(
+/// A main-menu row opening `sub`: `rows` beside it (scrolling if long).
+#[allow(clippy::too_many_arguments)]
+fn submenu(
     id: &'static str,
     label: SharedString,
+    width: f32,
+    sub: VideoSub,
+    enabled: bool,
+    model: &VideoMenuModel,
+    rows: Vec<AnyElement>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let open = enabled && model.sub.top() == sub;
+    let row = submenu_row(id, label, open, enabled).when(enabled, |d| {
+        d.on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+            // Not when one of its own submenus is open.
+            if *hovered && view.video_sub().top() != sub {
+                view.set_video_sub(sub, cx);
+            }
+        }))
+        .on_click(cx.listener(move |view, _, _, cx| view.set_video_sub(sub, cx)))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .when(open, |d| {
+            d.child(scrolling_beside(
+                MENU_W,
+                SharedString::from(format!("{id}-list")),
+                width,
+                rows,
+                2,
+            ))
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// "Track ›" in a submenu: `rows` (tracks) beside it.
+fn nested_row(
+    id: &'static str,
     sub: VideoSub,
     enabled: bool,
     model: &VideoMenuModel,
@@ -495,7 +731,7 @@ fn tracks_row(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let open = enabled && model.sub == sub;
-    let row = submenu_row(id, label, open, enabled).when(enabled, |d| {
+    let row = submenu_row(id, t!("video_menu.track").into(), open, enabled).when(enabled, |d| {
         d.on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
             if *hovered {
                 view.set_video_sub(sub, cx);
@@ -508,20 +744,30 @@ fn tracks_row(
         .flex_col()
         .when(open, |d| {
             d.child(scrolling_beside(
+                SUB_W,
                 SharedString::from(format!("{id}-list")),
                 TRACKS_W,
                 rows,
+                3,
             ))
         })
         .child(row)
         .into_any_element()
 }
 
-/// A submenu beside the main menu whose rows scroll when there are many.
-fn scrolling_beside(id: SharedString, w: f32, rows: Vec<AnyElement>) -> impl IntoElement {
+/// A submenu `w` wide beside the menu `parent_w` wide that holds the row
+/// it hangs from, its first row level with that one; it scrolls when
+/// there are many rows.
+fn scrolling_beside(
+    parent_w: f32,
+    id: SharedString,
+    w: f32,
+    rows: Vec<AnyElement>,
+    priority: usize,
+) -> impl IntoElement {
     deferred(
         anchored()
-            .offset(point(px(MENU_W - MENU_PAD), px(-MENU_PAD - 1.)))
+            .offset(point(px(parent_w - MENU_PAD), px(-MENU_PAD - 1.)))
             .snap_to_window()
             .child(
                 card(id)
@@ -533,11 +779,11 @@ fn scrolling_beside(id: SharedString, w: f32, rows: Vec<AnyElement>) -> impl Int
                     .children(rows),
             ),
     )
-    .with_priority(2)
+    .with_priority(priority)
 }
 
-/// A track to choose: its name, a muted detail on the right (number,
-/// codec…), ticked if it's in use, greyed out if the disc won't allow it.
+/// A choice: its name, a muted detail on the right (number, codec, time),
+/// ticked if it's in use, greyed out if it can't be chosen now.
 fn track_choice(
     id: ElementId,
     label: SharedString,

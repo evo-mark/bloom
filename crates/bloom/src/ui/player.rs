@@ -34,6 +34,7 @@ use super::app_menu::{self, RecentItem};
 use super::audio_cd::{self as audio_cd_ui, CdImport, CdMenu, ImportEvent, ImportPhase};
 use super::autocomplete::AutocompleteState;
 use super::breadcrumbs::{self, Crumb};
+use super::chapter_dialog::{self, ChapterDialog, ChapterNaming, DialogKey};
 use super::controls::{self, ControlsModel, ControlsState};
 use super::disc_picker::{self, DiscPicker, PickerModel, Probe, Probes};
 use super::drop_prompt::{self, DropAnswer, DropPrompt, Dropped, Media};
@@ -81,6 +82,7 @@ use super::video_card::{self, VideoCard};
 use super::video_details::{
     self, DetailsEditor, Field as DetailsField, ItemMenu, Target as DetailsTarget,
 };
+use super::video_menu::ChapterChoice;
 use super::video_menu::{self, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
 use super::*;
@@ -117,6 +119,7 @@ use crate::subtitles::ExternalSubtitles;
 use crate::tags::{self, Field, TagError, Tags};
 use crate::thumbnails::Thumbnailer;
 use crate::tray::{Tray, TrayIcon, TrayState};
+use crate::user_chapters::{self, UserChapter, UserChapters};
 use crate::video_frames;
 use crate::videos::overrides::{Override, Overrides};
 use crate::{bdplus, keys};
@@ -142,6 +145,12 @@ const LOAD_CHECK: Duration = Duration::from_secs(5);
 /// (or disc) has stopped answering. Opening a disc, even a BD-J one
 /// starting Java, is well within this.
 const NOT_RESPONDING: Duration = Duration::from_secs(60);
+/// Previous Chapter goes back to the start of the chapter playing once
+/// it's played this long (else to the one before), as the engine does.
+const RESTART_CHAPTER_AFTER: Duration = Duration::from_secs(3);
+/// Next Chapter skips one starting within this of now (just sought to);
+/// a chapter added this close to one of the video's own is the same.
+const CHAPTER_SLACK: Duration = Duration::from_secs(1);
 /// How often the session file is rewritten during playback.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -231,6 +240,15 @@ pub struct PlayerView {
     /// Recently played sources (quick menu "Open Recent") and where they're saved.
     recent: Recent,
     recent_path: Option<PathBuf>,
+    /// Chapters added in Bloom, where they're saved, and the playing
+    /// playlist's own chapters (`playlist.chapters` holds both).
+    user_chapters: UserChapters,
+    user_chapters_path: Option<PathBuf>,
+    own_chapters: Vec<Duration>,
+    /// What's in the playing file (path, fingerprint), once read: what its
+    /// added chapters are kept under.
+    file_fingerprint: Option<(PathBuf, String)>,
+    chapter_dialog: Option<ChapterDialog>,
     /// Songs played lately (the Recent page's Audio tab) and their file.
     recent_songs: RecentSongs,
     recent_songs_path: Option<PathBuf>,
@@ -821,6 +839,11 @@ impl PlayerView {
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
+        let user_chapters_path = UserChapters::default_path();
+        let user_chapters = user_chapters_path
+            .as_deref()
+            .map(UserChapters::load)
+            .unwrap_or_default();
         let recent_songs_path = RecentSongs::default_path();
         let recent_songs = recent_songs_path
             .as_deref()
@@ -834,6 +857,11 @@ impl PlayerView {
             session_path,
             recent,
             recent_path,
+            user_chapters,
+            user_chapters_path,
+            own_chapters: Vec::new(),
+            file_fingerprint: None,
+            chapter_dialog: None,
             recent_songs,
             recent_songs_path,
             recent_tab: None,
@@ -1209,6 +1237,9 @@ impl PlayerView {
             // A choice being restored isn't to be overridden.
             let restoring = restore && self.recent.subtitles(&source).is_some();
             self.find_subtitles_beside(&source, !restoring, cx);
+        }
+        if is_media_file(&source) {
+            self.fingerprint_file(&source, cx);
         }
         self.restore_framing(&source);
         self.drive = drive;
@@ -1588,8 +1619,270 @@ impl PlayerView {
         if self.refused(Uo::SkipToNextPoint, cx) {
             return;
         }
-        self.send(Command::NextChapter);
+        if self.has_added_chapters() {
+            // The engine knows only the video's own chapters.
+            let now = self.title_time().unwrap_or_default();
+            let next = self.playlist.as_ref().and_then(|p| {
+                p.chapters
+                    .iter()
+                    .copied()
+                    .find(|&c| c > now + CHAPTER_SLACK)
+            });
+            if let Some(next) = next {
+                self.seek_to(next, cx);
+            }
+        } else {
+            self.send(Command::NextChapter);
+        }
         self.controls_activity(cx);
+    }
+
+    /// What the video menu's Chapters lists: the playing title's chapters
+    /// (its own and those added, with any names given them), and the one
+    /// playing.
+    fn chapter_choices(&self) -> (Vec<ChapterChoice>, Option<usize>) {
+        let Some(info) = &self.playlist else {
+            return (Vec::new(), None);
+        };
+        let added = self.added_chapters();
+        let chapters = info
+            .chapters
+            .iter()
+            .map(|&start| ChapterChoice {
+                start,
+                added: user_chapters::added_at(&added, start).map(|c| c.name.clone()),
+            })
+            .collect();
+        let current = self
+            .title_time()
+            .and_then(|t| controls::chapter_at(&info.chapters, t))
+            .map(|n| n - 1);
+        (chapters, current)
+    }
+
+    /// What the playing video's added chapters are kept under, if they
+    /// can be: a file by what's in it (once that's been read), so it keeps
+    /// them when moved or renamed; a disc by its identity (one that can't
+    /// be told apart can't have any).
+    fn chapter_key(&self) -> Option<String> {
+        let source = self.source.as_deref()?;
+        if self.playing_file() {
+            let (path, fingerprint) = self.file_fingerprint.as_ref()?;
+            return (path == source).then(|| user_chapters::file_key(fingerprint));
+        }
+        self.disc
+            .as_ref()
+            .and_then(|d| d.key())
+            .map(|k| user_chapters::disc_key(&k))
+    }
+
+    /// Read what's in the file starting to play (in the background), for
+    /// the key its added chapters are kept under. Chapters kept by its path
+    /// (as they were before) move to it.
+    fn fingerprint_file(&mut self, source: &Path, cx: &mut Context<Self>) {
+        self.file_fingerprint = None;
+        let path = source.to_path_buf();
+        let reading = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { user_chapters::fingerprint(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.source.as_deref() != Some(path.as_path()) {
+                    return; // something else is playing now
+                }
+                match read {
+                    Ok(fingerprint) => {
+                        let key = user_chapters::file_key(&fingerprint);
+                        let old = user_chapters::legacy_file_key(&path);
+                        if view.user_chapters.rekey(&old, &key)
+                            && let Some(store) = &view.user_chapters_path
+                        {
+                            view.user_chapters.save(store);
+                        }
+                        view.file_fingerprint = Some((path, fingerprint));
+                        view.merge_user_chapters();
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, file = %path.display(), "can't read the file for its chapters");
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The chapters added to the playing title.
+    fn added_chapters(&self) -> Vec<UserChapter> {
+        match (self.chapter_key(), &self.playlist) {
+            (Some(key), Some(info)) => self.user_chapters.get(&key, info.playlist),
+            _ => Vec::new(),
+        }
+    }
+
+    fn has_added_chapters(&self) -> bool {
+        !self.added_chapters().is_empty()
+    }
+
+    /// The playing title's chapters: its own and those added.
+    fn merge_user_chapters(&mut self) {
+        let added = self.added_chapters();
+        if let Some(info) = &mut self.playlist {
+            info.chapters = user_chapters::merge(&self.own_chapters, &added);
+        }
+    }
+
+    /// A chapter can be added here: a title is playing, and Bloom can
+    /// tell which video it is.
+    fn can_add_chapter(&self) -> bool {
+        self.song.is_none()
+            && self.playlist.is_some()
+            && self.title_time().is_some()
+            && !self.in_menu()
+            && self.chapter_key().is_some()
+    }
+
+    /// Video menu → Chapters → "Add New Chapter": ask for a name for a
+    /// chapter starting now (now: not when the name's been typed).
+    pub(super) fn open_add_chapter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_add_chapter() {
+            return;
+        }
+        let Some(at) = self.title_time() else {
+            return;
+        };
+        // On a chapter of its own: nothing to add.
+        if self
+            .own_chapters
+            .iter()
+            .any(|&c| c.abs_diff(at) < CHAPTER_SLACK)
+        {
+            return;
+        }
+        // Numbered where it'll go.
+        let number = self
+            .playlist
+            .as_ref()
+            .map_or(0, |p| p.chapters.iter().filter(|&&c| c < at).count())
+            + 1;
+        self.open_chapter_dialog(ChapterNaming::Add, at, String::new(), number, window, cx);
+    }
+
+    /// Video menu → Chapters → ✎: rename the added chapter starting at `at`.
+    pub(super) fn open_rename_chapter(
+        &mut self,
+        at: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let added = self.added_chapters();
+        let Some(chapter) = user_chapters::added_at(&added, at) else {
+            return;
+        };
+        let (at, input) = (chapter.at, chapter.name.clone().unwrap_or_default());
+        let number = self
+            .playlist
+            .as_ref()
+            .and_then(|p| p.chapters.iter().position(|&c| c == at))
+            .map_or(1, |i| i + 1);
+        self.open_chapter_dialog(ChapterNaming::Rename, at, input, number, window, cx);
+    }
+
+    fn open_chapter_dialog(
+        &mut self,
+        naming: ChapterNaming,
+        at: Duration,
+        input: String,
+        number: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.chapter_dialog = Some(ChapterDialog {
+            naming,
+            at,
+            input,
+            numbered: t!("controls.chapter", chapter = number).into(),
+            focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_chapter_dialog(&mut self, cx: &mut Context<Self>) {
+        self.chapter_dialog = None;
+        self.refocus_player = true;
+        cx.notify();
+    }
+
+    pub(super) fn chapter_dialog_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(dialog) = &mut self.chapter_dialog else {
+            return;
+        };
+        match dialog.key(ev, clipboard) {
+            DialogKey::Submit => self.submit_chapter_dialog(cx),
+            DialogKey::Close => self.close_chapter_dialog(cx),
+            DialogKey::Edited => {}
+            DialogKey::Ignored => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Add or rename the chapter, with the name typed (none: numbered).
+    pub(super) fn submit_chapter_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.chapter_dialog.take() else {
+            return;
+        };
+        self.refocus_player = true;
+        let (Some(key), Some(playlist)) = (
+            self.chapter_key(),
+            self.playlist.as_ref().map(|p| p.playlist),
+        ) else {
+            cx.notify();
+            return;
+        };
+        let name = dialog.name();
+        let changed = match dialog.naming {
+            ChapterNaming::Add => self.user_chapters.add(&key, playlist, dialog.at, name),
+            ChapterNaming::Rename => self.user_chapters.rename(&key, playlist, dialog.at, name),
+        };
+        if changed {
+            tracing::info!(at = ?dialog.at, naming = ?dialog.naming, "chapter saved");
+            self.chapters_changed();
+        }
+        cx.notify();
+    }
+
+    /// Video menu → Chapters: remove the added chapter starting at `at`.
+    pub(super) fn remove_chapter(&mut self, at: Duration, cx: &mut Context<Self>) {
+        let (Some(key), Some(playlist)) = (
+            self.chapter_key(),
+            self.playlist.as_ref().map(|p| p.playlist),
+        ) else {
+            return;
+        };
+        if self.user_chapters.remove(&key, playlist, at) {
+            tracing::info!(?at, "chapter removed");
+            self.chapters_changed();
+        }
+        cx.notify();
+    }
+
+    /// Video menu → Chapters: play from the chapter starting at `at`.
+    pub(super) fn go_to_chapter(&mut self, at: Duration, cx: &mut Context<Self>) {
+        self.seek_to(at, cx);
+        self.controls_activity(cx);
+    }
+
+    fn chapters_changed(&mut self) {
+        self.merge_user_chapters();
+        if let Some(path) = &self.user_chapters_path {
+            self.user_chapters.save(path);
+        }
     }
 
     /// A song was clicked: play it, unless another is playing, when
@@ -3151,7 +3444,25 @@ impl PlayerView {
         if self.refused(Uo::SkipToPrevPoint, cx) {
             return;
         }
-        self.send(Command::PreviousChapter);
+        if self.has_added_chapters() {
+            // Back to this chapter's start if it's been playing a while,
+            // else to the one before, as the engine does.
+            let now = self.title_time().unwrap_or_default();
+            let chapters = self
+                .playlist
+                .as_ref()
+                .map(|p| p.chapters.clone())
+                .unwrap_or_default();
+            let mut before = chapters.iter().copied().filter(|&c| c <= now).rev();
+            let target = match before.next() {
+                Some(c) if now.saturating_sub(c) > RESTART_CHAPTER_AFTER => c,
+                Some(_) => before.next().unwrap_or(Duration::ZERO),
+                None => Duration::ZERO,
+            };
+            self.seek_to(target, cx);
+        } else {
+            self.send(Command::PreviousChapter);
+        }
         self.controls_activity(cx);
     }
 
@@ -6615,10 +6926,12 @@ impl PlayerView {
 
     /// The Video submenu, or one of its own, is open.
     pub(super) fn video_sub_open(&self) -> bool {
-        matches!(
-            self.video_sub,
-            VideoSub::Video | VideoSub::Aspect | VideoSub::Crop
-        )
+        self.video_sub.top() == VideoSub::Video
+    }
+
+    /// Which of the video menu's submenus is open.
+    pub(super) fn video_sub(&self) -> VideoSub {
+        self.video_sub
     }
 
     /// Video → Aspect Ratio.
@@ -6949,6 +7262,7 @@ impl PlayerView {
             || self.playlist_picker.is_some()
             || self.playlist_item_menu.is_some()
             || self.playlist_name.is_some()
+            || self.chapter_dialog.is_some()
     }
 
     /// Close the topmost popover/dialog; `false` if none was open.
@@ -6965,6 +7279,8 @@ impl PlayerView {
             self.close_add_key(cx);
         } else if self.playlist_name.is_some() {
             self.close_playlist_name(cx);
+        } else if self.chapter_dialog.is_some() {
+            self.close_chapter_dialog(cx);
         } else if self.playlist_picker.is_some() {
             self.close_playlist_picker(cx);
         } else if self.playlist_item_menu.is_some() {
@@ -9393,7 +9709,9 @@ impl PlayerView {
                 }
                 self.film_moved_on(Some(info.playlist), cx);
                 self.start_previews(&info, cx);
+                self.own_chapters = info.chapters.clone();
                 self.playlist = Some(info);
+                self.merge_user_chapters();
             }
             EngineEvent::SecondaryAudio(result) => match result {
                 Ok(Some(name)) => {
@@ -10948,6 +11266,7 @@ impl Render for PlayerView {
             // without reaching the disc menu (the menu itself draws above).
             // Right-clicking elsewhere on the video moves the menu there.
             .when_some(self.video_menu, |d, at| {
+                let (chapters, current_chapter) = self.chapter_choices();
                 d.child(
                     overlay::backdrop(
                         "video-menu-backdrop",
@@ -10982,6 +11301,10 @@ impl Render for PlayerView {
                         angle: self.nav.angle.unwrap_or(0),
                         audio: self.audio_choices(),
                         subtitles: self.subtitle_choices(),
+                        muted: self.config.audio.muted,
+                        chapters,
+                        current_chapter,
+                        can_add_chapter: self.can_add_chapter(),
                     },
                     at,
                     cx,
@@ -11131,6 +11454,9 @@ impl Render for PlayerView {
             })
             .when_some(self.playlist_name.as_ref(), |d, state| {
                 d.child(playlist_ui::name_dialog(state, cx))
+            })
+            .when_some(self.chapter_dialog.as_ref(), |d, state| {
+                d.child(chapter_dialog::dialog(state, cx))
             })
     }
 }

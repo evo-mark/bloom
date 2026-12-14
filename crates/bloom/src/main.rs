@@ -31,6 +31,7 @@ mod thumbnails;
 mod tray;
 mod ui;
 mod updates;
+mod user_chapters;
 mod video_files;
 mod video_frames;
 mod videos;

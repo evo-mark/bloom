@@ -6,6 +6,7 @@ mod assets;
 mod audio_cd;
 mod autocomplete;
 mod breadcrumbs;
+mod chapter_dialog;
 mod controls;
 mod disc_picker;
 mod drop_prompt;

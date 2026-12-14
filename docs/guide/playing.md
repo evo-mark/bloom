@@ -79,6 +79,16 @@ The controls hide when you stop moving the mouse, and the pointer hides with the
 
 **Right-click the picture** for a menu with the same actions, plus Stop, Take Screenshot, Top Menu and Fullscreen.
 
+### Chapters
+
+The right-click menu's **Chapters** lists the chapters of what's playing, with the one playing ticked. Choose one to play from it.
+
+To mark a chapter of your own, such as the start of each song in a concert, choose **Add New Chapter** at that moment. Bloom asks for a name, such as the song's title. Leave it empty and the chapter is numbered instead. The chapter starts from the moment you chose **Add New Chapter**, not from when you finish typing.
+
+Chapters you add are marked **Added**. They show on the seek bar, and the chapter buttons and keys step through them with the video's own. Click the **✎** beside one to rename it, or the **×** to remove it.
+
+Added chapters are kept in Bloom's own data (`~/.local/share/bloom/chapters.toml`), not written into the video, so the file itself isn't changed. A file's chapters are matched to its contents rather than its name, so they stay with it if you move or rename it. Clearing your history leaves them.
+
 ### Titles and camera angles
 
 On a disc, the right-click menu also has **Titles**, which lists the disc's titles with their lengths: the main feature is marked, and the one playing is ticked. Choose one to play it straight away, without the disc's menus (press <kbd>M</kbd> to get the menus back). Titles shorter than a minute, such as logos and menu backgrounds, aren't listed.

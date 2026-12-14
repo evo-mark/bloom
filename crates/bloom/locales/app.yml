@@ -313,6 +313,36 @@ playback.next_chapter:
   en-GB: "Next Chapter"
 playback.screenshot:
   en-GB: "Take Screenshot"
+video_menu.track:
+  en-GB: "Track"
+video_menu.mute:
+  en-GB: "Mute"
+video_menu.chapters:
+  en-GB: "Chapters"
+video_menu.no_chapters:
+  en-GB: "No chapters"
+video_menu.add_chapter:
+  en-GB: "Add New Chapter"
+video_menu.added:
+  en-GB: "Added"
+video_menu.remove_chapter:
+  en-GB: "Remove this chapter"
+video_menu.rename_chapter:
+  en-GB: "Rename this chapter"
+chapters.add_title:
+  en-GB: "Add Chapter"
+chapters.rename_title:
+  en-GB: "Rename Chapter"
+chapters.starts_at:
+  en-GB: "Starts at %{time}"
+chapters.name_note:
+  en-GB: "Leave it empty to number the chapter."
+chapters.add:
+  en-GB: "Add"
+chapters.save:
+  en-GB: "Save"
+chapters.cancel:
+  en-GB: "Cancel"
 playback.titles:
   en-GB: "Titles"
 playback.angle:

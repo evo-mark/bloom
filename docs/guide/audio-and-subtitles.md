@@ -6,7 +6,7 @@ description: "Choose audio tracks and subtitles in Bloom: a disc's own subtitle 
 
 The **Audio** (waveform) and **Subtitles** buttons on the control bar open a panel with three tabs: **Video**, **Audio** and **Subtitles**.
 
-For a quicker choice, right-click the picture and point at **Audio** or **Subtitles** to pick a soundtrack, or a subtitle track (or **Off**).
+For a quicker choice, right-click the picture. **Audio** has **Mute** and a **Track** submenu listing the soundtracks; **Subtitles** has **Off** and a **Track** submenu listing the subtitle tracks.
 
 While Settings → Privacy → **Save recently played items** is on, Bloom remembers the soundtrack and subtitles you pick for each disc or video. They come back when you carry on watching, and whenever you play the same video file again.
 
