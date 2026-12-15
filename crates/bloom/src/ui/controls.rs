@@ -204,6 +204,8 @@ pub(super) struct ControlsModel<'a> {
     pub queued: usize,
     /// The queue panel, when open.
     pub queue: Option<QueueModel>,
+    /// Video: the small floating controls rather than the full bar.
+    pub compact: bool,
 }
 
 /// Height of every control in the bar (buttons, seek bar).
@@ -238,6 +240,8 @@ pub(super) fn controller(
         None => "".into(),
     };
     let music = model.now_playing.is_some();
+    // Music keeps its docked bar.
+    let compact = model.compact && !music;
     let now_playing = model.now_playing.map(|song| now_playing(song, cx));
     let track = match model.waveform {
         Some(levels) => SeekTrack::Waveform(levels),
@@ -276,11 +280,13 @@ pub(super) fn controller(
                 }),
         )
         // Stop (and empty the queue: songs, or the videos to follow).
-        .child(
-            icon_button("stop", "icons/stop.svg", 18.)
-                .tooltip(super::overlay::tooltip(t!("playback.stop")))
-                .on_click(cx.listener(|view, _, _, cx| view.stop_by_user(cx))),
-        );
+        .when(!compact, |d| {
+            d.child(
+                icon_button("stop", "icons/stop.svg", 18.)
+                    .tooltip(super::overlay::tooltip(t!("playback.stop")))
+                    .on_click(cx.listener(|view, _, _, cx| view.stop_by_user(cx))),
+            )
+        });
 
     let timeline = div()
         .flex_1()
@@ -317,6 +323,17 @@ pub(super) fn controller(
                     cx.notify();
                 })),
         );
+
+    if compact {
+        return compact_controller(
+            transport,
+            timeline,
+            &mut menu,
+            model.playback_on,
+            visibility,
+            cx,
+        );
+    }
 
     let media = div()
         .flex_none()
@@ -366,7 +383,8 @@ pub(super) fn controller(
                 cx,
             ))
         })
-        .child(queue_button(model.queued, model.queue, cx));
+        .child(queue_button(model.queued, model.queue, cx))
+        .when(!music, |d| d.child(compact_toggle(true, cx)));
 
     div()
         .id("controls")
@@ -395,6 +413,99 @@ pub(super) fn controller(
         .child(transport)
         .child(timeline)
         .child(media)
+}
+
+/// Height of the compact controls, and their gap from the window's
+/// bottom edge.
+const PILL_H: f32 = 48.0;
+const PILL_MARGIN: f32 = 12.0;
+/// Width of the compact controls, at most and at least (they take most of
+/// a narrow window).
+const PILL_MAX_W: f32 = 680.0;
+const PILL_MIN_W: f32 = 360.0;
+
+/// The compact controls: transport, times and seek bar in a small bar
+/// floating over the picture's lower centre. The disc's audio, subtitle
+/// and playback choices are behind "More", in the usual popover.
+fn compact_controller(
+    transport: Div,
+    timeline: Div,
+    menu: &mut Option<(MediaAnchor, MediaMenuModel)>,
+    playback_on: bool,
+    visibility: f32,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let pill = div()
+        .id("controls-pill")
+        .w(gpui::relative(0.7))
+        .max_w(px(PILL_MAX_W))
+        .min_w(px(PILL_MIN_W))
+        .h(px(PILL_H))
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl_2()
+        .pr_1()
+        .rounded_full()
+        .bg(colors().header)
+        .shadow_lg()
+        .text_color(colors().overlay_text)
+        // Clicks on the controller must not reach the disc's menu.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+            view.controls.hovered = *hovered;
+            if !*hovered {
+                view.controls_activity(cx);
+            }
+        }))
+        .child(transport)
+        .child(timeline)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(media_button(
+                    MediaAnchor::Playback,
+                    "icons/more.svg",
+                    playback_on,
+                    menu,
+                    cx,
+                ))
+                .child(compact_toggle(false, cx)),
+        );
+    // Only the bar itself takes the pointer: the strip it sits in lets
+    // clicks through to the picture (and the disc's menus).
+    div()
+        .id("controls")
+        .absolute()
+        .left_0()
+        .right_0()
+        // Slides up from just below the window's bottom edge.
+        .bottom(px(
+            PILL_MARGIN - (PILL_H + PILL_MARGIN) * (1.0 - ease(visibility))
+        ))
+        .h(px(PILL_H))
+        .flex()
+        .justify_center()
+        .child(pill)
+}
+
+/// Switch between the full and compact controls (`to_compact`: from the
+/// full bar).
+fn compact_toggle(to_compact: bool, cx: &mut Context<PlayerView>) -> Stateful<Div> {
+    let (id, icon, tip) = if to_compact {
+        (
+            "compact-controls",
+            "icons/chevron-down.svg",
+            t!("controls.compact"),
+        )
+    } else {
+        ("full-controls", "icons/chevron-up.svg", t!("controls.full"))
+    };
+    icon_button(id, icon, 18.)
+        .tooltip(super::overlay::tooltip(SharedString::from(tip)))
+        .on_click(cx.listener(|view, _, _, cx| view.toggle_compact_controls(cx)))
 }
 
 /// Width of the song's details at the controller's left.

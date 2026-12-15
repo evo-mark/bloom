@@ -448,6 +448,23 @@ pub struct PlayerView {
     paused: bool,
     /// On-screen playback controller visibility.
     pub(super) controls: ControlsState,
+    /// The film's controls are the small floating ones (Settings →
+    /// Interface → "Start in compact mode" sets how Bloom starts).
+    compact_controls: bool,
+    /// The window's title as last set (set again when it differs).
+    shown_title: String,
+    /// The window's size and place changing (saved a moment after it
+    /// stops, with "Remember size and position" on).
+    _bounds: Subscription,
+    _window_save: Option<Task<()>>,
+    /// The window is an X11 one: "Keep on top" works.
+    on_x11: bool,
+    /// What the window manager was last asked about "Keep on top".
+    kept_above: Option<bool>,
+    /// Resize the window to the next frame's size ("Resize window to fit
+    /// video"), and the size worked out from it (applied when drawn).
+    fit_next_frame: bool,
+    fit_to: Option<(f32, f32)>,
     /// Wakes up to hide the controller after it goes idle.
     _controls_timer: Option<Task<()>>,
     /// Pointer position over the seek bar (0..=1).
@@ -892,6 +909,7 @@ impl PlayerView {
             .unwrap_or_default();
         let disc_regions_path = DiscRegions::default_path();
         let play_stats_path = PlayStats::default_path();
+        let start_compact = config.interface.start_compact;
         let scrobbler = Scrobbler::start(scrobble::Accounts::from_config(&config));
         bloom_media::set_equaliser(config.audio.equaliser.gains());
         Self {
@@ -1020,6 +1038,14 @@ impl PlayerView {
             playlist: None,
             paused: false,
             controls: ControlsState::default(),
+            compact_controls: start_compact,
+            shown_title: String::new(),
+            _bounds: Self::watch_bounds(window, cx),
+            _window_save: None,
+            on_x11: super::window_state::x11_id(window).is_some(),
+            kept_above: None,
+            fit_next_frame: false,
+            fit_to: None,
             _controls_timer: None,
             seek_hover: None,
             previews: None,
@@ -1168,6 +1194,9 @@ impl PlayerView {
     fn start(&mut self, source: PathBuf, start: StartMode, cx: &mut Context<Self>) {
         self.stop_song(cx);
         self.reset(cx);
+        // "Resize window to fit video": to the first frame's size.
+        self.fit_next_frame =
+            self.config.interface.fit_to_video == crate::config::FitToVideo::Always;
         let engine_config = EngineConfig {
             source: source.clone(),
             keydb: keys::active(self.config.keydb.as_deref()),
@@ -1456,7 +1485,15 @@ impl PlayerView {
     fn watch_close(window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |view, cx| view.close_to_tray(window, cx));
+            let _ = view.update(cx, |view, cx| {
+                if view.config.interface.remember_window {
+                    view._window_save = None;
+                    super::window_state::save(super::window_state::SavedWindow::of(
+                        window.window_bounds(),
+                    ));
+                }
+                view.close_to_tray(window, cx)
+            });
             true
         });
     }
@@ -1470,6 +1507,67 @@ impl PlayerView {
             Self::window_subscriptions(window, cx);
         Self::watch_close(window, cx);
         self.main_window = Some(window.window_handle());
+        self._bounds = Self::watch_bounds(window, cx);
+        self.on_x11 = super::window_state::x11_id(window).is_some();
+        // A new window: its title and "Keep on top" set again.
+        self.shown_title.clear();
+        self.kept_above = None;
+    }
+
+    /// Save the window's size and place a moment after it stops changing.
+    fn watch_bounds(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.observe_window_bounds(window, |view, window, cx| {
+            if !view.config.interface.remember_window {
+                return;
+            }
+            let saved = super::window_state::SavedWindow::of(window.window_bounds());
+            view._window_save = Some(cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                cx.background_executor()
+                    .spawn(async move { super::window_state::save(saved) })
+                    .await;
+            }));
+        })
+    }
+
+    /// Apply what's waiting for the window: "Keep on top" and "Resize
+    /// window to fit video".
+    fn update_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let above = self.config.interface.always_on_top;
+        if self.kept_above != Some(above) {
+            // Off from the start: nothing to undo.
+            let ask = above || self.kept_above.is_some();
+            self.kept_above = Some(above);
+            if let Some(id) = super::window_state::x11_id(window).filter(|_| ask) {
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(e) = super::window_state::keep_above(id, above) {
+                            tracing::warn!(error = %e, "can't keep the window on top");
+                        }
+                    })
+                    .detach();
+            }
+        }
+        if let Some((w, h)) = self.fit_to.take()
+            && !window.is_fullscreen()
+            && !window.is_maximized()
+            && self.pip.is_none()
+        {
+            // The video's pixels, as the window's (logical) size, no
+            // bigger than most of the screen.
+            let scale = window.scale_factor().max(0.5);
+            let (w, h) = (w / scale, h / scale);
+            let screen = window
+                .display(cx)
+                .map(|d| d.bounds().size)
+                .unwrap_or(gpui::size(px(1920.), px(1080.)));
+            let fit = (f32::from(screen.width) * 0.9 / w)
+                .min((f32::from(screen.height) * 0.9 - HEADER_H) / h)
+                .min(1.0);
+            window.resize(gpui::size(px(w * fit), px(h * fit + HEADER_H)));
+        }
     }
 
     /// The window's closing: if there's a tray to go to, keep playing
@@ -3311,6 +3409,7 @@ impl PlayerView {
             media_menu: None,
             queued: self.queue_len(),
             queue: self.queue_model(),
+            compact: false,
         };
         Some(
             div()
@@ -7420,6 +7519,15 @@ impl PlayerView {
         fullscreen
     }
 
+    /// Switch the film's controls between the full bar and the small
+    /// floating ones (shown, so the change is seen).
+    pub(super) fn toggle_compact_controls(&mut self, cx: &mut Context<Self>) {
+        self.compact_controls = !self.compact_controls;
+        self.media_menu = None;
+        self.controls_activity(cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
         cx.notify();
@@ -7684,6 +7792,30 @@ impl PlayerView {
 
     /// Name of what's playing: the disc's name, else the source's file
     /// name.
+    /// The window's title: Bloom's name, after what's playing with
+    /// Settings → Interface → "Show filename in title" on.
+    fn window_title(&self) -> String {
+        if !self.config.interface.filename_in_title {
+            return "Bloom".into();
+        }
+        let playing = if self.source.is_some() {
+            Some(self.now_playing_title())
+        } else {
+            self.song.as_ref().map(|s| {
+                let artist = s.track.artist.as_deref().unwrap_or(&s.artist);
+                if artist.is_empty() {
+                    s.track.title.clone()
+                } else {
+                    format!("{} \u{2013} {artist}", s.track.title)
+                }
+            })
+        };
+        match playing {
+            Some(p) => format!("{p} \u{2014} Bloom"),
+            None => "Bloom".into(),
+        }
+    }
+
     fn now_playing_title(&self) -> String {
         let Some(source) = &self.source else {
             return t!("error.nothing_playing").into_owned();
@@ -9898,6 +10030,9 @@ impl PlayerView {
 
     fn set_video(&mut self, frame: VideoFrame, cx: &mut Context<Self>) {
         tracing::trace!(pts = frame.pts, "video frame");
+        if std::mem::take(&mut self.fit_next_frame) && frame.height > 0 {
+            self.fit_to = Some((frame.height as f32 * frame.aspect, frame.height as f32));
+        }
         // "Auto" crop looks for black bars now and then (not in menus,
         // whose buttons can sit where bars would be).
         let now = Instant::now();
@@ -11242,6 +11377,7 @@ impl PlayerView {
                 .map(|(anchor, tab)| (anchor, self.media_menu_model(tab))),
             queued: self.queue_len(),
             queue: self.queue_model(),
+            compact: self.compact_controls,
         };
         Some(controls::controller(model, visibility, cx))
     }
@@ -11515,6 +11651,12 @@ impl Render for SongBar {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.window_title();
+        if title != self.shown_title {
+            window.set_window_title(&title);
+            self.shown_title = title;
+        }
+        self.update_window(window, cx);
         let playing = self.source.is_some();
         let music_showing = self.sidebar_item == SidebarItem::Music && !playing;
         // An artist's picture flying to or from their page.
@@ -11651,6 +11793,9 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
                 this.toggle_fullscreen(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleCompactControls, _, cx| {
+                this.toggle_compact_controls(cx)
+            }))
             .on_action(cx.listener(|this, _: &PopupMenu, _, cx| {
                 if !this.refused(Uo::PopupOn, cx) {
                     this.key(Key::Popup);
@@ -11771,6 +11916,7 @@ impl Render for PlayerView {
                             .scrobbler
                             .rejected(scrobble::Service::ListenBrainz),
                         librefm_rejected: self.scrobbler.rejected(scrobble::Service::LibreFm),
+                        keep_on_top_supported: self.on_x11,
                         skip_fields: &self.skip_fields,
                         skip_focused: std::array::from_fn(|i| {
                             self.skip_fields.focus[i].is_focused(window)

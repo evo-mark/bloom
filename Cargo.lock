@@ -843,6 +843,7 @@ dependencies = [
  "lofty",
  "md-5",
  "notify",
+ "raw-window-handle",
  "rayon",
  "regex 1.13.2",
  "resvg",
@@ -857,6 +858,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "wayland-client",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

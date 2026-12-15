@@ -48,6 +48,7 @@ mod video_card;
 mod video_details;
 mod video_menu;
 mod videos;
+mod window_state;
 
 use gpui::{
     App, Application, Bounds, Entity, Global, WindowBounds, WindowId, WindowOptions, actions,
@@ -75,6 +76,7 @@ actions!(
         CycleSubtitles,
         CycleAudio,
         ToggleFullscreen,
+        ToggleCompactControls,
         NextChapter,
         PreviousChapter,
         Quit,
@@ -185,41 +187,51 @@ pub fn run(config: Config, cli: Cli) {
             })
             .detach();
 
-            // 16:9 video area (1280x720) plus the header: no bars at launch.
-            let bounds = Bounds::centered(None, size(px(1280.), px(720. + 36.)), cx);
+            // As it was last time (Settings → Interface → "Remember size
+            // and position"), else a 16:9 video area (1280x720) plus the
+            // header: no bars at launch.
+            let bounds = config
+                .interface
+                .remember_window
+                .then(window_state::load)
+                .flatten()
+                .map(|saved| saved.bounds(cx))
+                .unwrap_or_else(|| {
+                    WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1280.), px(720. + 36.)),
+                        cx,
+                    ))
+                });
             let session_path = Session::default_path();
             let initial = initial_source(&config, &cli, session_path.as_deref());
             let config_path = cli.config.clone().or_else(Config::default_path);
             let open_disc = cli.open_disc;
-            let opening = cx.open_window(
-                main_window_options(WindowBounds::Windowed(bounds)),
-                move |window, cx| {
-                    cx.new(|cx| {
-                        let mut view =
-                            PlayerView::new(config, config_path, session_path, window, cx);
-                        // A film from last time brings its queue back too; a
-                        // song's put back paused unless a film's starting.
-                        let (film, restored_film) = match &initial {
-                            Launch::Open(_, _, restored) => (true, *restored),
-                            Launch::Ask(_) => (true, true),
-                            Launch::Idle => (false, false),
-                        };
-                        match initial {
-                            Launch::Open(source, start, _) => view.open(source, start, cx),
-                            Launch::Ask(session) => view.ask_resume(session, cx),
-                            Launch::Idle => {}
-                        }
-                        view.restore_queues(film, restored_film, cx);
-                        // The home page counts the films and shows.
-                        view.scan_videos(cx);
-                        view.check_for_updates_at_start(cx);
-                        if open_disc {
-                            view.open_disc_picker(cx);
-                        }
-                        view
-                    })
-                },
-            );
+            let opening = cx.open_window(main_window_options(bounds), move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = PlayerView::new(config, config_path, session_path, window, cx);
+                    // A film from last time brings its queue back too; a
+                    // song's put back paused unless a film's starting.
+                    let (film, restored_film) = match &initial {
+                        Launch::Open(_, _, restored) => (true, *restored),
+                        Launch::Ask(_) => (true, true),
+                        Launch::Idle => (false, false),
+                    };
+                    match initial {
+                        Launch::Open(source, start, _) => view.open(source, start, cx),
+                        Launch::Ask(session) => view.ask_resume(session, cx),
+                        Launch::Idle => {}
+                    }
+                    view.restore_queues(film, restored_film, cx);
+                    // The home page counts the films and shows.
+                    view.scan_videos(cx);
+                    view.check_for_updates_at_start(cx);
+                    if open_disc {
+                        view.open_disc_picker(cx);
+                    }
+                    view
+                })
+            });
             cx.spawn(async move |cx| match opening.await {
                 Ok(handle) => cx.update(|cx| {
                     cx.default_global::<MainWindow>().id = Some(handle.window_id());

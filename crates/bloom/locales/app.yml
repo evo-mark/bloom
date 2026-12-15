@@ -790,6 +790,8 @@ settings.always_on_top:
   en-GB: "Keep window on top"
 settings.always_on_top_info:
   en-GB: "Keep Bloom above your other windows, even when you switch to another app."
+settings.always_on_top_wayland:
+  en-GB: "Your desktop (Wayland) doesn't let apps keep themselves on top. Use the window's own menu instead: on COSMIC, right-click the window's title bar and choose Always on top."
 settings.filename_in_title:
   en-GB: "Show filename in title"
 settings.filename_in_title_info:
@@ -1367,6 +1369,8 @@ shortcut.fullscreen:
   en-GB: "Toggle fullscreen"
 shortcut.cycle_subtitles:
   en-GB: "Next subtitles"
+shortcut.compact_controls:
+  en-GB: "Compact controls"
 shortcut.cycle_audio:
   en-GB: "Next audio track"
 shortcut.screenshot:
@@ -2059,6 +2063,10 @@ tray.nothing_playing:
   en-GB: "Nothing playing"
 tray.paused:
   en-GB: "Paused"
+controls.compact:
+  en-GB: "Compact controls"
+controls.full:
+  en-GB: "Full controls"
 controls.go_to_album:
   en-GB: "Go to album"
 controls.go_to_artist:

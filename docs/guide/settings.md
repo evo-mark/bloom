@@ -24,16 +24,17 @@ Changes take effect straight away and are saved automatically. Some settings are
 
 | Setting | What it does |
 |---|---|
+| **Keep window on top** | Keep Bloom above your other windows. This works on X11 only: Wayland desktops don't let apps put themselves on top, so there the setting is greyed out. Use the window's own menu instead (on COSMIC, right-click the window's title bar and choose **Always on top**). |
+| **Show filename in title** | Show what's playing (the disc's name, the file's, or the song and its artist) in the window's title, which your desktop shows in its window list and task switcher. When it's off, the title is just "Bloom". |
+| **Remember window size and position** | Open Bloom at the size it was when you last closed it, maximised if it was. On X11 it also opens in the same place. Wayland desktops decide where windows open, so there only the size is kept. |
+| **Resize window to fit video** | **Always** resizes the window to the video's size when it starts playing: a 1080p film fills the window at its full sharpness. A video bigger than your screen is scaled down to fit, keeping its shape. Nothing changes while the window is maximised or fullscreen, and some tiling desktops don't allow it. **Never** (the default) keeps the size you've chosen. |
+| **Start in compact mode** | Start with the [compact controls](./playing#compact-controls) instead of the full control bar. <kbd>C</kbd> switches between them at any time. |
 | **Minimise to tray on close** | Off by default. When it's on, closing the window leaves Bloom running as an icon in the panel's tray. Music carries on playing, and a film pauses (unless the mini-player is showing it). Hover over the icon to see what's playing, click it to bring the window back, or right-click it to play, pause, skip, stop or quit. If the panel has no tray, closing the window quits as usual. |
 | **Monochrome tray icon** | Show the tray icon in one colour, to match the panel's other icons. |
 | **Song notifications in the tray** | While Bloom is in the tray, show a notification with the cover, title, artist and album as each song starts. |
 | **Auto-hide controls** | When the playback controls hide by themselves after the pointer stops moving: **Always**, **In Fullscreen Only** or **Never**. |
 | **Hide after** | How many seconds the pointer must stay still before the controls hide. At 0 seconds they hide as soon as it stops. |
 | **Pause video when minimised** | Under **Advanced Options**. Pauses the film while Bloom's window is minimised and carries on when you bring it back. It does nothing while the mini-player is open, so the film you're watching there keeps playing. |
-
-::: info Coming soon
-The **Window** settings (keep on top, filename in title, remember size and position, resize to fit video) and **Start in compact mode** can already be set, but don't do anything yet.
-:::
 
 ### Privacy
 

@@ -71,6 +71,11 @@ Move the mouse over the video to show the control bar along the bottom of the wi
 - **Volume.** Click the speaker to mute, or drag the slider.
 - **Audio and Subtitles.** See [Audio and subtitles](./audio-and-subtitles).
 - **Playback.** Speed, playing backwards and a sleep timer: see [Speed, reverse and sleep timer](#speed-reverse-and-sleep-timer) below. The button lights up while any of them is in use.
+- **Compact controls** (the down arrow). Swaps the bar for the compact controls (below).
+
+### Compact controls
+
+The compact controls are a small bar floating over the bottom of the picture, so they cover less of it: **Previous chapter**, **Play/Pause**, **Next chapter**, the times and the seek bar. The audio, subtitle and playback choices are under **⋯**, and the up arrow brings back the full bar. Press <kbd>C</kbd> to switch between the two at any time. To start with the compact controls, switch on **Start in compact mode** in [Settings](./settings#interface). Music always has the full bar.
 
 You can also **click the picture itself to pause or play**, except when a disc menu is showing, where clicks go to the menu. What clicking, double-clicking and scrolling over the picture do can be changed in **Settings → App → Controls**: for example, double-click for fullscreen, or scroll for the volume.
 

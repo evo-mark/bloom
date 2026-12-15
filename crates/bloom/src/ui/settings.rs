@@ -331,6 +331,8 @@ pub(super) struct PanelModel<'a> {
     pub listenbrainz_rejected: bool,
     /// …or Libre.fm the session.
     pub librefm_rejected: bool,
+    /// The window's an X11 one, which can be kept on top.
+    pub keep_on_top_supported: bool,
     pub skip_fields: &'a SkipFields,
     /// Which skip length field has keyboard focus.
     pub skip_focused: [bool; 4],
@@ -361,6 +363,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         token_focused,
         listenbrainz_rejected,
         librefm_rejected,
+        keep_on_top_supported,
         skip_fields,
         skip_focused,
         audio_devices,
@@ -848,18 +851,25 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
             SettingsPage::Interface => {
                 let ui = &config.interface;
                 d.child(section_heading(t!("settings.window")))
-                    .child(setting_row(
+                    .child(setting_row_with_detail(
                         "always-on-top",
                         t!("settings.always_on_top"),
                         t!("settings.always_on_top_info"),
-                        switch(
-                            "always-on-top-switch",
-                            ui.always_on_top,
-                            |view, on, cx| {
-                                view.update_config(|c| c.interface.always_on_top = on, cx)
-                            },
-                            cx,
-                        ),
+                        // Wayland has no way for a program to ask.
+                        (!keep_on_top_supported)
+                            .then(|| t!("settings.always_on_top_wayland").into_any_element()),
+                        div()
+                            .when(!keep_on_top_supported, |d| {
+                                d.opacity(0.4).block_mouse_except_scroll()
+                            })
+                            .child(switch(
+                                "always-on-top-switch",
+                                keep_on_top_supported && ui.always_on_top,
+                                |view, on, cx| {
+                                    view.update_config(|c| c.interface.always_on_top = on, cx)
+                                },
+                                cx,
+                            )),
                     ))
                     .child(setting_row(
                         "filename-in-title",
