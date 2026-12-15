@@ -395,6 +395,9 @@ pub struct PlayerView {
     /// first), and the drives whose CD is being read.
     audio_cds: Vec<AudioCd>,
     cds_reading: std::collections::HashSet<PathBuf>,
+    /// The drives have been looked at once: discs found from now on were
+    /// put in while Bloom was open (and are shown when they've been read).
+    cds_looked: bool,
     /// A CD being imported, and asking which library folder to.
     cd_import: Option<CdImport>,
     /// Audio CD tracks' waveforms, by disc ID (see [`crate::cd_waveforms`]).
@@ -989,6 +992,7 @@ impl PlayerView {
             presence: Presence::default(),
             audio_cds: Vec::new(),
             cds_reading: Default::default(),
+            cds_looked: false,
             cd_import: None,
             cd_waveforms: HashMap::new(),
             cd_measuring: None,
@@ -7374,8 +7378,8 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Pick a section in the sidebar rail. From a film, Home, Videos, Music
-    /// and Playlists stop it (keeping the place, to carry on later).
+    /// Pick a section in the sidebar rail. From a film, any of them stops
+    /// it (keeping the place, to carry on later).
     pub(super) fn select_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
         // Music again, from an artist's page: back to the grid or list.
         let back = item == SidebarItem::Music && self.sidebar_item == item;
@@ -7392,21 +7396,15 @@ impl PlayerView {
             self.playlist_open = None;
         }
         self.playlist_confirm_delete = false;
-        if item == SidebarItem::Recent {
+        // Back from a film opened there: the page as it was left.
+        let returning = self.source.is_some() && item == self.sidebar_item;
+        if item == SidebarItem::Recent && !returning {
             // Opened afresh: the tab with the latest item.
             self.recent_tab = None;
             self.recent_confirm = false;
         }
         self.sidebar_item = item;
-        let leaves_film = matches!(
-            item,
-            SidebarItem::Home
-                | SidebarItem::Music
-                | SidebarItem::AudioCd
-                | SidebarItem::Videos
-                | SidebarItem::Playlists
-        );
-        if leaves_film && self.source.is_some() {
+        if self.source.is_some() {
             self.save_session();
             self.reset(cx);
         }
@@ -8556,18 +8554,22 @@ impl PlayerView {
             cx.notify();
         }
         self.cds_reading.retain(|d| devices.contains(d));
+        // A disc already in when Bloom starts isn't put in front of you.
+        let inserted = std::mem::replace(&mut self.cds_looked, true);
         for device in devices {
             if !self.audio_cds.iter().any(|c| &c.device == device)
                 && self.cds_reading.insert(device.clone())
             {
-                self.read_cd(device.clone(), cx);
+                self.read_cd(device.clone(), inserted, cx);
             }
         }
     }
 
     /// Read the CD in `device`, then ask MusicBrainz about it, then fetch
     /// its cover (each in the background, shown as it comes).
-    fn read_cd(&mut self, device: PathBuf, cx: &mut Context<Self>) {
+    /// `show`: go to its page once it's read (it was just put in), unless
+    /// a film's playing.
+    fn read_cd(&mut self, device: PathBuf, show: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let reading = device.clone();
             let read = cx
@@ -8598,6 +8600,9 @@ impl PlayerView {
                 view.audio_cds.push(cd);
                 view.look_up_cd(disc_id.clone(), cx);
                 view.sync_cd_waveforms(cx);
+                if show && view.source.is_none() {
+                    view.select_sidebar(SidebarItem::AudioCd, cx);
+                }
                 cx.notify();
             });
         })

@@ -17,7 +17,7 @@ The first time, before you've chosen any folders, the home page shows **Choose F
 
 ## Recent
 
-The **Recent** page in the sidebar lists what you've played lately, on two tabs: **Video** (discs, films and episodes, with where you stopped) and **Audio** (songs). The tab with the most recent item opens first. Click anything to play it again; a video carries on where you stopped.
+The **Recent** page in the sidebar lists what you've played lately, on two tabs: **Video** (discs, films and episodes, with where you stopped) and **Audio** (songs). The tab with the most recent item opens first. Click anything to play it again; a video carries on where you stopped. While a video plays, clicking **Recent** in the sidebar stops it (remembering where you were) and takes you back to the page as you left it.
 
 Switch between tiles and a list with the buttons at the top right. **Clear Video History** or **Clear Song History** forgets everything on that tab, after asking.
 

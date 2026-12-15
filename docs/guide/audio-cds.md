@@ -4,7 +4,7 @@ description: "Play audio CDs on Linux with Bloom, and rip them to FLAC or MP3 wi
 
 # Audio CDs
 
-Put a music CD in your drive and **Audio CD** appears in the sidebar. Click it to see the CD's tracks.
+Put a music CD in your drive and **Audio CD** appears in the sidebar, and Bloom shows the CD's tracks (unless you're watching something, or the CD was already in when Bloom started: then click **Audio CD** to see them).
 
 ## Track names and covers
 
