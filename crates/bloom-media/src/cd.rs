@@ -403,6 +403,48 @@ fn rip_track(
     Ok(sum.sums())
 }
 
+/// Measure `tracks`' waveforms (as [`crate::waveform`] does a file's, in
+/// `slices` slices), reading the disc straight through without error
+/// correction, and calling `measured` with each track's number and levels
+/// as it's done. Stops between sectors when `cancel` is set (an error).
+/// Slow (the whole disc read at the drive's speed): not on the UI thread.
+pub fn waveforms(
+    device: &Path,
+    tracks: &[CdTrack],
+    slices: usize,
+    measured: &mut dyn FnMut(u8, Vec<f32>),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+    let end = tracks
+        .iter()
+        .map(|t| t.start + t.sectors)
+        .max()
+        .unwrap_or(0);
+    let mut reader = DiscReader::open(device, false, end)?;
+    for track in tracks {
+        let mut levels = crate::music::Levels::default();
+        let mut mono = Vec::with_capacity(SECTOR_SAMPLES);
+        reader.read(
+            i64::from(track.start) * SECTOR_SAMPLES as i64,
+            track.sectors as usize * SECTOR_SAMPLES,
+            &mut |pcm| {
+                mono.clear();
+                mono.extend(pcm.chunks_exact(4).map(|frame| {
+                    let left = i16::from_le_bytes([frame[0], frame[1]]);
+                    let right = i16::from_le_bytes([frame[2], frame[3]]);
+                    (f32::from(left) + f32::from(right)) / (2.0 * 32_768.0)
+                }));
+                levels.take(&mono);
+                Ok(())
+            },
+            cancel,
+        )?;
+        measured(track.number, levels.finish(slices));
+    }
+    Ok(())
+}
+
 /// How far either way a drive's read offset is looked for (in samples).
 const OFFSET_RANGE: usize = 3000;
 /// How many tracks are tried when looking for it.
@@ -823,6 +865,38 @@ mod tests {
     /// Rips the first 20 seconds of track 1 of the CD in /dev/sr0:
     /// `BLOOM_TEST_OUT=/tmp/t1.flac cargo test -p bloom-media rips_a_track
     /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn measures_a_waveform() {
+        let toc = read_toc(Path::new("/dev/sr0")).unwrap();
+        let shortest = toc
+            .audio_tracks()
+            .into_iter()
+            .min_by_key(|t| t.sectors)
+            .unwrap();
+        let mut got = Vec::new();
+        let started = std::time::Instant::now();
+        waveforms(
+            Path::new("/dev/sr0"),
+            &[shortest],
+            600,
+            &mut |n, levels| got.push((n, levels)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let (number, levels) = &got[0];
+        println!(
+            "track {number} ({:?}) in {:?}: {:?}…",
+            shortest.duration(),
+            started.elapsed(),
+            &levels[..12]
+        );
+        assert_eq!(*number, shortest.number);
+        assert_eq!(levels.len(), 600);
+        assert!(levels.iter().any(|&l| l == 1.0), "scaled to the loudest");
+        assert!(levels.iter().all(|l| (0.0..=1.0).contains(l)));
+    }
+
     #[test]
     #[ignore]
     fn rips_a_track() {

@@ -940,7 +940,8 @@ const WAVEFORM_BLOCK: usize = 64;
 /// whole file, so run it off the UI thread (a few hundred milliseconds
 /// for a song).
 pub fn waveform(path: &Path, slices: usize) -> Result<Vec<f32>, String> {
-    // Not read twice over from a CD while it plays.
+    // Not read twice over from a CD while it plays: CD tracks are
+    // measured beforehand ([`cd::waveforms`]).
     if cd::parse_track_path(path).is_some() {
         return Err("no waveform for a CD".into());
     }
@@ -960,23 +961,11 @@ pub fn waveform(path: &Path, slices: usize) -> Result<Vec<f32>, String> {
     };
     let mut resampler = Resampler::default();
     let mut frame = ffmpeg::frame::Audio::empty();
-    // Sum of squares per block of samples, and the part-filled block.
-    let mut blocks: Vec<f32> = Vec::new();
-    let (mut sum, mut count) = (0f32, 0usize);
-    let mut take = |samples: &[f32]| {
-        for v in samples {
-            sum += v * v;
-            count += 1;
-            if count == WAVEFORM_BLOCK {
-                blocks.push(sum);
-                (sum, count) = (0.0, 0);
-            }
-        }
-    };
+    let mut levels = Levels::default();
     let mut drain = |decoder: &mut ffmpeg::decoder::Audio| {
         while decoder.receive_frame(&mut frame).is_ok() {
             if let Ok(samples) = resampler.run(&mut frame, mono) {
-                take(&samples);
+                levels.take(&samples);
             }
         }
     };
@@ -987,7 +976,34 @@ pub fn waveform(path: &Path, slices: usize) -> Result<Vec<f32>, String> {
     }
     let _ = decoder.send_eof();
     drain(&mut decoder);
-    Ok(slice_levels(&blocks, slices))
+    Ok(levels.finish(slices))
+}
+
+/// A waveform being measured: the sum of squares of each block of
+/// [`WAVEFORM_BLOCK`] mono samples, and the part-filled block.
+#[derive(Default)]
+pub(crate) struct Levels {
+    blocks: Vec<f32>,
+    sum: f32,
+    count: usize,
+}
+
+impl Levels {
+    pub(crate) fn take(&mut self, samples: &[f32]) {
+        for v in samples {
+            self.sum += v * v;
+            self.count += 1;
+            if self.count == WAVEFORM_BLOCK {
+                self.blocks.push(self.sum);
+                (self.sum, self.count) = (0.0, 0);
+            }
+        }
+    }
+
+    /// The waveform, in `slices` slices (see [`slice_levels`]).
+    pub(crate) fn finish(self, slices: usize) -> Vec<f32> {
+        slice_levels(&self.blocks, slices)
+    }
 }
 
 /// RMS of each of `slices` equal runs of `blocks` (sums of squares of

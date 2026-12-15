@@ -397,6 +397,15 @@ pub struct PlayerView {
     cds_reading: std::collections::HashSet<PathBuf>,
     /// A CD being imported, and asking which library folder to.
     cd_import: Option<CdImport>,
+    /// Audio CD tracks' waveforms, by disc ID (see [`crate::cd_waveforms`]).
+    cd_waveforms: HashMap<String, crate::cd_waveforms::DiscWaveforms>,
+    /// Measuring a disc's waveforms, while its drive has nothing else to do.
+    cd_measuring: Option<CdMeasuring>,
+    /// Discs whose waveforms couldn't be measured (not tried again until
+    /// they're put back).
+    cd_measure_failed: BTreeSet<String>,
+    /// The drive a song is being opened from.
+    cd_song_opening: Option<PathBuf>,
     cd_folder_dialog: bool,
     /// The Audio CD page's selected tracks (indexes), and the last one
     /// clicked (where a Shift-click's run starts).
@@ -667,6 +676,15 @@ pub struct PlayerView {
 /// as it's done) and check it, then (if it was read fast) read again
 /// carefully any that don't match.
 /// What [`import_cd`] imports, and how.
+/// An audio CD's waveforms being measured (see
+/// [`PlayerView::sync_cd_waveforms`]).
+struct CdMeasuring {
+    device: PathBuf,
+    disc_id: String,
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
 struct CdImportJob {
     device: PathBuf,
     toc: bloom_media::cd::Toc,
@@ -972,6 +990,10 @@ impl PlayerView {
             audio_cds: Vec::new(),
             cds_reading: Default::default(),
             cd_import: None,
+            cd_waveforms: HashMap::new(),
+            cd_measuring: None,
+            cd_measure_failed: BTreeSet::new(),
+            cd_song_opening: None,
             cd_folder_dialog: false,
             cd_selected: BTreeSet::new(),
             cd_anchor: None,
@@ -2643,6 +2665,9 @@ impl PlayerView {
         self.song_request += 1;
         let request = self.song_request;
         let path = track.path.clone();
+        // The drive's wanted for playing: no more measuring.
+        self.cd_song_opening = bloom_media::cd::parse_track_path(&path).map(|(d, _)| d);
+        self.sync_cd_waveforms(cx);
         let device = self.config.audio.device.clone();
         let gain = self.gain();
         let normalise = self.config.audio.normalise;
@@ -2658,7 +2683,12 @@ impl PlayerView {
             let opened = opening.await;
             let _ = this.update(cx, |view, cx| {
                 // Overtaken by another track, or a film.
-                if view.song_request != request || view.source.is_some() {
+                if view.song_request != request {
+                    return;
+                }
+                if view.source.is_some() {
+                    view.cd_song_opening = None;
+                    view.sync_cd_waveforms(cx);
                     return;
                 }
                 match opened {
@@ -2676,6 +2706,8 @@ impl PlayerView {
                             in_player: 0,
                             following: None,
                         });
+                        // Playing now (so still busy, if it's from a CD).
+                        view.cd_song_opening = None;
                         view.start_song_ticker(cx);
                         view.measure_waveform(cx);
                         view.publish_to_desktop();
@@ -2687,6 +2719,8 @@ impl PlayerView {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, file = %track.path.display(), "can't play");
+                        view.cd_song_opening = None;
+                        view.sync_cd_waveforms(cx);
                         view.show_notice(t!("music.cant_play", title = track.title), cx);
                         // Came up from the queue after a song ended: on to
                         // the next.
@@ -2708,6 +2742,21 @@ impl PlayerView {
             return;
         };
         if !self.config.audio.waveform {
+            return;
+        }
+        // A CD track: its waveform if it was measured beforehand.
+        if let Some((device, number)) = bloom_media::cd::parse_track_path(&song.track.path) {
+            let levels = self
+                .audio_cds
+                .iter()
+                .find(|c| c.device == device)
+                .and_then(|c| self.cd_waveforms.get(&c.disc_id))
+                .and_then(|w| w.get(&number))
+                .cloned();
+            if let (Some(levels), Some(song)) = (levels, self.song.as_mut()) {
+                song.waveform = Some(levels);
+                cx.notify();
+            }
             return;
         }
         let (id, path) = (song.id, song.track.path.clone());
@@ -2745,6 +2794,7 @@ impl PlayerView {
     pub(super) fn set_show_waveform(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.audio.waveform = on, cx);
         self.measure_waveform(cx);
+        self.sync_cd_waveforms(cx);
     }
 
     /// Stop the song (if one's playing), and forget the queue.
@@ -2790,6 +2840,8 @@ impl PlayerView {
     /// A queue, or the song playing, has changed: keep them for next time
     /// (written off the UI thread).
     fn queues_changed(&mut self, cx: &mut Context<Self>) {
+        // What's playing has changed: the CD drive may be free, or wanted.
+        self.sync_cd_waveforms(cx);
         let Some(path) = self.queues_path.clone() else {
             return;
         };
@@ -2874,6 +2926,8 @@ impl PlayerView {
 
     pub(super) fn stop_song(&mut self, cx: &mut Context<Self>) {
         self.song_request += 1;
+        // A song being opened won't be.
+        self.cd_song_opening = None;
         self.song_queue.clear();
         if self.play_prompt.as_ref().is_some_and(PlayChoice::is_song) {
             self.play_prompt = None;
@@ -8517,10 +8571,15 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             let reading = device.clone();
             let read = cx
-                .background_spawn(async move { AudioCd::read(&reading) })
+                .background_spawn(async move {
+                    AudioCd::read(&reading).map(|cd| {
+                        let waveforms = crate::cd_waveforms::load(&cd.disc_id);
+                        (cd, waveforms)
+                    })
+                })
                 .await;
-            let cd = match read {
-                Ok(cd) => cd,
+            let (cd, waveforms) = match read {
+                Ok(read) => read,
                 Err(e) => {
                     // Not tried again until it's taken out and put back.
                     tracing::warn!(device = %device.display(), error = %e, "can't read the CD");
@@ -8534,8 +8593,11 @@ impl PlayerView {
                 }
                 tracing::info!(device = %device.display(), disc = %cd.disc_id, tracks = cd.tracks.len(), "audio CD");
                 let disc_id = cd.disc_id.clone();
+                view.cd_waveforms.insert(disc_id.clone(), waveforms);
+                view.cd_measure_failed.remove(&disc_id);
                 view.audio_cds.push(cd);
-                view.look_up_cd(disc_id, cx);
+                view.look_up_cd(disc_id.clone(), cx);
+                view.sync_cd_waveforms(cx);
                 cx.notify();
             });
         })
@@ -8636,6 +8698,135 @@ impl PlayerView {
 
     /// The CD in `device` was taken out: stop playing it, and leave its
     /// page.
+    /// Something else wants the CD drive (or has finished with it): a
+    /// song from the disc playing or being opened, or an import.
+    fn cd_drive_busy(&self, device: &Path) -> bool {
+        let from_drive =
+            |path: &Path| bloom_media::cd::parse_track_path(path).is_some_and(|(d, _)| d == device);
+        self.cd_import.as_ref().is_some_and(|i| i.device == device)
+            || self.cd_song_opening.as_deref() == Some(device)
+            || self
+                .song
+                .as_ref()
+                .is_some_and(|s| !s.player.finished() && from_drive(&s.track.path))
+    }
+
+    /// Measure audio CDs' waveforms in the background (with Settings →
+    /// Audio → "Show waveform" on), a disc at a time, while nothing else
+    /// uses its drive: stopped the moment something does, and carried on
+    /// from the tracks still to do once it's free.
+    fn sync_cd_waveforms(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = &self.cd_measuring {
+            let still_in = self
+                .audio_cds
+                .iter()
+                .any(|c| c.device == m.device && c.disc_id == m.disc_id);
+            if still_in && self.config.audio.waveform && !self.cd_drive_busy(&m.device) {
+                return;
+            }
+            tracing::debug!(disc = %m.disc_id, "stopped measuring the CD's waveforms");
+            m.cancel.store(true, Ordering::Relaxed);
+            self.cd_measuring = None;
+        }
+        if !self.config.audio.waveform {
+            return;
+        }
+        let next = self.audio_cds.iter().find_map(|cd| {
+            if self.cd_drive_busy(&cd.device) || self.cd_measure_failed.contains(&cd.disc_id) {
+                return None;
+            }
+            let known = self.cd_waveforms.get(&cd.disc_id);
+            let missing: Vec<bloom_media::cd::CdTrack> = cd
+                .tracks
+                .iter()
+                .filter(|t| !known.is_some_and(|w| w.contains_key(&t.number)))
+                .copied()
+                .collect();
+            (!missing.is_empty()).then(|| (cd.device.clone(), cd.disc_id.clone(), missing))
+        });
+        let Some((device, disc_id, missing)) = next else {
+            return;
+        };
+        tracing::info!(disc = %disc_id, tracks = missing.len(), "measuring the CD's waveforms");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = async_channel::unbounded();
+        let spawned = {
+            let (device, cancel) = (device.clone(), cancel.clone());
+            std::thread::Builder::new()
+                .name("bloom-cd-waveforms".into())
+                .spawn(move || {
+                    let result = bloom_media::cd::waveforms(
+                        &device,
+                        &missing,
+                        WAVEFORM_SLICES,
+                        &mut |number, levels| {
+                            let _ = tx.send_blocking(Ok((number, levels)));
+                        },
+                        &cancel,
+                    );
+                    // Stopped on purpose: not a failure.
+                    if let Err(e) = result
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        let _ = tx.send_blocking(Err(e));
+                    }
+                })
+        };
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "can't measure the CD's waveforms");
+            return;
+        }
+        let id = disc_id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(measured) = rx.recv().await {
+                let carry_on =
+                    this.update(cx, |view, cx| view.cd_waveform_measured(&id, measured, cx));
+                if !matches!(carry_on, Ok(true)) {
+                    return;
+                }
+            }
+            // Every track done.
+            let _ = this.update(cx, |view, _| {
+                if view.cd_measuring.as_ref().is_some_and(|m| m.disc_id == id) {
+                    tracing::info!(disc = %id, "measured the CD's waveforms");
+                    view.cd_measuring = None;
+                }
+            });
+        });
+        self.cd_measuring = Some(CdMeasuring {
+            device,
+            disc_id,
+            cancel,
+            _task: task,
+        });
+    }
+
+    /// A CD track's waveform has been measured (or measuring failed):
+    /// keep it. False once there's no more to come.
+    fn cd_waveform_measured(
+        &mut self,
+        disc_id: &str,
+        measured: Result<(u8, Vec<f32>), String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (number, levels) = match measured {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(disc = %disc_id, error = %e, "can't measure the CD's waveforms");
+                self.cd_measure_failed.insert(disc_id.to_string());
+                self.cd_measuring = None;
+                return false;
+            }
+        };
+        let waveforms = self.cd_waveforms.entry(disc_id.to_string()).or_default();
+        waveforms.insert(number, levels.into());
+        let (id, saved) = (disc_id.to_string(), waveforms.clone());
+        cx.background_executor()
+            .spawn(async move { crate::cd_waveforms::save(&id, &saved) })
+            .detach();
+        true
+    }
+
     fn cd_removed(&mut self, device: &Path, cx: &mut Context<Self>) {
         let from_cd =
             |path: &Path| bloom_media::cd::parse_track_path(path).is_some_and(|(d, _)| d == device);
@@ -8649,6 +8840,7 @@ impl PlayerView {
         if let Some(import) = self.cd_import.as_ref().filter(|i| i.device == device) {
             import.cancel.store(true, Ordering::Relaxed);
         }
+        self.sync_cd_waveforms(cx);
         if self.audio_cds.is_empty() {
             self.cd_folder_dialog = false;
             self.cd_menu = None;
@@ -8881,6 +9073,8 @@ impl PlayerView {
             tracks_on_disc,
             cancel: cancel.clone(),
         });
+        // The drive's wanted for importing: no more measuring.
+        self.sync_cd_waveforms(cx);
         let job = CdImportJob {
             device,
             toc,
@@ -8967,6 +9161,8 @@ impl PlayerView {
                 let Some(import) = self.cd_import.take() else {
                     return;
                 };
+                // The drive's free again.
+                self.sync_cd_waveforms(cx);
                 match result {
                     Ok(()) => {
                         tracing::info!(folder = %import.folder.display(), "CD imported");

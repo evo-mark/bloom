@@ -28,6 +28,29 @@
     </p>
   </description>
   <launchable type="desktop-id">uk.co.evomark.bloom.desktop</launchable>
+  <!-- Served by the docs site, from docs/public/screenshots. -->
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="1280" height="756">https://evo-mark.github.io/bloom/screenshots/home.png</image>
+      <caption>The home page: carry on watching, and what you played recently</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1280" height="756">https://evo-mark.github.io/bloom/screenshots/audio-cd.png</image>
+      <caption>Play and import audio CDs, with track names looked up online</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1280" height="756">https://evo-mark.github.io/bloom/screenshots/films.png</image>
+      <caption>Your film library, with posters</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1280" height="756">https://evo-mark.github.io/bloom/screenshots/artists.png</image>
+      <caption>Browse your music by artist</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1280" height="756">https://evo-mark.github.io/bloom/screenshots/albums.png</image>
+      <caption>Albums, with their covers</caption>
+    </screenshot>
+  </screenshots>
   <url type="homepage">https://github.com/evo-mark/bloom</url>
   <url type="bugtracker">https://github.com/evo-mark/bloom/issues</url>
   <url type="vcs-browser">https://github.com/evo-mark/bloom</url>

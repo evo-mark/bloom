@@ -16,6 +16,10 @@ If neither can be reached, the tracks show as **Track 1**, **Track 2** and so on
 
 Click **Play** to play the CD from the start, or click a track to play from there. A CD plays like an album from your library, with the same controller at the bottom of the window.
 
+### Waveforms
+
+A drive can't read a track for its waveform while it's also playing it, so Bloom reads the whole disc once in the background after you put it in, while the drive is idle. A track's waveform shows on the seek bar once it's been read. Until then the bar is plain. Reading takes a few minutes for a whole album, and Bloom remembers the result, so a disc you've put in before has its waveforms straight away. If you play from the disc or import it, Bloom stops reading and carries on from where it left off once the drive is free. Switching off **Show waveform** in Settings → Media → Audio stops it altogether.
+
 ## Importing into your music library
 
 Click **Import** to copy the whole CD into your music library. If you have more than one music folder, Bloom asks which one; if you haven't chosen any yet, add one in **Settings → Media → Library** first. The CD is saved in a folder for its artist, with a folder for the album inside, and one file per track, named like `01 Track Title.flac`. The files are tagged with the names Bloom found, the cover and the CD's MusicBrainz ID, so they appear in the [Music tab](./music) straight away.

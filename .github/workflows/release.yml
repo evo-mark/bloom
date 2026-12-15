@@ -122,9 +122,13 @@ jobs:
 
       - name: Assemble AppDir
         run: |
-          # The desktop entry calls the icon by Bloom's application ID.
+          # The desktop entry calls the icon by Bloom's application ID. A
+          # PNG too: appimagetool makes the AppImage's own icon (.DirIcon,
+          # which file managers show) only from a PNG or XPM.
           mkdir -p build
           cp logo.svg build/uk.co.evomark.bloom.svg
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          rsvg-convert -w 256 -h 256 logo.svg -o build/uk.co.evomark.bloom.png
 
           # BD-J menus: ship the Java side of libbluray that matches the
           # bundled libbluray. (APPDIR is unset when the tarball's copy runs;
@@ -152,6 +156,7 @@ jobs:
             --library "/usr/lib/$multiarch/libdvdnav.so.4" \
             --desktop-file packaging/linux/uk.co.evomark.bloom.desktop \
             --icon-file build/uk.co.evomark.bloom.svg \
+            --icon-file build/uk.co.evomark.bloom.png \
             --exclude-library 'libpipewire-0.3.so*'
 
           # The Java 17 runtime (fetched for the .deb), beside bin/bloom where
@@ -163,6 +168,14 @@ jobs:
           # loads it from (libdvdread only finds system copies itself).
           cp target/release/libdvdcss.so.2 AppDir/usr/lib/bloom/
           cp target/release/libdvdcss.COPYING AppDir/usr/lib/bloom/
+
+          # The PNG icon at the top, for appimagetool's .DirIcon.
+          cp build/uk.co.evomark.bloom.png AppDir/
+          # AppStream metadata (app stores, software centres), under the name
+          # appimagetool looks for, which validates it.
+          mkdir -p AppDir/usr/share/metainfo
+          cp packaging/linux/uk.co.evomark.bloom.metainfo.xml \
+            AppDir/usr/share/metainfo/uk.co.evomark.bloom.appdata.xml
 
       - name: Build AppImage
         env:
