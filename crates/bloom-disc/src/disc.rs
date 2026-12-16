@@ -351,8 +351,34 @@ impl Disc {
     ///
     /// `keydb` is an optional user-supplied libaacs `KEYDB.cfg`; when `None`
     /// libaacs searches its default locations.
+    ///
+    /// With the MakeMKV fallback on (see [`crate::set_decryption_fallback`]),
+    /// a disc whose AACS keys libaacs can't find is opened again with
+    /// libmmbd.
     pub fn open(path: impl AsRef<Path>, keydb: Option<&Path>) -> Result<Self> {
-        let path = path.as_ref().to_path_buf();
+        use crate::decrypt::{self, Backend};
+        if !decrypt::fallback_enabled() {
+            return Self::open_once(path.as_ref(), keydb);
+        }
+        let _one_at_a_time = decrypt::lock();
+        decrypt::select(Backend::Own);
+        let disc = Self::open_once(path.as_ref(), keydb)?;
+        let info = disc.info();
+        if !info.aacs.detected || info.aacs.handled {
+            return Ok(disc);
+        }
+        tracing::info!(
+            error_code = info.aacs_error_code,
+            "no usable key for this disc: trying MakeMKV's libmmbd"
+        );
+        drop(disc);
+        decrypt::select(Backend::MakeMkv);
+        // Left selected: anything libbluray loads later for this disc matches.
+        Self::open_once(path.as_ref(), keydb)
+    }
+
+    fn open_once(path: &Path, keydb: Option<&Path>) -> Result<Self> {
+        let path = path.to_path_buf();
         let c_path = to_cstring(&path)?;
         let c_keydb = keydb.map(to_cstring).transpose()?;
         crate::log::install();

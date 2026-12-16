@@ -113,10 +113,11 @@ impl DoubleClickAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decryption {
-    /// MakeMKV's libmmbd, when it's installed (else libaacs).
+    /// The user's keys (libaacs), then MakeMKV's libmmbd for discs they don't
+    /// open, when it's installed.
     #[default]
     MakeMkv,
-    /// libaacs and libbdplus, with the user's KEYDB.
+    /// libaacs and libbdplus only, with the user's KEYDB.
     Libaacs,
 }
 

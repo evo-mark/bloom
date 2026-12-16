@@ -1492,14 +1492,12 @@ fn added_keys(info: &KeyFileInfo, cx: &mut Context<PlayerView>) -> impl IntoElem
         }))
 }
 
-/// "Decrypt with MakeMKV": its libmmbd in place of libaacs and libbdplus.
+/// "Use MakeMKV when needed": its libmmbd for discs the user's keys don't open.
 fn makemkv_row(config: &Config, cx: &mut Context<PlayerView>) -> impl IntoElement {
     let installed = mmbd::installed().is_some();
     let wanted = config.decryption == Decryption::MakeMkv;
     let (detail, colour): (SharedString, _) = if !installed {
         (t!("keys.makemkv_not_installed").into(), colors().muted)
-    } else if wanted != mmbd::in_use() {
-        (t!("keys.makemkv_restart").into(), colors().highlight)
     } else if mmbd::in_use() {
         (t!("keys.makemkv_in_use").into(), colors().success)
     } else {

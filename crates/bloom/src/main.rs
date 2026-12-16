@@ -123,7 +123,7 @@ fn main() -> Result<()> {
         config.keydb = cli.keydb.clone();
     }
     // SAFETY: still single-threaded (nothing above starts a thread).
-    unsafe { mmbd::choose(config.decryption) };
+    unsafe { mmbd::init(config.decryption) };
     rust_i18n::set_locale(config.general.language.code());
 
     ui::run(config, cli);

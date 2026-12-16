@@ -11,6 +11,7 @@
 //! stream (192-byte packets) plus a stream of [`Event`]s and menu
 //! [`overlay`] updates. Demuxing / decoding lives elsewhere (`bloom-engine`).
 
+mod decrypt;
 mod disc;
 mod error;
 mod event;
@@ -22,6 +23,7 @@ pub mod overlay;
 mod settings;
 mod uo;
 
+pub use decrypt::{fallback_enabled, prepare as prepare_decryption, set_fallback as set_decryption_fallback};
 pub use disc::{
     AudioTrack, ClipTiming, Disc, DiscInfo, DiscMeta, EncryptionStatus, MetaThumbnail,
     PlaylistInfo, ReadOutcome, SubtitleTrack, TitleFilter, TitleInfo, VideoTrack,

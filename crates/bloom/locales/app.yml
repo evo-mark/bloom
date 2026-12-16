@@ -1550,15 +1550,13 @@ keys.bdplus_info:
 keys.private_copy:
   en-GB: "Bloom keeps its own private copy, so you can delete or move the original. Changes apply the next time you open a disc."
 keys.makemkv:
-  en-GB: "Decrypt with MakeMKV"
+  en-GB: "Use MakeMKV when needed"
 keys.makemkv_info:
-  en-GB: "Use your MakeMKV installation's libmmbd to decrypt discs, in place of libaacs and libbdplus. It plays discs your key file doesn't list, and avoids the key exchange that some USB drives hang on. Takes effect when Bloom restarts."
+  en-GB: "Discs are decrypted with your keys first. If they don't unlock a disc, Bloom tries your MakeMKV installation's libmmbd (MakeMKV's own keys and LibreDrive). Applies to the next disc you open."
 keys.makemkv_not_installed:
   en-GB: "MakeMKV isn't installed: discs are decrypted with your keys."
-keys.makemkv_restart:
-  en-GB: "Restart Bloom to apply."
 keys.makemkv_in_use:
-  en-GB: "Discs are being decrypted with MakeMKV."
+  en-GB: "Discs your keys don't unlock are decrypted with MakeMKV."
 keys.makemkv_off:
   en-GB: "Discs are being decrypted with your keys."
 keys.aacs_from_config:

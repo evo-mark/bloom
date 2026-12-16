@@ -1690,8 +1690,8 @@ impl PlayerView {
         TrayIcon::Monochrome { light }
     }
 
-    /// Settings → Keys → "Decrypt with MakeMKV" (applies from the next
-    /// start: see [`crate::mmbd`]).
+    /// Settings → Keys → "Use MakeMKV when needed" (applies from the next
+    /// disc opened: see [`crate::mmbd`]).
     pub(super) fn set_decrypt_with_makemkv(&mut self, on: bool, cx: &mut Context<Self>) {
         let choice = if on {
             Decryption::MakeMkv
@@ -1699,6 +1699,7 @@ impl PlayerView {
             Decryption::Libaacs
         };
         self.update_config(|c| c.decryption = choice, cx);
+        crate::mmbd::apply(choice);
     }
 
     pub(super) fn set_monochrome_tray_icon(&mut self, on: bool, cx: &mut Context<Self>) {
