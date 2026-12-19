@@ -181,7 +181,14 @@ jobs:
         env:
           LINUXDEPLOY_OUTPUT_VERSION: ${{ env.VERSION }}
           OUTPUT: dist/Bloom-${{ env.VERSION }}-${{ env.ARCH }}.AppImage
+          # appimagetool's own check fetches the screenshot URLs, so a docs
+          # site that isn't deployed yet would fail the release: the metadata
+          # is validated offline instead.
+          LDAI_NO_APPSTREAM: 1
         run: |
+          sudo apt-get install -y --no-install-recommends appstream
+          appstreamcli validate --no-net \
+            AppDir/usr/share/metainfo/uk.co.evomark.bloom.appdata.xml
           mkdir -p dist
           "linuxdeploy-plugin-appimage-$ARCH.AppImage" --appdir AppDir
           ls -l dist

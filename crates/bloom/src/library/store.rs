@@ -11,10 +11,18 @@ use serde::{Deserialize, Serialize};
 
 use super::sort::sort_key;
 use crate::audio_files;
+use crate::play_stats::split_featuring;
 use crate::theaudiodb::normalise;
 
 /// Bump when [`Track`] changes in a way old files can't be read as.
 const FORMAT: u32 = 1;
+
+/// Bump when [`read_track`] reads more from the tags: every file is read
+/// again at the next scan (the art found is kept).
+const TAGS: u32 = 2;
+
+/// Who an album is filed under when no one artist has most of its tracks.
+pub const VARIOUS_ARTISTS: &str = "Various Artists";
 
 /// One audio file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +41,10 @@ pub struct Track {
     pub album_artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    /// Its MusicBrainz release (album) ID: tracks sharing one are one
+    /// album, whatever their artists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +102,7 @@ pub fn read_track(path: &Path, stamp: FileStamp, added: Option<i64>) -> Track {
         artist: None,
         album_artist: None,
         album: None,
+        release_id: None,
         track: None,
         disc: None,
         year: None,
@@ -114,6 +127,10 @@ pub fn read_track(path: &Path, stamp: FileStamp, added: Option<i64>) -> Track {
         .get_string(ItemKey::AlbumArtist)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    track.release_id = tag
+        .get_string(ItemKey::MusicBrainzReleaseId)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     track.track = tag.track();
     track.disc = tag.disk();
     track.year = tag.date().map(|d| u32::from(d.year)).filter(|y| *y > 0);
@@ -125,6 +142,9 @@ pub fn read_track(path: &Path, stamp: FileStamp, added: Option<i64>) -> Track {
 pub struct Store {
     #[serde(default)]
     pub format: u32,
+    /// The [`TAGS`] its tracks were read with.
+    #[serde(default)]
+    pub tags: u32,
     #[serde(default)]
     pub tracks: BTreeMap<PathBuf, Track>,
     /// Cover found for each album (by [`album_key`]).
@@ -146,9 +166,17 @@ impl Store {
                 .ok()
         });
         match store {
-            Some(s) if s.format == FORMAT => s,
+            Some(mut s) if s.format == FORMAT => {
+                if s.tags < TAGS {
+                    // A changed stamp has the next scan read it again.
+                    s.tracks.values_mut().for_each(|t| t.modified = -1);
+                    s.tags = TAGS;
+                }
+                s
+            }
             _ => Self {
                 format: FORMAT,
+                tags: TAGS,
                 ..Self::default()
             },
         }
@@ -190,6 +218,9 @@ impl Store {
         let mut albums: HashMap<String, AlbumEntry> = HashMap::new();
         let mut artists: HashMap<String, ArtistEntry> = HashMap::new();
 
+        // Tracks gathered into albums before their artist is worked out, so
+        // an album with guests ("A & B" on some tracks) isn't split up.
+        let mut groups: BTreeMap<String, Vec<(&PathBuf, &Track)>> = BTreeMap::new();
         for (path, track) in &self.tracks {
             let Some(ext) = audio_files::audio_extension(path) else {
                 continue;
@@ -198,56 +229,59 @@ impl Store {
             if hidden.contains(&ext) {
                 continue;
             }
-            let Some(artist) = track.filed_under() else {
+            match track.album.as_deref() {
+                Some(album) => groups
+                    .entry(group_key(path, track, album))
+                    .or_default()
+                    .push((path, track)),
+                None => {
+                    if let Some(artist) = track.filed_under() {
+                        count_for(&mut artists, artist, track);
+                    }
+                }
+            }
+        }
+
+        for tracks in groups.values() {
+            let Some(artist) = album_artist(tracks) else {
                 continue;
             };
-            let artist_entry = artists
-                .entry(artist_key(artist))
-                .or_insert_with(|| ArtistEntry {
-                    key: artist_key(artist),
-                    name: artist.to_string(),
-                    sort: sort_key(artist),
-                    albums: 0,
+            let album = album_title(tracks);
+            // Albums of the same artist and title (copies in two folders)
+            // are still one, as their art and plays are kept by this key.
+            let key = album_key(&artist, album);
+            for &(path, track) in tracks {
+                count_for(&mut artists, &artist, track);
+                let entry = albums.entry(key.clone()).or_insert_with(|| AlbumEntry {
+                    key: key.clone(),
+                    title: album.to_string(),
+                    artist: artist.clone(),
+                    artist_key: artist_key(&artist),
+                    title_sort: sort_key(album),
+                    artist_sort: sort_key(&artist),
+                    year: None,
                     tracks: 0,
                     added: track.added,
-                    picture: None,
+                    cover: self.album_art.get(&key).map(|art| self.shown(art)),
+                    sample: path.clone(),
+                    track_list: Vec::new(),
                 });
-            artist_entry.tracks += 1;
-            artist_entry.added = artist_entry.added.max(track.added);
-
-            let Some(album) = track.album.as_deref() else {
-                continue;
-            };
-            let key = album_key(artist, album);
-            let entry = albums.entry(key.clone()).or_insert_with(|| AlbumEntry {
-                key: key.clone(),
-                title: album.to_string(),
-                artist: artist.to_string(),
-                artist_key: artist_key(artist),
-                title_sort: sort_key(album),
-                artist_sort: sort_key(artist),
-                year: None,
-                tracks: 0,
-                added: track.added,
-                cover: self.album_art.get(&key).map(|art| self.shown(art)),
-                sample: path.clone(),
-                track_list: Vec::new(),
-            });
-            entry.track_list.push(TrackEntry {
-                path: path.clone(),
-                title: track.title.clone().unwrap_or_else(|| {
-                    path.file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                }),
-                number: track.track,
-                disc: track.disc,
-                duration_ms: track.duration_ms,
-                artist: track.artist.clone(),
-            });
-            entry.tracks += 1;
-            entry.added = entry.added.min(track.added);
-            entry.year = entry.year.max(track.year);
+                entry.track_list.push(TrackEntry {
+                    path: path.clone(),
+                    title: track.title.clone().unwrap_or_else(|| {
+                        path.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    }),
+                    number: track.track,
+                    disc: track.disc,
+                    duration_ms: track.duration_ms,
+                    artist: track.artist.clone(),
+                });
+                entry.tracks += 1;
+                entry.added = entry.added.min(track.added);
+                entry.year = entry.year.max(track.year);
+            }
         }
 
         for album in albums.values_mut() {
@@ -285,6 +319,125 @@ impl Store {
             extensions,
         }
     }
+}
+
+/// Adds `track` to `artist`'s counts.
+fn count_for(artists: &mut HashMap<String, ArtistEntry>, artist: &str, track: &Track) {
+    let entry = artists
+        .entry(artist_key(artist))
+        .or_insert_with(|| ArtistEntry {
+            key: artist_key(artist),
+            name: artist.to_string(),
+            sort: sort_key(artist),
+            albums: 0,
+            tracks: 0,
+            added: track.added,
+            picture: None,
+        });
+    entry.tracks += 1;
+    entry.added = entry.added.max(track.added);
+}
+
+/// Which album a track belongs to: its MusicBrainz release, else its
+/// folder and album title.
+fn group_key(path: &Path, track: &Track, album: &str) -> String {
+    match &track.release_id {
+        Some(id) => format!("release\n{id}"),
+        None => format!(
+            "folder\n{}\n{}",
+            album_folder(path).display(),
+            normalise(album)
+        ),
+    }
+}
+
+/// The folder an album's in: a track's own, or the one above for a disc
+/// of it ("Album/CD2/01.flac").
+fn album_folder(path: &Path) -> &Path {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let disc = ["cd", "disc", "disk"].iter().any(|word| {
+        name.strip_prefix(word).is_some_and(|rest| {
+            let number = rest.trim_start_matches([' ', '-', '_', '.']);
+            !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+        })
+    });
+    match dir.parent() {
+        Some(up) if disc => up,
+        _ => dir,
+    }
+}
+
+/// The album title most of its tracks give (the first, on a tie).
+fn album_title<'a>(tracks: &[(&PathBuf, &'a Track)]) -> &'a str {
+    let titles: Vec<&str> = tracks.iter().filter_map(|(_, t)| t.album.as_deref()).collect();
+    let mut best = ("", 0);
+    for title in &titles {
+        let count = titles.iter().filter(|t| normalise(t) == normalise(title)).count();
+        if count > best.1 {
+            best = (title, count);
+        }
+    }
+    best.0
+}
+
+/// Who an album is filed under: the album artist its tracks are tagged
+/// with, else the artist most of them credit (the main one, so "A" for
+/// tracks by "A" and "A & B"), else [`VARIOUS_ARTISTS`]. `None` when no
+/// track names anyone.
+fn album_artist(tracks: &[(&PathBuf, &Track)]) -> Option<String> {
+    let tagged: Vec<&str> = tracks
+        .iter()
+        .filter_map(|(_, t)| t.album_artist.as_deref())
+        .collect();
+    if !tagged.is_empty() {
+        return main_artist(&tagged).map(|(name, _)| name.to_string());
+    }
+    let credits: Vec<&str> = tracks.iter().filter_map(|(_, t)| t.artist.as_deref()).collect();
+    let (name, count) = main_artist(&credits)?;
+    Some(if count * 2 > credits.len() {
+        name.to_string()
+    } else {
+        VARIOUS_ARTISTS.to_string()
+    })
+}
+
+/// Of the artists `credits` name (each without its featured guests), the
+/// one credited on the most of them, and on how many (the first, on a tie).
+fn main_artist<'a>(credits: &[&'a str]) -> Option<(&'a str, usize)> {
+    let mut best: Option<(&str, usize)> = None;
+    for credit in credits {
+        let name = split_featuring(credit).0.trim();
+        let name = if name.is_empty() { credit.trim() } else { name };
+        let count = credits.iter().filter(|c| credits_artist(c, name)).count();
+        if best.is_none_or(|(_, most)| count > most) {
+            best = Some((name, count));
+        }
+    }
+    best
+}
+
+/// Whether `credit` names `artist`, alone or first of several ("A",
+/// "A & B", "A feat. B", "A, B").
+fn credits_artist(credit: &str, artist: &str) -> bool {
+    if normalise(credit) == normalise(artist) {
+        return true;
+    }
+    let (credit, artist) = (credit.trim().to_lowercase(), artist.trim().to_lowercase());
+    let Some(rest) = credit.strip_prefix(&artist) else {
+        return false;
+    };
+    // A whole name: "A" isn't in "Abba".
+    if artist.is_empty() || rest.starts_with(char::is_alphanumeric) {
+        return false;
+    }
+    let rest = rest.trim_start();
+    ["&", ",", "+", "/", ";", "x ", "and ", "with ", "vs", "feat", "ft"]
+        .iter()
+        .any(|joiner| rest.starts_with(joiner))
 }
 
 /// Identifies an artist however their name is spelt ("The Beatles" /
@@ -367,6 +520,7 @@ mod tests {
             artist: Some(artist.into()),
             album_artist: None,
             album: album.map(String::from),
+            release_id: None,
             track: None,
             disc: None,
             year: Some(2000),
@@ -426,6 +580,116 @@ mod tests {
             Some(&2),
             "counts include hidden types"
         );
+    }
+
+    fn album_named<'a>(snap: &'a Snapshot, title: &str) -> Vec<&'a AlbumEntry> {
+        snap.albums.iter().filter(|a| a.title == title).collect()
+    }
+
+    #[test]
+    fn guests_dont_split_an_album() {
+        let mut store = Store::default();
+        let t = &mut store.tracks;
+        t.insert("/m/v/1.flac".into(), track("Vaerisa", Some("Bloom"), 1));
+        t.insert(
+            "/m/v/2.flac".into(),
+            track("Vaerisa & Car Astor", Some("Bloom"), 1),
+        );
+        t.insert(
+            "/m/v/3.flac".into(),
+            track("Vaerisa feat. Someone", Some("Bloom"), 1),
+        );
+        let snap = store.snapshot(&[]);
+        let albums = album_named(&snap, "Bloom");
+        assert_eq!(albums.len(), 1);
+        assert_eq!((albums[0].artist.as_str(), albums[0].tracks), ("Vaerisa", 3));
+        assert_eq!(snap.artists.len(), 1, "guests aren't artists of their own");
+    }
+
+    #[test]
+    fn a_duo_album_stays_the_duos() {
+        let mut store = Store::default();
+        for n in 1..=2 {
+            store.tracks.insert(
+                format!("/m/sg/{n}.flac").into(),
+                track("Simon & Garfunkel", Some("Bookends"), 1),
+            );
+        }
+        let snap = store.snapshot(&[]);
+        assert_eq!(snap.albums[0].artist, "Simon & Garfunkel");
+    }
+
+    #[test]
+    fn mixed_artists_without_a_tag_are_various() {
+        let mut store = Store::default();
+        let t = &mut store.tracks;
+        t.insert("/m/now/1.flac".into(), track("A", Some("Now 1"), 1));
+        t.insert("/m/now/2.flac".into(), track("B", Some("Now 1"), 1));
+        t.insert("/m/now/3.flac".into(), track("Abba", Some("Now 1"), 1));
+        let snap = store.snapshot(&[]);
+        assert_eq!(snap.albums.len(), 1);
+        assert_eq!(snap.albums[0].artist, VARIOUS_ARTISTS);
+    }
+
+    #[test]
+    fn the_album_artist_tag_wins_and_fills_gaps() {
+        let mut store = Store::default();
+        let mut tagged = track("A & B", Some("X"), 1);
+        tagged.album_artist = Some("A".into());
+        store.tracks.insert("/m/x/1.flac".into(), tagged);
+        store.tracks.insert("/m/x/2.flac".into(), track("B", Some("X"), 1));
+        let snap = store.snapshot(&[]);
+        assert_eq!(snap.albums.len(), 1);
+        assert_eq!((snap.albums[0].artist.as_str(), snap.albums[0].tracks), ("A", 2));
+    }
+
+    #[test]
+    fn releases_and_disc_folders_join_up() {
+        let mut store = Store::default();
+        let t = &mut store.tracks;
+        t.insert("/m/al/CD1/1.flac".into(), track("A", Some("Al"), 1));
+        t.insert("/m/al/Disc 2/1.flac".into(), track("A", Some("Al"), 1));
+        let mut one = track("A", Some("Rel"), 1);
+        one.release_id = Some("r1".into());
+        let mut two = track("A feat. B", Some("Rel (Deluxe)"), 1);
+        two.release_id = Some("r1".into());
+        let mut three = track("A", Some("Rel"), 1);
+        three.release_id = Some("r1".into());
+        t.insert("/m/one/1.flac".into(), one);
+        t.insert("/m/two/2.flac".into(), two);
+        t.insert("/m/one/3.flac".into(), three);
+        let snap = store.snapshot(&[]);
+        assert_eq!(album_named(&snap, "Al")[0].tracks, 2);
+        assert_eq!(album_named(&snap, "Rel")[0].tracks, 3);
+        assert_eq!(snap.albums.len(), 2);
+    }
+
+    #[test]
+    fn same_title_in_two_folders_by_different_artists_stays_apart() {
+        let mut store = Store::default();
+        let t = &mut store.tracks;
+        t.insert("/m/a/1.flac".into(), track("A", Some("Greatest Hits"), 1));
+        t.insert("/m/b/1.flac".into(), track("B", Some("Greatest Hits"), 1));
+        assert_eq!(album_named(&store.snapshot(&[]), "Greatest Hits").len(), 2);
+    }
+
+    #[test]
+    fn an_old_index_reads_its_tags_again() {
+        let dir = std::env::temp_dir().join(format!("bloom-store-{}", std::process::id()));
+        let path = dir.join("index.json");
+        let mut store = Store {
+            format: FORMAT,
+            ..Store::default()
+        };
+        store.tracks.insert("/m/1.flac".into(), track("A", None, 7));
+        store.album_art.insert("k".into(), "/c.jpg".into());
+        store.save(&path);
+        let loaded = Store::load(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(loaded.tags, TAGS);
+        let track = &loaded.tracks[Path::new("/m/1.flac")];
+        assert_eq!((track.modified, track.added), (-1, 7));
+        assert_eq!(loaded.album_art.len(), 1, "art found is kept");
     }
 
     #[test]

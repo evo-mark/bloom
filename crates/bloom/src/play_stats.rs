@@ -337,7 +337,7 @@ pub fn credited(album_artist: &str, track_artist: Option<&str>, title: &str) -> 
 
 /// `A feat. B & C` → (`A`, [`B`, `C`]); without a "feat.", the whole name
 /// (`Simon & Garfunkel` is one artist).
-fn split_featuring(artist: &str) -> (&str, Vec<&str>) {
+pub(crate) fn split_featuring(artist: &str) -> (&str, Vec<&str>) {
     let lower = artist.to_lowercase();
     let found = FEATURING.iter().find_map(|word| {
         let mut from = 0;
