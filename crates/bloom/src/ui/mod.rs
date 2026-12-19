@@ -40,6 +40,7 @@ mod sidebar;
 mod song_menu;
 mod subtitle_text;
 mod tag_editor;
+mod text_field;
 mod theme;
 mod title_bar;
 mod unlock;

@@ -4,11 +4,15 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, div, prelude::*, px};
+use gpui::{
+    Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
+    div, prelude::*, px,
+};
 use rust_i18n::t;
 
 use super::PlayerView;
 use super::overlay::{backdrop, card, close_button, text_button};
+use super::text_field::TextField;
 use super::theme::colors;
 use crate::tags::{Field, Tags};
 
@@ -22,6 +26,8 @@ pub(super) struct TagEditor {
     pub values: Tags,
     /// Each field's focus, in [`Field::ALL`] order.
     pub focus: [FocusHandle; Field::ALL.len()],
+    /// Each field's cursor and selection, in [`Field::ALL`] order.
+    pub fields: [TextField; Field::ALL.len()],
     pub status: Status,
 }
 
@@ -88,21 +94,27 @@ pub(super) fn dialog(
                     .hover(|s| s.border_color(colors().highlight))
             })
             .text_sm()
-            .on_click(cx.listener(move |view, _, window, cx| view.focus_tag_field(i, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
+                    view.tag_field_mouse_down(i, ev, window, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(move |view, ev: &MouseMoveEvent, _, cx| {
+                view.tag_field_mouse_move(i, ev, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, _| view.tag_field_mouse_up(i)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, _| view.tag_field_mouse_up(i)),
+            )
             .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
                 view.tag_editor_key(i, ev, window, cx)
             }))
-            .child(div().truncate().child(value))
-            .when(on && ready, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .ml(px(1.))
-                        .w(px(2.))
-                        .h(px(16.))
-                        .bg(colors().text),
-                )
-            });
+            .child(editor.fields[i].element(&value, on && ready));
         div()
             .flex()
             .flex_col()

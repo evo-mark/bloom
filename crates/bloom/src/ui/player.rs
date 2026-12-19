@@ -74,6 +74,7 @@ use super::sidebar::{self, SidebarItem};
 use super::song_menu::{self, SongMenu, SongMenuModel};
 use super::subtitle_text;
 use super::tag_editor::{self, Status as TagStatus, TagEditor};
+use super::text_field::Edit;
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
@@ -2198,6 +2199,7 @@ impl PlayerView {
             before: None,
             values: Tags::default(),
             focus,
+            fields: Default::default(),
             status: TagStatus::Reading,
         });
         cx.notify();
@@ -2235,15 +2237,44 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn focus_tag_field(
+    /// The left button down on field `i`: focus it and place the cursor
+    /// (or select, for Shift and double and triple clicks).
+    pub(super) fn tag_field_mouse_down(
         &mut self,
         i: usize,
+        ev: &gpui::MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = &self.tag_editor {
+        if let Some(editor) = &mut self.tag_editor {
             window.focus(&editor.focus[i], cx);
+            if editor.before.is_some() {
+                let text = editor.values.get(Field::ALL[i]);
+                editor.fields[i].mouse_down(text, ev);
+            }
+            cx.stop_propagation();
             cx.notify();
+        }
+    }
+
+    /// Dragging across field `i` selects.
+    pub(super) fn tag_field_mouse_move(
+        &mut self,
+        i: usize,
+        ev: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &mut self.tag_editor {
+            let text = editor.values.get(Field::ALL[i]);
+            if editor.fields[i].mouse_move(text, ev) {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn tag_field_mouse_up(&mut self, i: usize) {
+        if let Some(editor) = &mut self.tag_editor {
+            editor.fields[i].mouse_up();
         }
     }
 
@@ -2256,7 +2287,6 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
         let Some(editor) = &mut self.tag_editor else {
             return;
         };
@@ -2268,6 +2298,7 @@ impl PlayerView {
                 (i + 1) % n
             };
             window.focus(&editor.focus[next], cx);
+            editor.fields[next].select_all(editor.values.get(Field::ALL[next]));
         } else if editor.before.is_none() {
             // Nothing to edit until the tags are read.
             if ev.keystroke.key == "escape" {
@@ -2276,18 +2307,19 @@ impl PlayerView {
         } else {
             let field = Field::ALL[i];
             let value = editor.values.get_mut(field);
-            match edit_query(value, ev, clipboard) {
-                Some(true) => {
+            match editor.fields[i].key(value, ev, cx) {
+                Edit::Submit => {
                     self.save_tags(cx);
                     cx.stop_propagation();
                     return;
                 }
-                Some(false) => {
+                Edit::Changed => {
                     if field.numeric() {
                         value.retain(|c| c.is_ascii_digit());
                     }
                 }
-                None => return,
+                Edit::Moved => {}
+                Edit::Ignored => return,
             }
         }
         cx.stop_propagation();
