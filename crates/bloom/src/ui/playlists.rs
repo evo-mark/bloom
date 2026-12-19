@@ -496,12 +496,12 @@ fn list_page(lists: Vec<Summary>, kind: PlaylistKind, cx: &mut Context<PlayerVie
             .id("playlists-list")
             .size_full()
             .overflow_y_scroll()
-            .inertial(ScrollArea::Playlists, cx)
             .px(px(PAD))
             .pb_6()
             .flex()
             .flex_col()
             .children(rows)
+            .inertial(ScrollArea::Playlists, cx)
             .into_any_element()
     };
     div()
@@ -743,7 +743,6 @@ fn playlist_page(list: Summary, model: &PageModel, cx: &mut Context<PlayerView>)
         .id("playlist-page")
         .size_full()
         .overflow_y_scroll()
-        .inertial(ScrollArea::Playlist, cx)
         .px(px(PAD))
         .pt_6()
         .pb_12()
@@ -752,6 +751,7 @@ fn playlist_page(list: Summary, model: &PageModel, cx: &mut Context<PlayerView>)
         .gap_6()
         .child(header)
         .child(div().flex().flex_col().children(items))
+        .inertial(ScrollArea::Playlist, cx)
         .into_any_element()
 }
 
@@ -914,10 +914,10 @@ pub(super) fn picker(
                         .id("playlist-picker-lists")
                         .max_h(px(320.))
                         .overflow_y_scroll()
-                        .inertial(ScrollArea::PlaylistPicker, cx)
                         .flex()
                         .flex_col()
-                        .children(rows),
+                        .children(rows)
+                        .inertial(ScrollArea::PlaylistPicker, cx),
                 )
                 .when(has_lists, |d| d.child(separator()))
                 .child(

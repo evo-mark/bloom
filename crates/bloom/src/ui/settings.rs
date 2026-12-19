@@ -382,7 +382,6 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         .gap_0p5()
         .p_3()
         .overflow_y_scroll()
-        .inertial(ScrollArea::SettingsSidebar, cx)
         .bg(colors().sidebar)
         .child(div().px_2().pb_2().text_lg().child(t!("settings.title")))
         .children(SettingsPage::GROUPS.iter().map(|(heading, pages)| {
@@ -407,7 +406,6 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         .flex_1()
         // Long pages (Playback: keys) scroll inside the card.
         .overflow_y_scroll()
-        .inertial(ScrollArea::SettingsPage, cx)
         // Without this the pane is as wide as its longest unwrapped text,
         // which pushes controls past the card's edge.
         .min_w(px(0.))
@@ -1365,8 +1363,8 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
             .max_w(gpui::relative(0.95))
             .h(px(540.))
             .flex_row()
-            .child(sidebar)
-            .child(content),
+            .child(sidebar.inertial(ScrollArea::SettingsSidebar, cx))
+            .child(content.inertial(ScrollArea::SettingsPage, cx)),
     )
 }
 
@@ -2539,7 +2537,6 @@ fn multi_select(
                         .max_w(px(SELECT_LIST_MAX_W.max(width)))
                         .max_h(px(320.))
                         .overflow_y_scroll()
-                        .inertial(ScrollArea::SettingsOptions, cx)
                         .p_1()
                         .flex()
                         .flex_col()
@@ -2550,7 +2547,8 @@ fn multi_select(
                         .shadow_lg()
                         .text_color(colors().text)
                         .children(items)
-                        .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_select(cx))),
+                        .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_select(cx)))
+                        .inertial(ScrollArea::SettingsOptions, cx),
                 ),
         )
         .with_priority(1)
@@ -2781,7 +2779,6 @@ fn labelled_select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>
                         // Long lists (fonts, languages) scroll.
                         .max_h(px(SELECT_LIST_MAX_H))
                         .overflow_y_scroll()
-                        .inertial(ScrollArea::SettingsOptions, cx)
                         .p_1()
                         .flex()
                         .flex_col()
@@ -2792,7 +2789,8 @@ fn labelled_select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>
                         .shadow_lg()
                         .text_color(colors().text)
                         .children(items)
-                        .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_select(cx))),
+                        .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_select(cx)))
+                        .inertial(ScrollArea::SettingsOptions, cx),
                 ),
         )
         .with_priority(1)

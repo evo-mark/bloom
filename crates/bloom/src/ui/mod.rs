@@ -33,6 +33,7 @@ mod queue_panel;
 mod quick_menu;
 mod recent;
 mod resume_prompt;
+mod scrollbar;
 mod settings;
 mod shortcut_editor;
 mod shortcuts;

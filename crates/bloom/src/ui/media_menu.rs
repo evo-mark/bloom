@@ -615,7 +615,6 @@ fn audio_tab(
                 .id("audio-list")
                 .max_h(px(220.))
                 .overflow_y_scroll()
-                .inertial(ScrollArea::AudioTracks, cx)
                 .flex()
                 .flex_col()
                 .px_1()
@@ -632,7 +631,8 @@ fn audio_tab(
                                 .child(t!("media.no_audio_tracks")),
                         )
                     }
-                }),
+                })
+                .inertial(ScrollArea::AudioTracks, cx),
         )
         .child(div().mx_1().my_1().h(px(1.)).bg(colors().border))
         .child(section(t!("media.secondary_audio")))
@@ -664,12 +664,12 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
                 .id("subtitle-list")
                 .max_h(px(260.))
                 .overflow_y_scroll()
-                .inertial(ScrollArea::SubtitleTracks, cx)
                 .flex()
                 .flex_col()
                 .px_1()
                 .pt_1()
-                .children(items),
+                .children(items)
+                .inertial(ScrollArea::SubtitleTracks, cx),
         )
         .child(div().mx_1().my_1().h(px(1.)).bg(colors().border))
         .child(

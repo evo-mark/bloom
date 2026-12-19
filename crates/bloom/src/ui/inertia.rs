@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::scrollbar::{Bar, Scrollbar};
 
 /// Only movement this recent counts towards the speed at release.
 const WINDOW: Duration = Duration::from_millis(100);
@@ -169,6 +170,7 @@ pub(super) struct Scrollers {
 struct Scroller {
     handle: ScrollHandle,
     inertia: Inertia,
+    bar: Bar,
     /// Drawn in this frame.
     drawn: bool,
 }
@@ -176,11 +178,11 @@ struct Scroller {
 impl Global for Scrollers {}
 
 impl Scrollers {
-    /// `area`'s scroll position, for this frame.
-    fn handle(&mut self, area: ScrollArea) -> ScrollHandle {
+    /// `area`'s scroll position and scrollbar, for this frame.
+    fn handle(&mut self, area: ScrollArea) -> (ScrollHandle, Bar) {
         let scroller = self.areas.entry(area).or_default();
         scroller.drawn = true;
-        scroller.handle.clone()
+        (scroller.handle.clone(), scroller.bar.clone())
     }
 
     /// Scroll `area` so its child `ix` shows, if it's drawn.
@@ -221,15 +223,20 @@ impl Scrollers {
 }
 
 /// Inertial scrolling for a scrolled element (Settings → Controls → Mouse
-/// → "Inertial scrolling").
+/// → "Inertial scrolling"), and its scrollbar. Call it after adding the
+/// element's children, so the scrollbar is drawn over them.
 pub(super) trait Inertial {
     fn inertial(self, area: ScrollArea, cx: &mut Context<PlayerView>) -> Self;
 }
 
 impl Inertial for Stateful<Div> {
     fn inertial(self, area: ScrollArea, cx: &mut Context<PlayerView>) -> Self {
-        let handle = cx.default_global::<Scrollers>().handle(area);
-        self.track_scroll(&handle)
+        let (handle, bar) = cx.default_global::<Scrollers>().handle(area);
+        self.child(
+            Scrollbar::new(handle.clone(), bar)
+                .on_grab(move |cx| cx.default_global::<Scrollers>().stop(area)),
+        )
+        .track_scroll(&handle)
             .on_scroll(cx.listener(move |view, ev: &ScrollEvent, _, cx| {
                 if view.inertial_scrolling() && cx.default_global::<Scrollers>().scrolled(area, ev)
                 {
@@ -389,12 +396,12 @@ mod tests {
     fn areas_not_drawn_are_forgotten() {
         let mut scrollers = Scrollers::default();
         let at = point(px(0.), px(-120.));
-        scrollers.handle(ScrollArea::Recent).set_offset(at);
+        scrollers.handle(ScrollArea::Recent).0.set_offset(at);
         scrollers.handle(ScrollArea::Playlist);
         scrollers.handle(ScrollArea::About);
         assert!(!scrollers.end_frame(true));
         // Drawn again: where it was; the other wasn't, so it's gone.
-        assert_eq!(scrollers.handle(ScrollArea::Recent).offset(), at);
+        assert_eq!(scrollers.handle(ScrollArea::Recent).0.offset(), at);
         scrollers.end_frame(true);
         assert!(scrollers.areas.contains_key(&ScrollArea::Recent));
         assert!(!scrollers.areas.contains_key(&ScrollArea::Playlist));

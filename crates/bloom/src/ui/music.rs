@@ -21,6 +21,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::scrollbar::{Bar, Scrollbar};
 use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
@@ -66,6 +67,9 @@ pub(super) struct MusicNav {
     /// Kept so the grid is where it was on the way back.
     list_scroll: UniformListScrollHandle,
     page_scroll: ScrollHandle,
+    /// The grid's or list's scrollbar, and the artist page's.
+    list_bar: Bar,
+    page_bar: Bar,
     /// The album to scroll the page to once it's laid out.
     scroll_to_album: RefCell<Option<String>>,
     /// A touchpad scroll carrying on after the fingers lift (Settings →
@@ -110,6 +114,7 @@ impl MusicNav {
         self.hero_bounds.set(None);
         self.inertia.stop();
         self.page_scroll = ScrollHandle::new();
+        self.page_bar = Bar::default();
         *self.scroll_to_album.borrow_mut() = album;
         self.artist = Some((key, picture));
     }
@@ -272,6 +277,7 @@ pub(super) struct MusicModel {
 pub(super) struct ItemsNav {
     art_bounds: ArtBounds,
     list_scroll: UniformListScrollHandle,
+    list_bar: Bar,
     /// The artist whose picture is flying back here (hidden till it lands).
     landing: Option<String>,
 }
@@ -286,6 +292,7 @@ impl MusicNav {
         ItemsNav {
             art_bounds: self.art_bounds.clone(),
             list_scroll: self.list_scroll.clone(),
+            list_bar: self.list_bar.clone(),
             landing: self
                 .flying()
                 .filter(|(_, opening)| !opening)
@@ -1047,8 +1054,10 @@ fn items(
     let ItemsNav {
         art_bounds,
         list_scroll,
+        list_bar,
         landing,
     } = nav;
+    let bar = music_scrollbar(&list_scroll, list_bar, cx);
     // Only what's drawn this time is kept.
     art_bounds.borrow_mut().clear();
     let per_row = match layout {
@@ -1056,7 +1065,7 @@ fn items(
         MusicLayout::List => 1,
     };
     let rows = order.len().div_ceil(per_row);
-    uniform_list("music-items", rows, move |range: Range<usize>, _, _| {
+    let list = uniform_list("music-items", rows, move |range: Range<usize>, _, _| {
         range
             .map(|line| {
                 let start = line * per_row;
@@ -1117,8 +1126,20 @@ fn items(
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(|view, _, _, _| view.stop_music_fling()),
-    )
-    .into_any_element()
+    );
+    div().size_full().child(list).child(bar).into_any_element()
+}
+
+/// The scrollbar for a uniform list of the Music tab's.
+fn music_scrollbar(
+    list: &UniformListScrollHandle,
+    bar: Bar,
+    cx: &mut Context<PlayerView>,
+) -> Scrollbar {
+    let player = cx.entity().downgrade();
+    Scrollbar::new(list.0.borrow().base_handle.clone(), bar).on_grab(move |cx| {
+        let _ = player.update(cx, |view, _| view.stop_music_fling());
+    })
 }
 
 /// Every song (`order`: indexes into `songs`), one a row: only the rows on
@@ -1133,7 +1154,8 @@ fn song_list(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let player = cx.entity().downgrade();
-    uniform_list(
+    let bar = music_scrollbar(&nav.list_scroll, nav.list_bar.clone(), cx);
+    let list = uniform_list(
         "music-songs",
         order.len(),
         move |range: Range<usize>, _, _| {
@@ -1160,8 +1182,8 @@ fn song_list(
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(|view, _, _, _| view.stop_music_fling()),
-    )
-    .into_any_element()
+    );
+    div().size_full().child(list).child(bar).into_any_element()
 }
 
 /// A song in the Songs view: its cover, title, who it's by and its album,
@@ -1505,6 +1527,12 @@ pub(super) fn artist_page(
         .pb_12()
         .child(header.flex_none())
         .children(sections)
+        .child({
+            let player = cx.entity().downgrade();
+            Scrollbar::new(nav.page_scroll.clone(), nav.page_bar.clone()).on_grab(move |cx| {
+                let _ = player.update(cx, |view, _| view.stop_music_fling());
+            })
+        })
         .into_any_element()
 }
 

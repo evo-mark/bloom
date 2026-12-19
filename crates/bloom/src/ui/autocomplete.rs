@@ -264,7 +264,6 @@ pub(super) fn autocomplete(
                         .w(px(width))
                         .max_h(px(LIST_MAX_H))
                         .overflow_y_scroll()
-                        .inertial(ScrollArea::Autocomplete, cx)
                         .p_1()
                         .flex()
                         .flex_col()
@@ -275,7 +274,8 @@ pub(super) fn autocomplete(
                         .shadow_lg()
                         .text_color(colors().text)
                         .children(items)
-                        .children(empty),
+                        .children(empty)
+                        .inertial(ScrollArea::Autocomplete, cx),
                 ),
         )
         .with_priority(1)

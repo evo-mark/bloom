@@ -117,7 +117,6 @@ pub(super) fn dialog(model: PickerModel<'_>, cx: &mut Context<PlayerView>) -> im
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .inertial(ScrollArea::Discs, cx)
         .flex()
         .flex_col()
         .gap_4()
@@ -128,7 +127,8 @@ pub(super) fn dialog(model: PickerModel<'_>, cx: &mut Context<PlayerView>) -> im
             } else {
                 d.children(cards)
             }
-        });
+        })
+        .inertial(ScrollArea::Discs, cx);
 
     let footer = div()
         .flex()

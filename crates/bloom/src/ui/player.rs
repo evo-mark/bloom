@@ -608,6 +608,9 @@ pub struct PlayerView {
     videos_search: String,
     videos_search_focus: FocusHandle,
     videos_scroll: UniformListScrollHandle,
+    /// The Videos grid's or list's scrollbar, and a show page's.
+    videos_bar: super::scrollbar::Bar,
+    videos_show_bar: super::scrollbar::Bar,
     /// The genre the films and the shows are narrowed to (`None`: all).
     films_genre: Option<String>,
     shows_genre: Option<String>,
@@ -1120,6 +1123,8 @@ impl PlayerView {
             videos_search: String::new(),
             videos_search_focus: cx.focus_handle(),
             videos_scroll: UniformListScrollHandle::new(),
+            videos_bar: Default::default(),
+            videos_show_bar: Default::default(),
             films_genre: None,
             shows_genre: None,
             videos_show_scroll: gpui::ScrollHandle::new(),
@@ -2666,6 +2671,7 @@ impl PlayerView {
             count,
             length_ms,
             scroll: self.queue_scroll.handle.clone(),
+            bar: self.queue_scroll.bar.clone(),
         })
     }
 
@@ -5553,8 +5559,10 @@ impl PlayerView {
             search_focus: self.videos_search_focus.clone(),
             search_focused: self.videos_search_focus.is_focused(window),
             scroll: self.videos_scroll.clone(),
+            bar: self.videos_bar.clone(),
             width: f32::from(window.viewport_size().width) - self.rail_space,
             show_scroll: self.videos_show_scroll.clone(),
+            show_bar: self.videos_show_bar.clone(),
             library: self.videos.clone(),
             tab: self.videos_tab,
             layout: self.config.interface.videos_layout,
@@ -6078,6 +6086,7 @@ impl PlayerView {
         self.videos_tab = VideosTab::Tv;
         // At the top of its page.
         self.videos_show_scroll = gpui::ScrollHandle::new();
+        self.videos_show_bar = Default::default();
         self.videos_inertia.stop();
         // Kept by what its files call it, which "Edit details…" doesn't
         // change: renamed, it's still the show open.

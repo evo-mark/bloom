@@ -246,7 +246,6 @@ pub(super) fn page(model: CdModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .id("audio-cd-page")
         .size_full()
         .overflow_y_scroll()
-        .inertial(ScrollArea::AudioCd, cx)
         .bg(colors().background)
         .px(px(PAD))
         .pt_6()
@@ -257,6 +256,7 @@ pub(super) fn page(model: CdModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .child(header.flex_none())
         .children(model.import.map(|import| progress(import, cx)))
         .child(div().flex_none().flex().flex_col().children(rows))
+        .inertial(ScrollArea::AudioCd, cx)
         .into_any_element()
 }
 

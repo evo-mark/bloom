@@ -257,12 +257,12 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .inertial(ScrollArea::OpenSubtitles, cx)
                     .flex()
                     .flex_col()
                     .mx_4()
                     .my_3()
-                    .children(rows),
+                    .children(rows)
+                    .inertial(ScrollArea::OpenSubtitles, cx),
             )
             .child(
                 div()

@@ -16,6 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::scrollbar::{Bar, Scrollbar};
 use super::image_cache::cached_img;
 use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
@@ -97,10 +98,12 @@ pub(super) struct VideosModel {
     pub search_focus: gpui::FocusHandle,
     pub search_focused: bool,
     pub scroll: UniformListScrollHandle,
+    pub bar: Bar,
     /// The page's width (for how many posters fit across).
     pub width: f32,
     /// A show's page.
     pub show_scroll: gpui::ScrollHandle,
+    pub show_bar: Bar,
 }
 
 /// When each video was last watched (seconds since 1970), by path.
@@ -387,6 +390,7 @@ fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
         order,
         hits,
         scroll,
+        bar,
         width,
         ..
     } = model;
@@ -398,7 +402,8 @@ fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
     // TheTVDB's credit, after them all.
     let credit_line = library.from_tvdb.then_some(lines);
     let (progress, frames, hits) = (Rc::new(progress), Rc::new(frames), Rc::new(hits));
-    uniform_list(
+    let bar = videos_scrollbar(scroll.0.borrow().base_handle.clone(), bar, cx);
+    let list = uniform_list(
         "videos-items",
         lines + usize::from(credit_line.is_some()),
         move |range: Range<usize>, _, _| {
@@ -443,8 +448,20 @@ fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(|view, _, _, _| view.stop_videos_fling()),
-    )
-    .into_any_element()
+    );
+    div().size_full().child(list).child(bar).into_any_element()
+}
+
+/// The scrollbar for the Videos page's grid or list, or a show's page.
+fn videos_scrollbar(
+    handle: gpui::ScrollHandle,
+    bar: Bar,
+    cx: &mut Context<PlayerView>,
+) -> Scrollbar {
+    let player = cx.entity().downgrade();
+    Scrollbar::new(handle, bar).on_grab(move |cx| {
+        let _ = player.update(cx, |view, _| view.stop_videos_fling());
+    })
 }
 
 /// A handler (for an item drawn in a virtual list, outside the player's
@@ -971,7 +988,12 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
                         .children(chips)
                         .children(list),
                 )
-                .when(model.library.from_tvdb, |d| d.child(credit())),
+                .when(model.library.from_tvdb, |d| d.child(credit()))
+                .child(videos_scrollbar(
+                    model.show_scroll.clone(),
+                    model.show_bar.clone(),
+                    cx,
+                )),
         )
         .into_any_element()
 }

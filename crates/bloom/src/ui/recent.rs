@@ -150,7 +150,6 @@ pub(super) fn page(model: RecentModel, cx: &mut Context<PlayerView>) -> AnyEleme
             .id("recent-items")
             .size_full()
             .overflow_y_scroll()
-            .inertial(ScrollArea::Recent, cx)
             .px(px(PAD))
             .pb_6()
             .map(|d| match model.layout {
@@ -158,6 +157,7 @@ pub(super) fn page(model: RecentModel, cx: &mut Context<PlayerView>) -> AnyEleme
                 MusicLayout::List => d.flex().flex_col(),
             })
             .children(items)
+            .inertial(ScrollArea::Recent, cx)
             .into_any_element()
     };
 

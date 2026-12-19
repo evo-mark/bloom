@@ -14,6 +14,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::scrollbar::{Bar, Scrollbar};
 use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::overlay::card;
@@ -44,6 +45,7 @@ pub(super) struct QueueModel {
     /// How long the songs queued last, altogether (music only).
     pub length_ms: Option<u64>,
     pub scroll: UniformListScrollHandle,
+    pub bar: Bar,
 }
 
 /// Where the "Up next" list is scrolled, and a touchpad scroll carrying on
@@ -52,6 +54,7 @@ pub(super) struct QueueModel {
 #[derive(Default)]
 pub(super) struct QueueScroll {
     pub handle: UniformListScrollHandle,
+    pub bar: Bar,
     inertia: Inertia,
 }
 
@@ -202,7 +205,14 @@ pub(super) fn popover(
         )
         .w_full()
         .h(px((count as f32 * ROW_H).min(LIST_MAX_H)));
-        div().px_2().pb_2().child(list).into_any_element()
+        let bar = Scrollbar::new(model.scroll.0.borrow().base_handle.clone(), model.bar.clone())
+            .on_grab({
+                let player = cx.entity().downgrade();
+                move |cx| {
+                    let _ = player.update(cx, |view, _| view.stop_queue_fling());
+                }
+            });
+        div().px_2().pb_2().child(list).child(bar).into_any_element()
     };
 
     deferred(

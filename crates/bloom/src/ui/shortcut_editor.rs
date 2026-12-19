@@ -51,7 +51,6 @@ pub(super) fn dialog(
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .inertial(ScrollArea::Shortcuts, cx)
         .flex()
         .flex_col()
         .gap_4()
@@ -105,7 +104,7 @@ pub(super) fn dialog(
             .text_color(colors().text)
             .child(header)
             .child(hint)
-            .child(list),
+            .child(list.inertial(ScrollArea::Shortcuts, cx)),
     )
 }
 

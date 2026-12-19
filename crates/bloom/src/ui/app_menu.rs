@@ -134,7 +134,6 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .inertial(ScrollArea::About, cx)
         .flex()
         .flex_col()
         .gap_4()
@@ -226,7 +225,8 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
                     t!("about.service.accuraterip").into(),
                 ),
             ],
-        ));
+        ))
+        .inertial(ScrollArea::About, cx);
 
     let dialog = card("about-card")
         .w(px(640.))

@@ -174,7 +174,6 @@ pub(super) fn page(model: HomeModel, cx: &mut Context<PlayerView>) -> AnyElement
         .id("home")
         .size_full()
         .overflow_y_scroll()
-        .inertial(ScrollArea::Home, cx)
         .child(
             div()
                 .w_full()
@@ -191,6 +190,7 @@ pub(super) fn page(model: HomeModel, cx: &mut Context<PlayerView>) -> AnyElement
                 .children(songs)
                 .child(library),
         )
+        .inertial(ScrollArea::Home, cx)
         .into_any_element()
 }
 
@@ -201,7 +201,6 @@ fn welcome(model: &HomeModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .id("home")
         .size_full()
         .overflow_y_scroll()
-        .inertial(ScrollArea::Home, cx)
         .flex()
         .flex_col()
         .items_center()
@@ -276,6 +275,7 @@ fn welcome(model: &HomeModel, cx: &mut Context<PlayerView>) -> AnyElement {
                 .text_color(colors().faint)
                 .child(t!("start.prompt")),
         )
+        .inertial(ScrollArea::Home, cx)
         .into_any_element()
 }
 
