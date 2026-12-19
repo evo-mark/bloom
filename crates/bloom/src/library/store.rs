@@ -153,6 +153,14 @@ pub struct Store {
     /// Picture found for each artist (by [`artist_key`]).
     #[serde(default)]
     pub artist_art: HashMap<String, PathBuf>,
+    /// Covers chosen by the user, in place of those found (by
+    /// [`album_key`]): copies in Bloom's data folder.
+    #[serde(default)]
+    pub album_art_custom: HashMap<String, PathBuf>,
+    /// Pictures chosen by the user, in place of those found (by
+    /// [`artist_key`]).
+    #[serde(default)]
+    pub artist_art_custom: HashMap<String, PathBuf>,
     /// Small copies of the art, for lists and grids (by original).
     #[serde(default)]
     pub thumbnails: HashMap<PathBuf, PathBuf>,
@@ -262,7 +270,12 @@ impl Store {
                     year: None,
                     tracks: 0,
                     added: track.added,
-                    cover: self.album_art.get(&key).map(|art| self.shown(art)),
+                    cover: self
+                        .album_art_custom
+                        .get(&key)
+                        .or_else(|| self.album_art.get(&key))
+                        .map(|art| self.shown(art)),
+                    custom_art: self.album_art_custom.contains_key(&key),
                     sample: path.clone(),
                     track_list: Vec::new(),
                 });
@@ -298,10 +311,13 @@ impl Store {
             }
         }
         for artist in artists.values_mut() {
-            // Their own picture, else one of their album covers.
+            // The one chosen, else their own picture, else one of their
+            // album covers.
+            artist.custom_art = self.artist_art_custom.contains_key(&artist.key);
             artist.picture = self
-                .artist_art
+                .artist_art_custom
                 .get(&artist.key)
+                .or_else(|| self.artist_art.get(&artist.key))
                 .map(|art| self.shown(art))
                 .or_else(|| {
                     let mut covers: Vec<&AlbumEntry> = albums
@@ -333,6 +349,7 @@ fn count_for(artists: &mut HashMap<String, ArtistEntry>, artist: &str, track: &T
             tracks: 0,
             added: track.added,
             picture: None,
+            custom_art: false,
         });
     entry.tracks += 1;
     entry.added = entry.added.max(track.added);
@@ -486,6 +503,8 @@ pub struct AlbumEntry {
     pub added: i64,
     /// Its cover (small copy), once found.
     pub cover: Option<PathBuf>,
+    /// The cover is one the user chose.
+    pub custom_art: bool,
     /// One of its files, to find art from.
     pub sample: PathBuf,
     /// Its tracks, by disc and track number.
@@ -516,6 +535,8 @@ pub struct ArtistEntry {
     pub added: i64,
     /// Their picture, else an album cover (small copies), once found.
     pub picture: Option<PathBuf>,
+    /// The picture is one the user chose.
+    pub custom_art: bool,
 }
 
 #[cfg(test)]
@@ -595,6 +616,41 @@ mod tests {
 
     fn album_named<'a>(snap: &'a Snapshot, title: &str) -> Vec<&'a AlbumEntry> {
         snap.albums.iter().filter(|a| a.title == title).collect()
+    }
+
+    #[test]
+    fn chosen_art_wins_until_reset() {
+        let mut store = Store::default();
+        store.tracks.insert(
+            "/m/a/1.flac".into(),
+            track("The Hives", Some("Veni Vidi Vicious"), 5),
+        );
+        let album = album_key("The Hives", "Veni Vidi Vicious");
+        let artist = artist_key("The Hives");
+        store.album_art.insert(album.clone(), "/c/found.jpg".into());
+        store
+            .artist_art
+            .insert(artist.clone(), "/c/band.jpg".into());
+        store
+            .album_art_custom
+            .insert(album.clone(), "/d/mine.png".into());
+        store
+            .artist_art_custom
+            .insert(artist.clone(), "/d/them.png".into());
+
+        let snap = store.snapshot(&[]);
+        let (a, r) = (&snap.albums[0], &snap.artists[0]);
+        assert_eq!(a.cover.as_deref(), Some(Path::new("/d/mine.png")));
+        assert_eq!(r.picture.as_deref(), Some(Path::new("/d/them.png")));
+        assert!(a.custom_art && r.custom_art);
+
+        store.album_art_custom.clear();
+        store.artist_art_custom.clear();
+        let snap = store.snapshot(&[]);
+        let (a, r) = (&snap.albums[0], &snap.artists[0]);
+        assert_eq!(a.cover.as_deref(), Some(Path::new("/c/found.jpg")));
+        assert_eq!(r.picture.as_deref(), Some(Path::new("/c/band.jpg")));
+        assert!(!a.custom_art && !r.custom_art);
     }
 
     #[test]

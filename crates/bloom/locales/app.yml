@@ -2363,6 +2363,14 @@ a11y.mini_player:
   en-GB: "Mini player"
 a11y.sidebar:
   en-GB: "Sidebar"
+art_menu.choose:
+  en-GB: "Choose Image…"
+art_menu.reset:
+  en-GB: "Return to Default"
+art_menu.prompt:
+  en-GB: "Choose a picture"
+art_menu.not_a_picture:
+  en-GB: "That file isn't a picture Bloom can read"
 a11y.sections:
   en-GB: "Sections"
 a11y.settings_pages:

@@ -56,6 +56,50 @@ pub fn folder_art(folder: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Where pictures the user chose for albums and artists are kept.
+fn custom_dir() -> Option<PathBuf> {
+    Some(crate::config::project_dirs()?.data_dir().join("custom-art"))
+}
+
+/// Keep a copy of `image`, chosen by the user for an album or artist (so
+/// it stays if the original is moved), with its thumbnail. `None` if it
+/// isn't a picture that can be read. Blocks: call it off the UI thread.
+pub fn keep_custom(image: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let data = std::fs::read(image).ok()?;
+    let decoded = image::load_from_memory(&data)
+        .inspect_err(|e| tracing::warn!(error = %e, image = %image.display(), "not a picture"))
+        .ok()?;
+    // Kept as it is if gpui can show it; anything else (BMP, GIF…) as PNG.
+    let (bytes, ext) = match image_extension(&data) {
+        Some(ext) => (data, ext),
+        None => {
+            let mut png = std::io::Cursor::new(Vec::new());
+            decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            (png.into_inner(), "png")
+        }
+    };
+    let dir = custom_dir()?;
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!("{}-{stamp}.{ext}", hash_hex(&image.display().to_string()));
+    let copy = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(&name), &bytes))
+        .map(|()| dir.join(&name))
+        .inspect_err(|e| tracing::warn!(error = %e, "couldn't keep a chosen picture"))
+        .ok()?;
+    let thumbnail = AlbumArt::new().and_then(|art| art.thumbnail(&copy));
+    Some((copy, thumbnail))
+}
+
+/// Delete a copy made by [`keep_custom`] that's no longer wanted (anything
+/// outside Bloom's folder for them is left alone).
+pub fn forget_custom(copy: &Path) {
+    if custom_dir().is_some_and(|dir| copy.starts_with(dir)) {
+        let _ = std::fs::remove_file(copy);
+    }
+}
+
 /// The front cover stored inside `track`, if any: (bytes, file extension).
 fn embedded_art(track: &Path) -> Option<(Vec<u8>, &'static str)> {
     let file = lofty::read_from_path(track).ok()?;

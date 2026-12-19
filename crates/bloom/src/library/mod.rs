@@ -139,6 +139,13 @@ impl Library {
     pub fn set_online(&self, online: bool) {
         let _ = self.tx.send(Msg::Online(online));
     }
+
+    /// Show `art` (a picture kept by [`crate::album_art::keep_custom`], and
+    /// its thumbnail) for `owner` in place of the art found; `None` goes
+    /// back to the art found.
+    pub fn set_custom_art(&self, owner: ArtOwner, art: Option<(PathBuf, Option<PathBuf>)>) {
+        let _ = self.tx.send(Msg::CustomArt { owner, art });
+    }
 }
 
 impl Drop for Library {
@@ -147,8 +154,20 @@ impl Drop for Library {
     }
 }
 
+/// What art is shown for: an album or an artist, by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtOwner {
+    Album(String),
+    Artist(String),
+}
+
 /// To the library thread.
 enum Msg {
+    /// Art chosen by the user for `owner`, or `None` for the art found.
+    CustomArt {
+        owner: ArtOwner,
+        art: Option<(PathBuf, Option<PathBuf>)>,
+    },
     Folders(Vec<PathBuf>),
     Hidden(Vec<String>),
     Online(bool),
@@ -404,6 +423,28 @@ impl Worker {
                         }
                     }
                 }
+            }
+            Msg::CustomArt { owner, art } => {
+                let (map, key) = match owner {
+                    ArtOwner::Album(key) => (&mut self.store.album_art_custom, key),
+                    ArtOwner::Artist(key) => (&mut self.store.artist_art_custom, key),
+                };
+                let old = match art {
+                    Some((art, thumbnail)) => {
+                        if let Some(thumbnail) = thumbnail {
+                            self.store.thumbnails.insert(art.clone(), thumbnail);
+                        }
+                        map.insert(key, art)
+                    }
+                    None => map.remove(&key),
+                };
+                if let Some(old) = old {
+                    self.store.thumbnails.remove(&old);
+                    crate::album_art::forget_custom(&old);
+                }
+                self.stale = true;
+                self.unsaved = true;
+                self.publish();
             }
             Msg::Quit => {}
         }

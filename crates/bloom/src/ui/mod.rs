@@ -3,6 +3,7 @@
 mod a11y;
 mod add_key;
 mod app_menu;
+mod art_menu;
 mod assets;
 mod audio_cd;
 mod autocomplete;

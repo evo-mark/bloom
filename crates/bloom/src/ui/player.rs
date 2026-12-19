@@ -31,6 +31,7 @@ use image::{Frame, RgbaImage};
 
 use super::add_key::{self, AddKeyState};
 use super::app_menu::{self, RecentItem};
+use super::art_menu::{self, ArtMenu};
 use super::audio_cd::{self as audio_cd_ui, CdImport, CdMenu, ImportEvent, ImportPhase};
 use super::autocomplete::AutocompleteState;
 use super::breadcrumbs::{self, Crumb};
@@ -531,6 +532,8 @@ pub struct PlayerView {
     os_search: Option<SearchState>,
     /// A song's right-click menu, while open.
     song_menu: Option<SongMenu>,
+    /// The right-click menu on an album's cover or an artist's picture.
+    art_menu: Option<ArtMenu>,
     /// The "Edit tags" dialog, while open.
     tag_editor: Option<TagEditor>,
     /// What the disc forbids right now (seeking, skipping, pausing...):
@@ -1106,6 +1109,7 @@ impl PlayerView {
             secondary: None,
             os_search: None,
             song_menu: None,
+            art_menu: None,
             tag_editor: None,
             blocked: UoMask::NONE,
             refocus_player: false,
@@ -2106,6 +2110,67 @@ impl PlayerView {
     pub(super) fn close_song_menu(&mut self, cx: &mut Context<Self>) {
         self.song_menu = None;
         cx.notify();
+    }
+
+    /// Right-click on an album's cover or an artist's picture (`custom`
+    /// if it's one the user chose).
+    pub(super) fn open_art_menu(
+        &mut self,
+        owner: crate::library::ArtOwner,
+        custom: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.art_menu = Some(ArtMenu { at, owner, custom });
+        self.song_menu = None;
+        self.video_menu = None;
+        self.quick_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_art_menu(&mut self, cx: &mut Context<Self>) {
+        self.art_menu = None;
+        cx.notify();
+    }
+
+    /// "Choose Image…": a picture of the user's for an album or artist,
+    /// in place of the art found.
+    pub(super) fn choose_custom_art(
+        &mut self,
+        owner: crate::library::ArtOwner,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("art_menu.prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let kept = cx
+                .background_spawn(async move { crate::album_art::keep_custom(&path) })
+                .await;
+            let _ = this.update(cx, |view, cx| match kept {
+                Some(art) => view.library.set_custom_art(owner, Some(art)),
+                None => view.show_notice(t!("art_menu.not_a_picture"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// "Return to Default": the art found again.
+    pub(super) fn reset_custom_art(
+        &mut self,
+        owner: crate::library::ArtOwner,
+        _cx: &mut Context<Self>,
+    ) {
+        self.library.set_custom_art(owner, None);
     }
 
     /// The song the menu's open for, if any.
@@ -7770,6 +7835,7 @@ impl PlayerView {
             || self.cd_menu.is_some()
             || self.os_search.is_some()
             || self.song_menu.is_some()
+            || self.art_menu.is_some()
             || self.tag_editor.is_some()
             || self.video_item_menu.is_some()
             || self.details_editor.is_some()
@@ -7825,6 +7891,8 @@ impl PlayerView {
             self.close_video_item_menu(cx);
         } else if self.song_menu.is_some() {
             self.close_song_menu(cx);
+        } else if self.art_menu.is_some() {
+            self.close_art_menu(cx);
         } else if self.media_menu.is_some() {
             self.close_media_menu(cx);
         } else if self.open_select.is_some() {
@@ -12295,6 +12363,24 @@ impl Render for PlayerView {
                 )
                 .child(song_menu::menu(menu, model, cx))
             })
+            .when_some(self.art_menu.as_ref(), |d, menu| {
+                d.child(
+                    overlay::backdrop(
+                        "art-menu-backdrop",
+                        false,
+                        |view, cx| view.close_art_menu(cx),
+                        cx,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|view, _, _, cx| {
+                            view.close_art_menu(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(art_menu::menu(menu, cx))
+            })
             .when_some(self.tag_editor.as_ref(), |d, editor| {
                 let focused = editor.focus.iter().position(|f| f.is_focused(window));
                 d.child(tag_editor::dialog(editor, focused, cx))
@@ -12553,6 +12639,7 @@ mod tests {
             tracks: tracks.len(),
             added: 0,
             cover: None,
+            custom_art: false,
             sample: PathBuf::new(),
             track_list: tracks.iter().map(|t| track(t)).collect(),
         }

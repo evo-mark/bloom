@@ -29,6 +29,7 @@ use super::scrollbar::{Bar, Scrollbar};
 use super::settings::select_sized;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView, SongSort};
+use crate::library::ArtOwner;
 use crate::library::{AlbumEntry, ArtistEntry, Snapshot, Status, TrackEntry};
 use crate::play_stats::{ArtistPlays, PlayStats};
 
@@ -1262,6 +1263,21 @@ fn artist_picture(artist: &ArtistEntry, side: f32, hidden: bool, art_bounds: &Ar
         }))
 }
 
+/// `el` with the art menu (choose a picture, or go back to the one found)
+/// on right-click; `custom` if the art shown is one the user chose.
+fn with_art_menu<E: InteractiveElement>(
+    el: E,
+    owner: ArtOwner,
+    custom: bool,
+    player: WeakEntity<PlayerView>,
+) -> E {
+    el.on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
+        let (owner, at) = (owner.clone(), ev.position);
+        let _ = player.update(cx, |view, cx| view.open_art_menu(owner, custom, at, cx));
+        cx.stop_propagation();
+    })
+}
+
 /// `item`, opening the artist's page when clicked.
 fn clickable_artist(
     item: Div,
@@ -1271,8 +1287,10 @@ fn clickable_artist(
 ) -> AnyElement {
     let key = artist.key.clone();
     let picture = artist.picture.clone();
+    let owner = ArtOwner::Artist(artist.key.clone());
     item.id(ElementId::NamedInteger("music-artist".into(), index as u64))
         .list_item(artist.name.clone())
+        .map(|d| with_art_menu(d, owner, artist.custom_art, player.clone()))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             let (key, picture) = (key.clone(), picture.clone());
@@ -1425,8 +1443,10 @@ fn clickable_album(
     player: WeakEntity<PlayerView>,
 ) -> AnyElement {
     let (key, artist_key) = (album.key.clone(), album.artist_key.clone());
+    let owner = ArtOwner::Album(album.key.clone());
     item.id(ElementId::NamedInteger("music-album".into(), index as u64))
         .list_item(format!("{}, {}", album.title, album.artist))
+        .map(|d| with_art_menu(d, owner, album.custom_art, player.clone()))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             let (key, artist_key) = (key.clone(), artist_key.clone());
@@ -1466,6 +1486,10 @@ pub(super) fn artist_page(
     let arriving = matches!(nav.flying(), Some((_, true)));
     let hero_bounds = nav.hero_bounds.clone();
     let hero = art(artist.picture.as_deref(), HERO, true, "icons/user.svg")
+        .map(|d| {
+            let owner = ArtOwner::Artist(artist.key.clone());
+            with_art_menu(d, owner, artist.custom_art, cx.entity().downgrade())
+        })
         .when(arriving, |d| d.opacity(0.))
         .child(probe(move |bounds| hero_bounds.set(Some(bounds))));
     let summary = [albums(artist.albums), tracks(artist.tracks)].join(" · ");
@@ -1804,12 +1828,18 @@ fn album_section(
     div()
         .flex()
         .gap_6()
-        .child(art(
-            album.cover.as_deref(),
-            SECTION_COVER,
-            false,
-            "icons/music.svg",
-        ))
+        .child(
+            art(
+                album.cover.as_deref(),
+                SECTION_COVER,
+                false,
+                "icons/music.svg",
+            )
+            .map(|d| {
+                let owner = ArtOwner::Album(album.key.clone());
+                with_art_menu(d, owner, album.custom_art, cx.entity().downgrade())
+            }),
+        )
         .child(
             div()
                 .flex_1()
@@ -1932,6 +1962,7 @@ mod tests {
             tracks: 10,
             added,
             cover: None,
+            custom_art: false,
             sample: "/x".into(),
             track_list: Vec::new(),
         }
@@ -1946,6 +1977,7 @@ mod tests {
             tracks: albums * 10,
             added,
             picture: None,
+            custom_art: false,
         }
     }
 
