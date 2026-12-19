@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::media_menu::{self, MediaAnchor, MediaMenuModel, MediaTab};
 use super::player::format_time;
@@ -116,6 +117,10 @@ impl ControlsState {
         let Some(shown) = self.shown_at else {
             return 0.0;
         };
+        if super::motion::reduced() {
+            // No sliding: up, or (once hiding starts) gone.
+            return if self.hiding_at.is_some() { 0.0 } else { 1.0 };
+        }
         let rise =
             (now.saturating_duration_since(shown).as_secs_f32() / SLIDE_IN.as_secs_f32()).min(1.0);
         match self.hiding_at {
@@ -129,6 +134,9 @@ impl ControlsState {
 
     /// `true` while a slide is running (needs repaints).
     pub(super) fn animating(&self, now: Instant) -> bool {
+        if super::motion::reduced() {
+            return false;
+        }
         match (self.shown_at, self.hiding_at) {
             (Some(_), Some(_)) => true,
             (Some(s), None) => now.saturating_duration_since(s) < SLIDE_IN,
@@ -262,6 +270,7 @@ pub(super) fn controller(
         .gap_1()
         .child(
             icon_button("step-back", "icons/skip-back.svg", 20.)
+                .button(t!("playback.previous_chapter"))
                 .map(|d| greyed(d, blocked.blocks(Uo::SkipToPrevPoint)))
                 .when(!blocked.blocks(Uo::SkipToPrevPoint), |d| {
                     d.on_click(cx.listener(|view, _, _, cx| view.previous_chapter(cx)))
@@ -274,6 +283,7 @@ pub(super) fn controller(
         ))
         .child(
             icon_button("step-forward", "icons/skip-forward.svg", 20.)
+                .button(t!("playback.next_chapter"))
                 .map(|d| greyed(d, blocked.blocks(Uo::SkipToNextPoint)))
                 .when(!blocked.blocks(Uo::SkipToNextPoint), |d| {
                     d.on_click(cx.listener(|view, _, _, cx| view.next_chapter(cx)))
@@ -283,6 +293,7 @@ pub(super) fn controller(
         .when(!compact, |d| {
             d.child(
                 icon_button("stop", "icons/stop.svg", 18.)
+                    .button(t!("playback.stop"))
                     .tooltip(super::overlay::tooltip(t!("playback.stop")))
                     .on_click(cx.listener(|view, _, _, cx| view.stop_by_user(cx))),
             )
@@ -312,8 +323,13 @@ pub(super) fn controller(
             }),
         )
         .child(
-            time_label(total)
+            time_label(total.clone())
                 .id("time-total")
+                .button(if model.remaining {
+                    t!("a11y.show_total_time", time = total)
+                } else {
+                    t!("a11y.show_time_left", time = total)
+                })
                 .px_1()
                 .rounded_sm()
                 .cursor_pointer()
@@ -350,6 +366,7 @@ pub(super) fn controller(
                 },
                 20.,
             )
+            .toggle_button(t!("a11y.mute"), model.muted)
             .on_click(cx.listener(|view, _, _, cx| view.toggle_mute(cx))),
         )
         .child(volume_slider(
@@ -388,6 +405,7 @@ pub(super) fn controller(
 
     div()
         .id("controls")
+        .region(t!("a11y.playback_controls"))
         .absolute()
         .left_0()
         .right_0()
@@ -478,6 +496,7 @@ fn compact_controller(
     // clicks through to the picture (and the disc's menus).
     div()
         .id("controls")
+        .region(t!("a11y.playback_controls"))
         .absolute()
         .left_0()
         .right_0()
@@ -504,6 +523,7 @@ fn compact_toggle(to_compact: bool, cx: &mut Context<PlayerView>) -> Stateful<Di
         ("full-controls", "icons/chevron-up.svg", t!("controls.full"))
     };
     icon_button(id, icon, 18.)
+        .button(tip.clone())
         .tooltip(super::overlay::tooltip(SharedString::from(tip)))
         .on_click(cx.listener(|view, _, _, cx| view.toggle_compact_controls(cx)))
 }
@@ -625,6 +645,11 @@ fn play_button(
     };
     div()
         .id("play-pause")
+        .button(if paused {
+            t!("playback.play")
+        } else {
+            t!("playback.pause")
+        })
         .w(px(PLAY_W))
         .h(px(ROW_H))
         .flex_none()
@@ -664,11 +689,16 @@ fn media_button(
     let popover = menu
         .take_if(|(a, _)| *a == anchor)
         .map(|(_, model)| media_menu::popover(model, ROW_H, cx));
-    let (id, tab) = match anchor {
-        MediaAnchor::Playback => ("playback-button", MediaTab::Playback),
-        MediaAnchor::Audio => ("audio-button", MediaTab::Audio),
-        MediaAnchor::Subtitles => ("subtitles-button", MediaTab::Subtitles),
+    let (id, tab, label) = match anchor {
+        MediaAnchor::Playback => ("playback-button", MediaTab::Playback, t!("media.playback")),
+        MediaAnchor::Audio => ("audio-button", MediaTab::Audio, t!("media.audio")),
+        MediaAnchor::Subtitles => (
+            "subtitles-button",
+            MediaTab::Subtitles,
+            t!("media.subtitles"),
+        ),
     };
+    let open = popover.is_some();
     div().flex().flex_col().children(popover).child(
         icon_button_tinted(
             id,
@@ -680,6 +710,8 @@ fn media_button(
                 colors().overlay_text
             },
         )
+        .button(label)
+        .aria_expanded(open)
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_media_menu(anchor, tab, cx))),
     )
 }
@@ -688,6 +720,7 @@ fn media_button(
 /// it when open.
 fn queue_button(queued: usize, open: Option<QueueModel>, cx: &mut Context<PlayerView>) -> Div {
     let panel = open.map(|model| queue_panel::popover(model, ROW_H, cx));
+    let expanded = panel.is_some();
     div().flex().flex_col().children(panel).child(
         icon_button_tinted(
             "queue",
@@ -699,6 +732,8 @@ fn queue_button(queued: usize, open: Option<QueueModel>, cx: &mut Context<Player
                 colors().overlay_text
             },
         )
+        .button(t!("queue.button"))
+        .aria_expanded(expanded)
         .tooltip(super::overlay::tooltip(t!("queue.button")))
         .on_click(cx.listener(|view, _, _, cx| view.toggle_queue(cx))),
     )
@@ -744,8 +779,23 @@ fn volume_slider(
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
     let level = level.clamp(0.0, 1.0);
+    let percent = (level * 100.0).round();
+    let nudge = |delta: f32, cx: &mut Context<PlayerView>| {
+        let player = cx.entity().downgrade();
+        move |_: Option<&gpui::accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
+            let _ = player.update(cx, |view, cx| view.nudge_volume(delta, cx));
+        }
+    };
     div()
         .id("volume")
+        .slider(
+            t!("a11y.volume"),
+            f64::from(percent),
+            (0.0, 100.0),
+            format!("{percent}%"),
+        )
+        .on_a11y_action(gpui::AccessibleAction::Increment, nudge(0.05, cx))
+        .on_a11y_action(gpui::AccessibleAction::Decrement, nudge(-0.05, cx))
         .group("volume")
         .relative()
         .w(px(VOLUME_W))
@@ -1064,8 +1114,30 @@ fn seek_bar(
             )
     });
 
+    let skip = |secs: i64, cx: &mut Context<PlayerView>| {
+        let player = cx.entity().downgrade();
+        move |_: Option<&gpui::accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
+            let _ = player.update(cx, |view, cx| view.skip(secs, cx));
+        }
+    };
+    let spoken_time = match duration {
+        Some(d) => t!(
+            "a11y.time_of",
+            time = format_time(time),
+            total = format_time(d)
+        ),
+        None => format_time(time).into(),
+    };
     let bar = div()
         .id("seek-bar")
+        .slider(
+            t!("a11y.seek"),
+            time.as_secs_f64(),
+            (0.0, duration.map_or(0.0, |d| d.as_secs_f64())),
+            spoken_time,
+        )
+        .on_a11y_action(gpui::AccessibleAction::Increment, skip(10, cx))
+        .on_a11y_action(gpui::AccessibleAction::Decrement, skip(-10, cx))
         .relative()
         .flex_1()
         .min_w(px(0.))

@@ -11,6 +11,7 @@ use bloom_engine::PlaybackPosition;
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px, svg};
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::overlay::{backdrop, card, close_button};
 use super::theme::colors;
@@ -229,6 +230,7 @@ pub(super) fn about(disc: Option<&DiscInfo>, cx: &mut Context<PlayerView>) -> im
         .inertial(ScrollArea::About, cx);
 
     let dialog = card("about-card")
+        .dialog(t!("about.title"))
         .w(px(640.))
         .h(px(540.))
         .flex_col()

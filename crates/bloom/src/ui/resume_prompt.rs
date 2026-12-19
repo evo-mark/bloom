@@ -4,6 +4,7 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::player::format_time;
 use super::theme::colors;
@@ -92,6 +93,7 @@ pub(super) fn dialog(session: &Session, cx: &mut Context<PlayerView>) -> impl In
     .justify_center()
     .child(
         card("resume-card")
+            .dialog(t!("resume.title"))
             .w(px(460.))
             .flex_col()
             .gap_4()

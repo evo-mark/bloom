@@ -13,6 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::media_menu::language_name;
 use super::overlay::{backdrop, card, text_button};
@@ -164,6 +165,7 @@ pub(super) fn dialog(model: PickerModel<'_>, cx: &mut Context<PlayerView>) -> im
     .justify_center()
     .child(
         card("discs-card")
+            .dialog(t!("discs.title"))
             .w(px(780.))
             .max_w(gpui::relative(0.95))
             .max_h(gpui::relative(0.9))

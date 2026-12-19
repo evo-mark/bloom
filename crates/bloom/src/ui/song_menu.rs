@@ -5,6 +5,7 @@ use gpui::{Context, Pixels, Point, SharedString, Window, anchored, deferred, div
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::card;
 use super::player::SongChoice;
 use super::playlists::NewItems;
@@ -154,6 +155,7 @@ pub(super) fn menu(
     deferred(
         anchored().position(menu.at).snap_to_window().child(
             card("song-menu")
+                .menu(t!("a11y.menu"))
                 .w(px(260.))
                 .flex_col()
                 .p_1()

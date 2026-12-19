@@ -4,6 +4,7 @@ use gpui::{Context, div, prelude::*, px};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::theme::colors;
 use crate::drives::DriveMedia;
@@ -43,6 +44,7 @@ pub(super) fn dialog(media: &DriveMedia, cx: &mut Context<PlayerView>) -> impl I
     .justify_center()
     .child(
         card("insert-card")
+            .dialog(t!("insert.title"))
             .w(px(460.))
             .flex_col()
             .gap_4()

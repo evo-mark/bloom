@@ -68,7 +68,9 @@ struct Thumb {
 /// The thumb on a track `track` long, for a viewport `viewport` long with
 /// `max` more to scroll, scrolled `offset` (0 to `max`) down.
 fn thumb(track: f32, viewport: f32, max: f32, offset: f32) -> Thumb {
-    let len = (track * viewport / (viewport + max)).max(MIN_THUMB).min(track);
+    let len = (track * viewport / (viewport + max))
+        .max(MIN_THUMB)
+        .min(track);
     let top = if max > 0. {
         (track - len) * (offset / max).clamp(0., 1.)
     } else {
@@ -173,10 +175,7 @@ impl Element for Scrollbar {
         bar.last_offset = Some(offset);
 
         let track = Bounds::new(
-            point(
-                area.right() - px(WIDE + MARGIN),
-                area.top() + px(MARGIN),
-            ),
+            point(area.right() - px(WIDE + MARGIN), area.top() + px(MARGIN)),
             size(px(WIDE), area.size.height - px(2. * MARGIN)),
         );
         let thumb = thumb(
@@ -186,10 +185,7 @@ impl Element for Scrollbar {
             f32::from(offset),
         );
         // Up to the edge, so the pointer meets it on its way out.
-        let zone = Bounds::new(
-            track.origin,
-            size(px(WIDE + MARGIN), track.size.height),
-        );
+        let zone = Bounds::new(track.origin, size(px(WIDE + MARGIN), track.size.height));
         let hitbox = window.insert_hitbox(zone, HitboxBehavior::Normal);
         Some(Prepainted {
             hitbox,
@@ -226,15 +222,18 @@ impl Element for Scrollbar {
                 bar.active_at = Some(now);
             }
         }
-        let expanding = bar
-            .hover_at
-            .map_or(1., |at| (now.duration_since(at).as_secs_f32() / EXPAND.as_secs_f32()).min(1.));
+        let still = super::motion::reduced();
+        let expanding = bar.hover_at.filter(|_| !still).map_or(1., |at| {
+            (now.duration_since(at).as_secs_f32() / EXPAND.as_secs_f32()).min(1.)
+        });
         let wide = if hovered { expanding } else { 1. - expanding };
         let since = bar.active_at.map(|at| now.duration_since(at));
-        let shown = if hovered {
-            1.
-        } else {
-            since.map_or(0., visibility)
+        let shown = match since {
+            _ if hovered => 1.,
+            // Gone at once when the moment's up, rather than fading.
+            Some(since) if still => f32::from(u8::from(since <= HOLD)),
+            Some(since) => visibility(since),
+            None => 0.,
         };
 
         // Keep it moving: frames while it fades or widens, and a wake for
@@ -267,10 +266,7 @@ impl Element for Scrollbar {
                 );
             }
             let thumb = Bounds::new(
-                point(
-                    p.track.right() - width,
-                    p.track.top() + px(p.thumb.top),
-                ),
+                point(p.track.right() - width, p.track.top() + px(p.thumb.top)),
                 size(width, px(p.thumb.len)),
             );
             window.paint_quad(

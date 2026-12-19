@@ -6,6 +6,7 @@ use gpui::{Context, div, prelude::*, px, svg};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::theme::colors;
 
 /// Width of the open rail.
@@ -87,6 +88,8 @@ pub(super) fn rail(
             let on = item == selected;
             div()
                 .id(item.id())
+                // Not reachable while the rail's closed.
+                .when(width > 0.0, |d| d.tab(item.label(), on))
                 .flex_none()
                 .size(px(ITEM))
                 .flex()
@@ -126,6 +129,7 @@ pub(super) fn rail(
         .child(
             div()
                 .id("sidebar-items")
+                .tab_list(t!("a11y.sections"))
                 .w(px(RAIL_W))
                 .h_full()
                 .overflow_y_scroll()

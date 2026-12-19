@@ -1,0 +1,68 @@
+# Bloom high-contrast theme: white on black, with yellow for what's
+# selected, focused or active. Colours are "#rrggbb" or "#rrggbbaa".
+# Every role must be present; see Palette in src/ui/theme.rs.
+
+# Window chrome
+background = "#000000"
+header = "#000000"
+surface = "#000000"
+sidebar = "#000000"
+field = "#000000"
+control = "#1f1f1f"
+# Borders stand out against everything (3:1 or more).
+border = "#ffffff"
+hover = "#333333"
+
+# Text (all 7:1 or more on every background)
+text = "#ffffff"
+muted = "#e6e6e6"
+disabled = "#a6a6a6"
+faint = "#d0d0d0"
+
+# Accents
+accent = "#ffd60a"
+accent_hover = "#ffe352"
+on_accent = "#000000"
+highlight = "#ffd60a"
+highlight_tint = "#ffd60a40"
+logo = "#ffd60a"
+glow = "#ffd60a40"
+glow_alt = "#ffffff30"
+success = "#7dffb3"
+error = "#ff8080"
+error_bg = "#5c0000"
+# Destructive actions (e.g. Reset)
+danger = "#ff8080"
+danger_hover = "#ffa6a6"
+on_danger = "#000000"
+backdrop = "#000000d0"
+popover = "#000000"
+popover_border = "#ffffff"
+
+# Playback controller (over the video)
+overlay_text = "#ffffff"
+overlay_muted = "#e6e6e6"
+overlay_hover = "#ffffff33"
+seek_track = "#000000"
+seek_fill = "#ffd60a"
+seek_hover_line = "#ffffff"
+playhead = "#ffffff"
+waveform = "#ffffff66"
+waveform_played = "#ffd60a"
+play = "#ffd60a"
+play_hover = "#ffe352"
+play_icon = "#000000"
+volume_track = "#ffffff66"
+volume_from = "#ffd60a"
+volume_to = "#ffd60a"
+knob = "#ffffff"
+
+# On the picture itself
+video = "#000000"
+on_video = "#ffffff"
+video_scrim = "#000000d0"
+video_shade = "#00000080"
+video_button = "#000000d0"
+video_button_hover = "#ffd60a"
+subtitle_preview = "#3d5a7a"
+subtitle_preview_alt = "#b89f74"

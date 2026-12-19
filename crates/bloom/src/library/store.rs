@@ -373,10 +373,16 @@ fn album_folder(path: &Path) -> &Path {
 
 /// The album title most of its tracks give (the first, on a tie).
 fn album_title<'a>(tracks: &[(&PathBuf, &'a Track)]) -> &'a str {
-    let titles: Vec<&str> = tracks.iter().filter_map(|(_, t)| t.album.as_deref()).collect();
+    let titles: Vec<&str> = tracks
+        .iter()
+        .filter_map(|(_, t)| t.album.as_deref())
+        .collect();
     let mut best = ("", 0);
     for title in &titles {
-        let count = titles.iter().filter(|t| normalise(t) == normalise(title)).count();
+        let count = titles
+            .iter()
+            .filter(|t| normalise(t) == normalise(title))
+            .count();
         if count > best.1 {
             best = (title, count);
         }
@@ -396,7 +402,10 @@ fn album_artist(tracks: &[(&PathBuf, &Track)]) -> Option<String> {
     if !tagged.is_empty() {
         return main_artist(&tagged).map(|(name, _)| name.to_string());
     }
-    let credits: Vec<&str> = tracks.iter().filter_map(|(_, t)| t.artist.as_deref()).collect();
+    let credits: Vec<&str> = tracks
+        .iter()
+        .filter_map(|(_, t)| t.artist.as_deref())
+        .collect();
     let (name, count) = main_artist(&credits)?;
     Some(if count * 2 > credits.len() {
         name.to_string()
@@ -435,9 +444,11 @@ fn credits_artist(credit: &str, artist: &str) -> bool {
         return false;
     }
     let rest = rest.trim_start();
-    ["&", ",", "+", "/", ";", "x ", "and ", "with ", "vs", "feat", "ft"]
-        .iter()
-        .any(|joiner| rest.starts_with(joiner))
+    [
+        "&", ",", "+", "/", ";", "x ", "and ", "with ", "vs", "feat", "ft",
+    ]
+    .iter()
+    .any(|joiner| rest.starts_with(joiner))
 }
 
 /// Identifies an artist however their name is spelt ("The Beatles" /
@@ -602,7 +613,10 @@ mod tests {
         let snap = store.snapshot(&[]);
         let albums = album_named(&snap, "Bloom");
         assert_eq!(albums.len(), 1);
-        assert_eq!((albums[0].artist.as_str(), albums[0].tracks), ("Vaerisa", 3));
+        assert_eq!(
+            (albums[0].artist.as_str(), albums[0].tracks),
+            ("Vaerisa", 3)
+        );
         assert_eq!(snap.artists.len(), 1, "guests aren't artists of their own");
     }
 
@@ -637,10 +651,15 @@ mod tests {
         let mut tagged = track("A & B", Some("X"), 1);
         tagged.album_artist = Some("A".into());
         store.tracks.insert("/m/x/1.flac".into(), tagged);
-        store.tracks.insert("/m/x/2.flac".into(), track("B", Some("X"), 1));
+        store
+            .tracks
+            .insert("/m/x/2.flac".into(), track("B", Some("X"), 1));
         let snap = store.snapshot(&[]);
         assert_eq!(snap.albums.len(), 1);
-        assert_eq!((snap.albums[0].artist.as_str(), snap.albums[0].tracks), ("A", 2));
+        assert_eq!(
+            (snap.albums[0].artist.as_str(), snap.albums[0].tracks),
+            ("A", 2)
+        );
     }
 
     #[test]

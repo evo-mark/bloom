@@ -8,6 +8,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::app_menu::{RecentItem, recent_row};
 use super::overlay::card;
 use super::theme::colors;
@@ -164,6 +165,7 @@ pub(super) fn menu(
             .snap_to_window()
             .child(
                 card("quick-menu")
+                    .menu(t!("a11y.menu"))
                     .w(px(MENU_W))
                     .flex_col()
                     .p(px(MENU_PAD))
@@ -191,6 +193,7 @@ fn row(e: &Entry, highlighted: bool) -> Stateful<Div> {
     };
     div()
         .id(e.id)
+        .menu_item(e.label.clone())
         .flex()
         .items_center()
         .gap_3()
@@ -245,6 +248,7 @@ fn recent_menu(recent: Vec<RecentItem>, cx: &mut Context<PlayerView>) -> impl In
             .snap_to_window()
             .child(
                 card("quick-recent")
+                    .menu(t!("a11y.menu"))
                     .w(px(RECENT_W))
                     .flex_col()
                     .p(px(MENU_PAD))

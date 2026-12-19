@@ -1,5 +1,6 @@
 //! gpui front end.
 
+mod a11y;
 mod add_key;
 mod app_menu;
 mod assets;
@@ -20,6 +21,7 @@ mod inertia;
 mod insert_prompt;
 mod key_toast;
 mod media_menu;
+mod motion;
 mod music;
 mod opensubtitles_dialog;
 mod overlay;
@@ -105,6 +107,9 @@ actions!(
         /// Close the topmost dialog or popover (Escape, when Stop has
         /// another key).
         Dismiss,
+        /// Tab and Shift+Tab: the next or previous control.
+        FocusNext,
+        FocusPrev,
     ]
 );
 

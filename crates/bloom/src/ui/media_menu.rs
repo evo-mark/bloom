@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::overlay::card;
 use super::settings;
@@ -157,6 +158,7 @@ pub(super) fn popover(
                     let active = t == model.tab;
                     div()
                         .id(t.id())
+                        .tab(t.label(), active)
                         .flex_1()
                         .flex()
                         .justify_center()
@@ -213,6 +215,7 @@ pub(super) fn popover(
             .snap_to_window()
             .child(
                 card("media-menu")
+                    .menu(t!("a11y.menu"))
                     .w(px(320.))
                     .flex_col()
                     .text_color(colors().text)
@@ -548,8 +551,10 @@ fn audio_tab(
         .into_iter()
         .map(|t| {
             let n = t.number;
+            let label = t.label.clone();
             row(t.label, Some(t.detail), t.checked, t.enabled)
                 .id(("audio-track", n as usize))
+                .option(label, t.checked)
                 .when(t.enabled, |d| {
                     d.on_click(cx.listener(move |view, _, _, cx| view.pick_audio(n, cx)))
                 })
@@ -613,6 +618,7 @@ fn audio_tab(
         .child(
             div()
                 .id("audio-list")
+                .list_box(t!("media.audio"))
                 .max_h(px(220.))
                 .overflow_y_scroll()
                 .flex()
@@ -646,8 +652,10 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
         .map(|c| {
             let pick = c.pick;
             let separated = pick == SubtitlePick::External;
+            let label = c.label.clone();
             row(c.label, c.detail, c.checked, c.enabled)
                 .id(SharedString::from(format!("sub-{pick:?}")))
+                .option(label, c.checked)
                 .when(separated, |d| d.mt_1())
                 .when(c.enabled, |d| {
                     d.on_click(cx.listener(move |view, _, _, cx| view.pick_subtitle(pick, cx)))
@@ -662,6 +670,7 @@ fn subtitles_tab(choices: Vec<SubtitleChoice>, cx: &mut Context<PlayerView>) -> 
         .child(
             div()
                 .id("subtitle-list")
+                .list_box(t!("media.subtitles"))
                 .max_h(px(260.))
                 .overflow_y_scroll()
                 .flex()
@@ -733,6 +742,7 @@ fn stepper(
 fn small_button(id: impl Into<SharedString>, label: Cow<'static, str>) -> Stateful<Div> {
     div()
         .id(id.into())
+        .button(SharedString::from(label.to_string()))
         .px_1p5()
         .py(px(1.))
         .rounded_sm()

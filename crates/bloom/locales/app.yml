@@ -11,6 +11,8 @@ common.on:
   en-GB: "On"
 common.remove:
   en-GB: "Remove"
+common.close:
+  en-GB: "Close"
 common.no_matches:
   en-GB: "No matches"
 common.unknown:
@@ -735,13 +737,27 @@ settings.language_info:
 settings.theme:
   en-GB: "Theme"
 settings.theme_info:
-  en-GB: "Bloom's colours. \"System\" follows your desktop's light or dark setting."
-  en-US: "Bloom's colors. \"System\" follows your desktop's light or dark setting."
+  en-GB: "Bloom's colours. \"System\" follows your desktop's light or dark setting, and its high-contrast setting."
+  en-US: "Bloom's colors. \"System\" follows your desktop's light or dark setting, and its high-contrast setting."
 settings.theme.dark:
   en-GB: "Dark"
 settings.theme.light:
   en-GB: "Light"
+settings.theme.high_contrast:
+  en-GB: "High contrast"
 settings.theme.system:
+  en-GB: "System"
+settings.text_size:
+  en-GB: "Text size"
+settings.text_size_info:
+  en-GB: "How big Bloom's text is. \"System\" follows your desktop's text scaling."
+settings.text_size.system:
+  en-GB: "System"
+settings.reduce_motion:
+  en-GB: "Reduce motion"
+settings.reduce_motion_info:
+  en-GB: "Things change at once instead of sliding, fading or flying across the window. \"System\" follows your desktop's setting for animations."
+settings.reduce_motion.system:
   en-GB: "System"
 settings.updates:
   en-GB: "Updates"
@@ -2325,3 +2341,29 @@ update.failed_detail:
   en-GB: "Bloom carries on as it is. You can try again, or download the update from the release page."
 update.try_again:
   en-GB: "Try again"
+
+# Read out by screen readers (Orca), never shown.
+a11y.playback_controls:
+  en-GB: "Playback controls"
+a11y.seek:
+  en-GB: "Position"
+a11y.time_of:
+  en-GB: "%{time} of %{total}"
+a11y.volume:
+  en-GB: "Volume"
+a11y.mute:
+  en-GB: "Mute"
+a11y.show_time_left:
+  en-GB: "Length %{time}: show the time left"
+a11y.show_total_time:
+  en-GB: "%{time} left: show the length"
+a11y.menu:
+  en-GB: "Menu"
+a11y.mini_player:
+  en-GB: "Mini player"
+a11y.sidebar:
+  en-GB: "Sidebar"
+a11y.sections:
+  en-GB: "Sections"
+a11y.settings_pages:
+  en-GB: "Settings pages"

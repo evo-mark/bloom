@@ -8,6 +8,9 @@ use gpui::{
     svg,
 };
 
+use rust_i18n::t;
+
+use super::a11y::Accessible;
 use super::theme::colors;
 
 /// Side of the header's icon buttons.
@@ -48,7 +51,7 @@ impl SidebarToggle {
     /// whether it's still sliding.
     pub(super) fn openness(&self, now: Instant) -> (f32, bool) {
         let target = if self.open { 1.0 } else { 0.0 };
-        let Some(at) = self.toggled_at else {
+        let Some(at) = self.toggled_at.filter(|_| !super::motion::reduced()) else {
             return (target, false);
         };
         let t =
@@ -73,18 +76,22 @@ fn icon_button(id: &'static str) -> Stateful<Div> {
 }
 
 /// Three horizontal dots, for the (upcoming) quick menu.
-pub(super) fn more_button() -> Stateful<Div> {
-    icon_button("more-button").child(
-        svg()
-            .path("icons/more.svg")
-            .size(px(16.))
-            .text_color(colors().muted),
-    )
+pub(super) fn more_button(open: bool) -> Stateful<Div> {
+    icon_button("more-button")
+        .button(t!("a11y.menu"))
+        .aria_expanded(open)
+        .child(
+            svg()
+                .path("icons/more.svg")
+                .size(px(16.))
+                .text_color(colors().muted),
+        )
 }
 
 /// Picture-in-picture (the mini-player); highlighted while it's open.
 pub(super) fn pip_button(active: bool) -> Stateful<Div> {
     icon_button("pip-button")
+        .toggle_button(t!("a11y.mini_player"), active)
         .when(active, |d| d.bg(colors().hover))
         .child(
             svg()
@@ -100,16 +107,18 @@ pub(super) fn pip_button(active: bool) -> Stateful<Div> {
 
 /// Enter fullscreen, or leave it.
 pub(super) fn fullscreen_button(fullscreen: bool) -> Stateful<Div> {
-    icon_button("fullscreen-button").child(
-        svg()
-            .path(if fullscreen {
-                "icons/minimize.svg"
-            } else {
-                "icons/maximize.svg"
-            })
-            .size(px(16.))
-            .text_color(colors().muted),
-    )
+    icon_button("fullscreen-button")
+        .toggle_button(t!("playback.fullscreen"), fullscreen)
+        .child(
+            svg()
+                .path(if fullscreen {
+                    "icons/minimize.svg"
+                } else {
+                    "icons/maximize.svg"
+                })
+                .size(px(16.))
+                .text_color(colors().muted),
+        )
 }
 
 /// Panel outline.
@@ -153,17 +162,19 @@ pub(super) fn sidebar_button(state: SidebarToggle) -> Stateful<Div> {
             )
             .into_any_element()
     };
-    icon_button("sidebar-button").child(
-        div()
-            .relative()
-            .w(px(ICON_W))
-            .h(px(ICON_H))
-            .rounded(px(3.))
-            .overflow_hidden()
-            .border(px(STROKE))
-            .border_color(colors().muted)
-            .child(pane),
-    )
+    icon_button("sidebar-button")
+        .toggle_button(t!("a11y.sidebar"), state.open)
+        .child(
+            div()
+                .relative()
+                .w(px(ICON_W))
+                .h(px(ICON_H))
+                .rounded(px(3.))
+                .overflow_hidden()
+                .border(px(STROKE))
+                .border_color(colors().muted)
+                .child(pane),
+        )
 }
 
 /// Thin vertical rule separating groups of header items.

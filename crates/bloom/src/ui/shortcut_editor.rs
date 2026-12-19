@@ -7,6 +7,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, div, prelude::*, px
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::shortcuts::{Group, SHORTCUTS, key_caps};
@@ -92,6 +93,7 @@ pub(super) fn dialog(
     .justify_center()
     .child(
         card("shortcuts-card")
+            .dialog(t!("shortcuts.title"))
             // Typing here sets shortcuts; it mustn't also play / pause.
             .key_context("TextInput")
             .track_focus(&editor.focus)

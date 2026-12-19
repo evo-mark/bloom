@@ -8,6 +8,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, div, prelude::*, px
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, close_button};
 use super::theme::colors;
 use crate::key_input::MAX_INPUT;
@@ -92,7 +93,7 @@ pub(super) fn dialog(state: &AddKeyState, cx: &mut Context<PlayerView>) -> impl 
     let field = div()
         .id("add-key-field")
         .key_context("TextInput")
-        .track_focus(&state.focus)
+        .field_stop(&state.focus, t!("add_key.hint"))
         .h(px(34.))
         .px_3()
         .flex()
@@ -170,6 +171,7 @@ pub(super) fn dialog(state: &AddKeyState, cx: &mut Context<PlayerView>) -> impl 
     .justify_center()
     .child(
         card("add-key-card")
+            .dialog(t!("add_key.title"))
             .w(px(560.))
             .max_w(gpui::relative(0.95))
             .flex_col()

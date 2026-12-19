@@ -3,7 +3,7 @@
 //! drawn with [`colors()`], the active theme's palette.
 
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{Rgba, WindowAppearance};
 use serde::Deserialize;
@@ -110,36 +110,62 @@ pub(super) struct Palette {
 
 static DARK: LazyLock<Palette> = LazyLock::new(|| parse(include_str!("../../themes/dark.toml")));
 static LIGHT: LazyLock<Palette> = LazyLock::new(|| parse(include_str!("../../themes/light.toml")));
+static HIGH_CONTRAST: LazyLock<Palette> =
+    LazyLock::new(|| parse(include_str!("../../themes/high-contrast.toml")));
 
 fn parse(text: &str) -> Palette {
     // The files are built in and checked by the tests.
     toml::from_str(text).expect("built-in theme file is valid")
 }
 
-/// The light theme is in use.
-static LIGHT_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The palette in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Active {
+    Dark,
+    Light,
+    HighContrast,
+}
 
-/// The active palette.
-pub(super) fn colors() -> &'static Palette {
-    if LIGHT_ACTIVE.load(Ordering::Relaxed) {
-        &LIGHT
-    } else {
-        &DARK
+static ACTIVE: AtomicU8 = AtomicU8::new(Active::Dark as u8);
+
+fn active() -> Active {
+    match ACTIVE.load(Ordering::Relaxed) {
+        1 => Active::Light,
+        2 => Active::HighContrast,
+        _ => Active::Dark,
     }
 }
 
+/// The active palette.
+pub(super) fn colors() -> &'static Palette {
+    match active() {
+        Active::Dark => &DARK,
+        Active::Light => &LIGHT,
+        Active::HighContrast => &HIGH_CONTRAST,
+    }
+}
+
+/// The high-contrast palette is in use.
+pub(super) fn high_contrast() -> bool {
+    active() == Active::HighContrast
+}
+
 /// Switch palettes for the chosen theme, given the desktop's appearance
-/// (used for [`Theme::System`]). Returns `true` if the palette changed.
-pub(super) fn apply(theme: Theme, appearance: WindowAppearance) -> bool {
-    let light = match theme {
-        Theme::Dark => false,
-        Theme::Light => true,
-        Theme::System => matches!(
-            appearance,
-            WindowAppearance::Light | WindowAppearance::VibrantLight
-        ),
+/// and whether it asks for high contrast (both for [`Theme::System`]).
+/// Returns `true` if the palette changed.
+pub(super) fn apply(theme: Theme, appearance: WindowAppearance, desktop_contrast: bool) -> bool {
+    let palette = match theme {
+        Theme::Dark => Active::Dark,
+        Theme::Light => Active::Light,
+        Theme::HighContrast => Active::HighContrast,
+        Theme::System if desktop_contrast => Active::HighContrast,
+        Theme::System => match appearance {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Active::Light,
+            _ => Active::Dark,
+        },
     };
-    LIGHT_ACTIVE.swap(light, Ordering::Relaxed) != light
+    ACTIVE.swap(palette as u8, Ordering::Relaxed) != palette as u8
 }
 
 #[cfg(test)]
@@ -151,6 +177,7 @@ mod tests {
         // Every role present (deny_unknown_fields catches extras).
         let _ = &*DARK;
         let _ = &*LIGHT;
+        let _ = &*HIGH_CONTRAST;
     }
 
     #[test]
@@ -161,13 +188,17 @@ mod tests {
 
     #[test]
     fn system_follows_the_desktop() {
-        apply(Theme::System, WindowAppearance::Dark);
-        assert!(!LIGHT_ACTIVE.load(Ordering::Relaxed));
-        assert!(apply(Theme::System, WindowAppearance::Light));
+        apply(Theme::System, WindowAppearance::Dark, false);
+        assert_eq!(active(), Active::Dark);
+        assert!(apply(Theme::System, WindowAppearance::Light, false));
         assert!(
-            !apply(Theme::Light, WindowAppearance::Dark),
+            !apply(Theme::Light, WindowAppearance::Dark, false),
             "already light"
         );
-        assert!(apply(Theme::Dark, WindowAppearance::Light));
+        assert!(apply(Theme::Dark, WindowAppearance::Light, false));
+        assert!(apply(Theme::System, WindowAppearance::Light, true));
+        assert!(high_contrast(), "the desktop asks for high contrast");
+        assert!(!apply(Theme::HighContrast, WindowAppearance::Dark, false));
+        apply(Theme::Dark, WindowAppearance::Dark, false);
     }
 }

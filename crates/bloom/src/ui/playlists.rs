@@ -16,6 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::inertia::{Inertial, ScrollArea};
 use super::music::duration;
@@ -770,6 +771,7 @@ fn item_row(
         PlaylistKind::Videos => video_picture(row.picture, row.wide),
     };
     row_shell(ElementId::NamedInteger("playlist-item".into(), i as u64))
+        .list_item(row.title.clone())
         .when(menu_open, |d| d.bg(colors().hover))
         .when(on, |d| d.text_color(colors().highlight))
         .child(
@@ -816,6 +818,7 @@ fn menu_item(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .menu_item(label.clone())
         .flex()
         .items_center()
         .gap_2()
@@ -897,6 +900,7 @@ pub(super) fn picker(
     deferred(
         anchored().position(picker.at).snap_to_window().child(
             card("playlist-picker")
+                .menu(t!("a11y.menu"))
                 .w(px(260.))
                 .flex_col()
                 .p_1()
@@ -998,6 +1002,7 @@ pub(super) fn item_menu(
     deferred(
         anchored().position(at).snap_to_window().child(
             card("playlist-item-menu")
+                .menu(t!("a11y.menu"))
                 .w(px(240.))
                 .flex_col()
                 .p_1()
@@ -1018,7 +1023,7 @@ pub(super) fn name_dialog(state: &NameDialog, cx: &mut Context<PlayerView>) -> i
     let field = div()
         .id("playlist-name-field")
         .key_context("TextInput")
-        .track_focus(&state.focus)
+        .field_stop(&state.focus, title.clone())
         .h(px(34.))
         .px_3()
         .flex()
@@ -1087,6 +1092,7 @@ pub(super) fn name_dialog(state: &NameDialog, cx: &mut Context<PlayerView>) -> i
     .justify_center()
     .child(
         card("playlist-name-card")
+            .dialog(title.clone())
             .w(px(420.))
             .max_w(gpui::relative(0.95))
             .flex_col()

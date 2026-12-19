@@ -5,6 +5,7 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::player::PlayChoice;
 use super::theme::colors;
@@ -65,6 +66,7 @@ pub(super) fn dialog(
     .justify_center()
     .child(
         card("play-prompt-card")
+            .dialog(title.clone())
             .w(px(460.))
             .flex_col()
             .gap_4()

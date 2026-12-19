@@ -11,6 +11,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::text_field::TextField;
 use super::theme::colors;
@@ -75,7 +76,7 @@ pub(super) fn dialog(
         let input = div()
             .id(("tag-field", i))
             .key_context("TextInput")
-            .track_focus(&editor.focus[i])
+            .field_stop(&editor.focus[i], field_label(f))
             .h(px(32.))
             .px_2()
             .flex()
@@ -213,6 +214,7 @@ pub(super) fn dialog(
     .justify_center()
     .child(
         card("tags-card")
+            .dialog(t!("tags.title"))
             .w(px(520.))
             .flex_col()
             .gap_4()

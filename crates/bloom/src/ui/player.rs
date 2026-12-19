@@ -92,8 +92,8 @@ use crate::audio_cd::{self, AudioCd, TrackCheck};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
-    RestartPlayback, SKIP_SECS, ScrollAction, SongSort, Theme, UnlockDrive, VideoSort,
-    WhilePlaying,
+    ReduceMotion, RestartPlayback, SKIP_SECS, ScrollAction, SongSort, TextSize, Theme, UnlockDrive,
+    VideoSort, WhilePlaying,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
@@ -656,6 +656,13 @@ pub struct PlayerView {
     /// is dropped.
     song_request: u64,
     _library_events: Task<()>,
+    /// The desktop's high-contrast and reduce-motion settings, as last
+    /// heard (for the "System" choices), and the task hearing them.
+    desktop_prefs: crate::desktop_prefs::DesktopPrefs,
+    _desktop_prefs: Task<()>,
+    /// What Tab last moved to: while it has the focus, Space and Enter
+    /// press it.
+    keyboard_focus: Option<FocusHandle>,
     focus: FocusHandle,
     engine: Option<Engine>,
     _events: Option<Task<()>>,
@@ -831,7 +838,22 @@ impl PlayerView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let appearance = window.appearance();
-        theme::apply(config.general.theme, appearance);
+        theme::apply(config.general.theme, appearance, false);
+        super::motion::apply(config.general.reduce_motion, false, cx);
+        let (prefs_tx, prefs_rx) = async_channel::unbounded();
+        crate::desktop_prefs::watch(move |prefs| {
+            let _ = prefs_tx.send_blocking(prefs);
+        });
+        let _desktop_prefs = cx.spawn(async move |this, cx| {
+            while let Ok(prefs) = prefs_rx.recv().await {
+                if this
+                    .update(cx, |view, cx| view.desktop_prefs_changed(prefs, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         // Follow the desktop switching between light and dark.
         let (_appearance, _visibility, _activation) = Self::window_subscriptions(window, cx);
         Self::watch_close(window, cx);
@@ -1146,6 +1168,9 @@ impl PlayerView {
             _song_ticker: None,
             song_request: 0,
             _library_events,
+            desktop_prefs: Default::default(),
+            _desktop_prefs,
+            keyboard_focus: None,
             focus,
             engine: None,
             _events: None,
@@ -3762,7 +3787,7 @@ impl PlayerView {
 
     /// Change the volume by `delta` (of the slider's 0..=1), e.g. from the
     /// scroll wheel.
-    fn nudge_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
+    pub(super) fn nudge_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
         let audio = &mut self.config.audio;
         audio.volume = (audio.volume + delta).clamp(0.0, 1.0);
         if delta > 0.0 {
@@ -7938,7 +7963,16 @@ impl PlayerView {
         self.apply_equaliser();
         // Apply what takes effect immediately; the rest is read when used.
         rust_i18n::set_locale(self.config.general.language.code());
-        theme::apply(self.config.general.theme, self.appearance);
+        theme::apply(
+            self.config.general.theme,
+            self.appearance,
+            self.desktop_prefs.high_contrast,
+        );
+        super::motion::apply(
+            self.config.general.reduce_motion,
+            self.desktop_prefs.reduce_motion,
+            cx,
+        );
         self.send_engine(Command::SetVolume(self.gain()));
         if self.config.audio.device != old.audio.device {
             self.send_engine(Command::SetAudioDevice(None));
@@ -8072,6 +8106,20 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// A settings slider moved to `fraction` from the keyboard or a screen
+    /// reader.
+    pub(super) fn set_slider(
+        &mut self,
+        drag: settings::SliderDrag,
+        fraction: f32,
+        cx: &mut Context<Self>,
+    ) {
+        (drag.apply)(&mut self.config, fraction.clamp(0.0, 1.0));
+        self.apply_equaliser();
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Release a settings slider; its value is saved once, here.
     pub(super) fn end_slider_drag(&mut self) {
         if self.slider_drag.take().is_some() {
@@ -8115,9 +8163,65 @@ impl PlayerView {
     /// Switch to the palette for the theme setting (and, for "System", the
     /// desktop's appearance); redraws every window if it changed.
     fn apply_theme(&mut self, cx: &mut Context<Self>) {
-        if theme::apply(self.config.general.theme, self.appearance) {
+        let contrast = self.desktop_prefs.high_contrast;
+        if theme::apply(self.config.general.theme, self.appearance, contrast) {
             cx.refresh_windows();
         }
+    }
+
+    /// Tab (`forward`) or Shift+Tab: the next or previous control, keeping
+    /// to the topmost dialog or popover if one's open.
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = super::a11y::Scopes::top(cx);
+        let start = window.focused(cx);
+        // Round the window's controls until one's in the dialog (or it's
+        // gone all the way round).
+        for _ in 0..512 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            let now = window.focused(cx);
+            let inside = scope
+                .as_ref()
+                .is_none_or(|s| s.contains_focused(window, cx));
+            if inside || now.is_none() || now == start {
+                break;
+            }
+        }
+        self.keyboard_focus = window.focused(cx);
+        cx.notify();
+    }
+
+    /// The desktop's high-contrast or reduce-motion setting changed.
+    fn desktop_prefs_changed(
+        &mut self,
+        prefs: crate::desktop_prefs::DesktopPrefs,
+        cx: &mut Context<Self>,
+    ) {
+        self.desktop_prefs = prefs;
+        self.apply_theme(cx);
+        super::motion::apply(self.config.general.reduce_motion, prefs.reduce_motion, cx);
+    }
+
+    pub(super) fn set_reduce_motion(&mut self, value: ReduceMotion, cx: &mut Context<Self>) {
+        if self.config.general.reduce_motion != value {
+            self.config.general.reduce_motion = value;
+            self.save_settings();
+            super::motion::apply(value, self.desktop_prefs.reduce_motion, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_text_size(&mut self, value: TextSize, cx: &mut Context<Self>) {
+        if self.config.general.text_size != value {
+            self.config.general.text_size = value;
+            self.save_settings();
+            // Every view in the window, the cached page included.
+            cx.refresh_windows();
+        }
+        cx.notify();
     }
 
     pub(super) fn set_language(&mut self, value: Language, cx: &mut Context<Self>) {
@@ -10815,7 +10919,7 @@ impl PlayerView {
                     .flex()
                     .flex_col()
                     .child(
-                        title_bar::more_button()
+                        title_bar::more_button(self.quick_menu.is_some())
                             .when(self.quick_menu.is_some(), |d| d.bg(colors().hover))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_quick_menu(cx))),
                     )
@@ -11153,7 +11257,7 @@ impl PlayerView {
     fn ease_crop(&mut self, window: &mut Window) {
         let target = self.target_crop();
         let now = Instant::now();
-        if self.shown_crop.is_close(target) {
+        if self.shown_crop.is_close(target) || super::motion::reduced() {
             self.shown_crop = target;
             self.crop_moved = None;
             return;
@@ -11693,6 +11797,15 @@ impl Render for SongBar {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Settings → General → "Text size": the interface's text is sized
+        // in rems.
+        let text_scale = self.config.general.text_size.scale(cx.text_scale_factor());
+        window.set_rem_size(px(16.0 * text_scale));
+        super::a11y::Scopes::begin_frame(window, cx);
+        let keyboard_focus = self
+            .keyboard_focus
+            .as_ref()
+            .is_some_and(|f| f.is_focused(window));
         let title = self.window_title();
         if title != self.shown_title {
             window.set_window_title(&title);
@@ -11790,8 +11903,18 @@ impl Render for PlayerView {
         div()
             .id("player")
             .font_family(super::ui_font())
-            .key_context("Player")
+            .key_context(if keyboard_focus {
+                "Player KeyboardFocus"
+            } else {
+                "Player"
+            })
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &FocusNext, window, cx| this.move_focus(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPrev, window, cx| this.move_focus(false, window, cx)),
+            )
             .relative()
             .size_full()
             .flex()

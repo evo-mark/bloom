@@ -5,6 +5,7 @@ mod bdplus;
 mod cd_waveforms;
 mod config;
 mod desktop;
+mod desktop_prefs;
 mod disc_probe;
 mod drive_probe;
 mod drives;

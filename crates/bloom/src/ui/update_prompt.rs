@@ -8,6 +8,7 @@ use gpui::{Context, SharedString, div, prelude::*, px, relative};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::theme::colors;
 use crate::updates::{Install, Release};
@@ -243,6 +244,7 @@ pub(super) fn dialog(
     .justify_center()
     .child(
         card("update-card")
+            .dialog(title.clone())
             .w(px(480.))
             .flex_col()
             .gap_4()

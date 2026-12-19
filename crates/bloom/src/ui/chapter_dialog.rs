@@ -8,6 +8,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, div, prelude::*, px
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::opensubtitles_dialog::edit_query;
 use super::overlay::{backdrop, card, close_button};
 use super::theme::colors;
@@ -72,7 +73,7 @@ pub(super) fn dialog(state: &ChapterDialog, cx: &mut Context<PlayerView>) -> imp
     let field = div()
         .id("chapter-name-field")
         .key_context("TextInput")
-        .track_focus(&state.focus)
+        .field_stop(&state.focus, title.clone())
         .h(px(34.))
         .px_3()
         .flex()
@@ -129,6 +130,7 @@ pub(super) fn dialog(state: &ChapterDialog, cx: &mut Context<PlayerView>) -> imp
     .justify_center()
     .child(
         card("chapter-name-card")
+            .dialog(title.clone())
             .w(px(420.))
             .max_w(gpui::relative(0.95))
             .flex_col()

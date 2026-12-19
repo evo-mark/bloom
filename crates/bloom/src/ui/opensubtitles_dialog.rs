@@ -5,6 +5,7 @@ use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, Task, div, prelude:
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::media_menu::language_name;
 use super::overlay::{backdrop, card, close_button};
@@ -89,7 +90,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
     let field = div()
         .id("os-query")
         .key_context("TextInput")
-        .track_focus(&state.focus)
+        .field_stop(&state.focus, t!("opensubtitles.search"))
         .flex_1()
         .min_w(px(0.))
         .h(px(34.))
@@ -205,6 +206,7 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
     .justify_center()
     .child(
         card("os-card")
+            .dialog(t!("opensubtitles.title"))
             .w(px(640.))
             .h(px(520.))
             .flex_col()

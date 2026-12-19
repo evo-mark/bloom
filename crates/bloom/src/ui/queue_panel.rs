@@ -14,10 +14,11 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::scrollbar::{Bar, Scrollbar};
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::overlay::card;
+use super::scrollbar::{Bar, Scrollbar};
 use super::theme::colors;
 
 /// Which queue is showing.
@@ -205,14 +206,22 @@ pub(super) fn popover(
         )
         .w_full()
         .h(px((count as f32 * ROW_H).min(LIST_MAX_H)));
-        let bar = Scrollbar::new(model.scroll.0.borrow().base_handle.clone(), model.bar.clone())
-            .on_grab({
-                let player = cx.entity().downgrade();
-                move |cx| {
-                    let _ = player.update(cx, |view, _| view.stop_queue_fling());
-                }
-            });
-        div().px_2().pb_2().child(list).child(bar).into_any_element()
+        let bar = Scrollbar::new(
+            model.scroll.0.borrow().base_handle.clone(),
+            model.bar.clone(),
+        )
+        .on_grab({
+            let player = cx.entity().downgrade();
+            move |cx| {
+                let _ = player.update(cx, |view, _| view.stop_queue_fling());
+            }
+        });
+        div()
+            .px_2()
+            .pb_2()
+            .child(list)
+            .child(bar)
+            .into_any_element()
     };
 
     deferred(
@@ -222,6 +231,7 @@ pub(super) fn popover(
             .snap_to_window()
             .child(
                 card("queue-panel")
+                    .region(t!("queue.button"))
                     .w(px(WIDTH))
                     .flex_col()
                     .text_color(colors().text)
@@ -398,6 +408,7 @@ fn queued_row(
         );
     div()
         .id(ElementId::NamedInteger("queue-row".into(), i as u64))
+        .list_item(entry.title.clone())
         // The panel's width (a list's rows are otherwise as wide as their
         // text), the title cut short so the buttons stay at the right.
         .w_full()
@@ -438,6 +449,7 @@ fn action(
 ) -> Stateful<Div> {
     div()
         .id(ElementId::NamedInteger(name.into(), i as u64))
+        .button(tooltip.clone())
         .size(px(26.))
         .flex()
         .items_center()

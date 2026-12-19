@@ -14,20 +14,22 @@ hover = "#eaeaf0"
 # Text
 text = "#1d1d24"
 muted = "#5f5f6e"
-disabled = "#a8a8b4"
-faint = "#9a9aa8"
+# At least 4.5:1 on every background (disabled: 3:1, as WCAG excuses it).
+disabled = "#848495"
+faint = "#676778"
 
 # Accents
-accent = "#0d9488"
+# Dark enough for on_accent text, and as text itself, at 4.5:1.
+accent = "#0c857b"
 accent_hover = "#0f766e"
 on_accent = "#ffffff"
-highlight = "#0d9488"
+highlight = "#0a766c"
 highlight_tint = "#14b8a626"
 logo = "#0f9b8e"
 glow = "#0d948840"
 glow_alt = "#2dd4bf40"
-success = "#0f766e"
-error = "#dc2626"
+success = "#0f756d"
+error = "#cc2121"
 error_bg = "#fde2e2"
 # Destructive actions (e.g. Reset)
 danger = "#dc2626"

@@ -1274,6 +1274,10 @@ pub struct GeneralConfig {
     pub language: Language,
     /// Colour scheme.
     pub theme: Theme,
+    /// Cut out animations (slides, fades, the artist picture's flight).
+    pub reduce_motion: ReduceMotion,
+    /// How big Bloom's text is.
+    pub text_size: TextSize,
     /// Look for a newer Bloom at startup (not yet implemented).
     pub check_for_updates: bool,
 }
@@ -1287,6 +1291,8 @@ impl Default for GeneralConfig {
             queue_album: true,
             language: Language::default(),
             theme: Theme::default(),
+            reduce_motion: ReduceMotion::default(),
+            text_size: TextSize::default(),
             check_for_updates: false,
         }
     }
@@ -1298,13 +1304,71 @@ impl Default for GeneralConfig {
 pub enum Theme {
     Dark,
     Light,
-    /// Follow the desktop's light/dark preference.
+    /// White on black, with yellow for what's selected or focused.
+    #[serde(rename = "high-contrast")]
+    HighContrast,
+    /// Follow the desktop's light/dark preference (and its high-contrast
+    /// setting).
     #[default]
     System,
 }
 
 impl Theme {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+    pub const ALL: [Self; 4] = [Self::Dark, Self::Light, Self::HighContrast, Self::System];
+}
+
+/// Whether to cut out animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReduceMotion {
+    /// As the desktop asks (its "reduce animations" setting).
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl ReduceMotion {
+    pub const ALL: [Self; 3] = [Self::System, Self::On, Self::Off];
+}
+
+/// How big Bloom's text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    /// As the desktop's text scaling says.
+    #[default]
+    System,
+    /// 100%.
+    Normal,
+    /// 115%.
+    Large,
+    /// 130%.
+    Larger,
+    /// 150%.
+    Largest,
+}
+
+impl TextSize {
+    pub const ALL: [Self; 5] = [
+        Self::System,
+        Self::Normal,
+        Self::Large,
+        Self::Larger,
+        Self::Largest,
+    ];
+
+    /// How much bigger than normal, given the desktop's text scaling (for
+    /// `System`, kept to what the layout has room for).
+    pub fn scale(self, desktop: f32) -> f32 {
+        match self {
+            Self::System => desktop.clamp(1.0, 1.5),
+            Self::Normal => 1.0,
+            Self::Large => 1.15,
+            Self::Larger => 1.3,
+            Self::Largest => 1.5,
+        }
+    }
 }
 
 /// Display language for Bloom's interface.

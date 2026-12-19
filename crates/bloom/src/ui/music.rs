@@ -21,10 +21,11 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::scrollbar::{Bar, Scrollbar};
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
+use super::scrollbar::{Bar, Scrollbar};
 use super::settings::select_sized;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView, SongSort};
@@ -103,7 +104,7 @@ impl MusicNav {
             .borrow()
             .get(&key)
             .copied()
-            .filter(|_| from_grid);
+            .filter(|_| from_grid && !super::motion::reduced());
         self.flight = from.map(|from| Flight {
             key: key.clone(),
             picture: picture.clone(),
@@ -127,7 +128,11 @@ impl MusicNav {
         };
         self.inertia.stop();
         self.flight = None;
-        if let Some(from) = self.hero_bounds.get().filter(|_| animate) {
+        if let Some(from) = self
+            .hero_bounds
+            .get()
+            .filter(|_| animate && !super::motion::reduced())
+        {
             self.flight = Some(Flight {
                 key,
                 picture,
@@ -629,7 +634,7 @@ pub(super) fn search_field(
                 div()
                     .truncate()
                     .text_color(colors().muted)
-                    .child(placeholder),
+                    .child(placeholder.clone()),
             )
     } else {
         div()
@@ -644,7 +649,8 @@ pub(super) fn search_field(
     div()
         .id(id)
         .key_context("TextInput")
-        .track_focus(focus)
+        .field_stop(focus, placeholder.clone())
+        .role(gpui::Role::SearchInput)
         .w(px(SEARCH_W))
         .h(px(30.))
         .pl_2()
@@ -1223,8 +1229,10 @@ fn song_row(
                 ),
         )
     });
+    let spoken = format!("{}, {detail}", track.title);
     row(cover, track.title.clone(), detail, length)
         .id(ElementId::NamedInteger("music-song".into(), n as u64))
+        .list_item(spoken)
         .px_2()
         .rounded_sm()
         .cursor_pointer()
@@ -1264,6 +1272,7 @@ fn clickable_artist(
     let key = artist.key.clone();
     let picture = artist.picture.clone();
     item.id(ElementId::NamedInteger("music-artist".into(), index as u64))
+        .list_item(artist.name.clone())
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             let (key, picture) = (key.clone(), picture.clone());
@@ -1417,6 +1426,7 @@ fn clickable_album(
 ) -> AnyElement {
     let (key, artist_key) = (album.key.clone(), album.artist_key.clone());
     item.id(ElementId::NamedInteger("music-album".into(), index as u64))
+        .list_item(format!("{}, {}", album.title, album.artist))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             let (key, artist_key) = (key.clone(), artist_key.clone());
@@ -1853,6 +1863,7 @@ fn track_row(
         .id(ElementId::Name(
             format!("track-{}", track.path.display()).into(),
         ))
+        .list_item(track.title.clone())
         .flex()
         .items_center()
         .gap_3()

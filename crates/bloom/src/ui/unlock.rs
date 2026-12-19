@@ -9,6 +9,7 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::theme::colors;
 
@@ -83,6 +84,7 @@ pub(super) fn dialog(state: &Unlock, cx: &mut Context<PlayerView>) -> impl IntoE
     .justify_center()
     .child(
         card("unlock-card")
+            .dialog(title.clone())
             .w(px(460.))
             .flex_col()
             .gap_4()

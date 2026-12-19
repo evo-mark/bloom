@@ -13,9 +13,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    Window, fill, point, px, relative, size,
+    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun, Window, fill, point,
+    px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -389,7 +389,9 @@ impl Element for TextLine {
         if cursor < scroll {
             scroll = cursor;
         }
-        scroll = scroll.min((line.width() - width + px(2.)).max(px(0.))).max(px(0.));
+        scroll = scroll
+            .min((line.width() - width + px(2.)).max(px(0.)))
+            .max(px(0.));
         Prepainted { line, scroll }
     }
 
@@ -467,9 +469,15 @@ mod tests {
         let mut f = TextField::default();
         f.move_to(5);
         f.select_to(2);
-        assert_eq!((f.selection.clone(), f.reversed, f.cursor()), (2..5, true, 2));
+        assert_eq!(
+            (f.selection.clone(), f.reversed, f.cursor()),
+            (2..5, true, 2)
+        );
         f.select_to(8);
-        assert_eq!((f.selection.clone(), f.reversed, f.cursor()), (5..8, false, 8));
+        assert_eq!(
+            (f.selection.clone(), f.reversed, f.cursor()),
+            (5..8, false, 8)
+        );
         let mut text = String::from("abcdefghij");
         f.replace(&mut text, "X");
         assert_eq!((text.as_str(), f.selection.clone()), ("abcdeXij", 6..6));

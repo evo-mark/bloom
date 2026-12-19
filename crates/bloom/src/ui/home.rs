@@ -13,6 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::inertia::{Inertial, ScrollArea};
 use super::key_toast;
@@ -107,7 +108,7 @@ pub(super) fn page(model: HomeModel, cx: &mut Context<PlayerView>) -> AnyElement
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(32.))
+                        .text_size(gpui::rems(2.))
                         .line_height(px(40.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors().highlight)
@@ -210,7 +211,7 @@ fn welcome(model: &HomeModel, cx: &mut Context<PlayerView>) -> AnyElement {
         .child(
             div()
                 .mt_8()
-                .text_size(px(44.))
+                .text_size(gpui::rems(2.75))
                 .line_height(px(52.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(colors().highlight)
@@ -377,6 +378,8 @@ fn section(
 fn card(id: &'static str, icon: &'static str, heading: SharedString) -> Stateful<Div> {
     div()
         .id(id)
+        .role(gpui::Role::Group)
+        .aria_label(heading.clone())
         .flex_1()
         .min_w(px(260.))
         .flex()
@@ -404,7 +407,9 @@ fn card(id: &'static str, icon: &'static str, heading: SharedString) -> Stateful
 }
 
 fn clickable(card: Stateful<Div>) -> Stateful<Div> {
-    card.cursor_pointer()
+    card.role(gpui::Role::Button)
+        .tab_stop_ringed()
+        .cursor_pointer()
         .hover(|s| s.border_color(colors().highlight))
 }
 

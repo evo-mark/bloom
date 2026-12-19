@@ -237,16 +237,15 @@ impl Inertial for Stateful<Div> {
                 .on_grab(move |cx| cx.default_global::<Scrollers>().stop(area)),
         )
         .track_scroll(&handle)
-            .on_scroll(cx.listener(move |view, ev: &ScrollEvent, _, cx| {
-                if view.inertial_scrolling() && cx.default_global::<Scrollers>().scrolled(area, ev)
-                {
-                    cx.notify();
-                }
-            }))
-            // A press catches a fling.
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                cx.default_global::<Scrollers>().stop(area);
-            })
+        .on_scroll(cx.listener(move |view, ev: &ScrollEvent, _, cx| {
+            if view.inertial_scrolling() && cx.default_global::<Scrollers>().scrolled(area, ev) {
+                cx.notify();
+            }
+        }))
+        // A press catches a fling.
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.default_global::<Scrollers>().stop(area);
+        })
     }
 }
 

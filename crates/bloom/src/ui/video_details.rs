@@ -12,6 +12,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::playlists::NewItems;
@@ -193,6 +194,7 @@ pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoEl
     deferred(
         anchored().position(at).snap_to_window().child(
             card("video-item-menu")
+                .menu(t!("a11y.menu"))
                 .w(px(220.))
                 .flex_col()
                 .p_1()
@@ -224,7 +226,7 @@ pub(super) fn dialog(
         let input = div()
             .id(("details-field", i))
             .key_context("TextInput")
-            .track_focus(&editor.focus[i])
+            .field_stop(&editor.focus[i], editor.fields[i].label())
             .h(px(32.))
             .px_2()
             .flex()
@@ -382,6 +384,7 @@ pub(super) fn dialog(
     .justify_center()
     .child(
         card("details-card")
+            .dialog(t!("details.heading"))
             .w(px(480.))
             .flex_col()
             .gap_4()

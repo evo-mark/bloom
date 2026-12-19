@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea, Scrollers};
 use super::opensubtitles_dialog::edit_query;
 use super::theme::colors;
@@ -156,7 +157,7 @@ pub(super) fn autocomplete(
     let input = div()
         .id(id)
         .key_context("TextInput")
-        .track_focus(&state.focus)
+        .field_stop(&state.focus, placeholder.clone())
         .w(px(width))
         .h(px(30.))
         .px_3()

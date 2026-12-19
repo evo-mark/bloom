@@ -15,6 +15,7 @@ use bloom_engine::DiscTitle;
 use bloom_engine::disc::{Uo, UoMask};
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::framing::{AspectRatio, CropMode};
 use super::media_menu::{AudioChoice, SubtitleChoice};
 use super::overlay::card;
@@ -250,6 +251,7 @@ pub(super) fn menu(
     deferred(
         anchored().position(at).snap_to_window().child(
             card("video-menu")
+                .menu(t!("a11y.menu"))
                 .w(px(MENU_W))
                 .flex_col()
                 .p(px(MENU_PAD))
@@ -271,6 +273,8 @@ fn separator() -> AnyElement {
 fn submenu_row(id: &'static str, label: SharedString, open: bool, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .menu_item(label.clone())
+        .aria_expanded(open)
         .flex()
         .items_center()
         .gap_2()
@@ -936,6 +940,13 @@ pub(super) fn item(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .map(|d| {
+            if checked {
+                d.menu_item_check(label.clone(), true)
+            } else {
+                d.menu_item(label.clone())
+            }
+        })
         .flex()
         .items_center()
         .gap_2()

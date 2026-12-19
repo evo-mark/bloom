@@ -9,6 +9,7 @@ use gpui::{Context, SharedString, div, prelude::*, px, svg};
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::overlay::{backdrop, card, text_button};
 use super::theme::colors;
 use crate::library::Track;
@@ -280,6 +281,7 @@ pub(super) fn dialog(prompt: &DropPrompt, cx: &mut Context<PlayerView>) -> impl 
     .justify_center()
     .child(
         card("drop-card")
+            .dialog(title.clone())
             .w(px(480.))
             .flex_col()
             .gap_4()

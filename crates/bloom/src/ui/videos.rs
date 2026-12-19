@@ -16,10 +16,11 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::scrollbar::{Bar, Scrollbar};
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
+use super::scrollbar::{Bar, Scrollbar};
 use super::settings::select_sized;
 use super::theme::colors;
 use super::video_card;
@@ -614,6 +615,7 @@ fn tile(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .list_item(title.clone())
         .w(px(POSTER_W))
         .flex()
         .flex_col()
@@ -647,6 +649,7 @@ fn row(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .list_item(title.clone())
         .flex()
         .items_center()
         .gap_3()
@@ -1034,6 +1037,7 @@ fn episode_row(
     let resume = progress.resume;
     div()
         .id(("videos-episode", season as usize * 10_000 + i))
+        .list_item(heading.clone())
         .flex()
         .gap_4()
         .p_2()

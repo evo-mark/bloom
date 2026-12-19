@@ -14,6 +14,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::music::{art, duration, tracks};
 use super::overlay::{backdrop, card, explanation, secondary_button, text_button};
@@ -176,22 +177,9 @@ pub(super) fn page(model: CdModel, cx: &mut Context<PlayerView>) -> AnyElement {
             )
         })
         .child(
-            text_button(
-                "cd-eject",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        svg()
-                            .path("icons/eject.svg")
-                            .size(px(14.))
-                            .text_color(colors().muted),
-                    )
-                    .child(t!("cd.eject")),
-            )
-            .py_1p5()
-            .on_click(cx.listener(|view, _, _, cx| view.eject_cd(cx))),
+            super::overlay::icon_text_button("cd-eject", "icons/eject.svg", t!("cd.eject"))
+                .py_1p5()
+                .on_click(cx.listener(|view, _, _, cx| view.eject_cd(cx))),
         );
     let header = div()
         .flex()
@@ -363,6 +351,8 @@ fn track_row(
     };
     div()
         .id(ElementId::Name(format!("cd-track-{i}").into()))
+        .list_item(track_title(cd, i))
+        .aria_selected(selected)
         .flex()
         .items_center()
         .gap_3()
@@ -485,6 +475,7 @@ pub(super) fn folder_dialog(
     .justify_center()
     .child(
         card("cd-folder-card")
+            .dialog(t!("cd.import_to"))
             .w(px(460.))
             .flex_col()
             .gap_4()
@@ -534,6 +525,7 @@ pub(super) fn track_menu(
     deferred(
         anchored().position(menu.at).snap_to_window().child(
             card("cd-track-menu")
+                .menu(t!("a11y.menu"))
                 .w(px(240.))
                 .flex_col()
                 .p_1()

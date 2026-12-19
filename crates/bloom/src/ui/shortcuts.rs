@@ -14,6 +14,9 @@ use super::*;
 /// Playback shortcuts only apply while no text field has focus, so typing
 /// (e.g. a subtitle search) doesn't pause the film or open the menu.
 const PLAYER_KEYS: &str = "Player && !TextInput";
+/// Space and Enter press the control Tab has moved to, rather than doing
+/// what they do over the player.
+const ACTIVATION_KEYS: &str = "Player && !TextInput && !KeyboardFocus";
 
 /// Where a shortcut is listed in the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +165,8 @@ pub(super) fn skip_of(id: &str) -> Option<(SkipLength, bool)> {
 /// Escape always closes dialogs, even when Stop has another key.
 pub(super) fn apply(changed: &BTreeMap<String, String>, cx: &mut App) {
     let player = Rc::new(KeyBindingContextPredicate::parse(PLAYER_KEYS).expect("valid context"));
+    let activation =
+        Rc::new(KeyBindingContextPredicate::parse(ACTIVATION_KEYS).expect("valid context"));
     let mut bindings = Vec::new();
     for s in SHORTCUTS {
         let keys = s.keys(changed);
@@ -171,7 +176,17 @@ pub(super) fn apply(changed: &BTreeMap<String, String>, cx: &mut App) {
         // A global shortcut given keys that type text (e.g. "x") would fire
         // while typing in a field: it only works over the player then.
         let global = s.global && !types_text(keys);
-        let context = (!global).then(|| player.clone());
+        let context = (!global).then(|| {
+            // Arrows too: they move a slider or list Tab has moved to.
+            if matches!(
+                split_keys(keys).1,
+                "space" | "enter" | "left" | "right" | "up" | "down" | "home" | "end"
+            ) {
+                activation.clone()
+            } else {
+                player.clone()
+            }
+        });
         match KeyBinding::load(keys, (s.action)(), context, false, None, cx) {
             Ok(b) => bindings.push(b),
             Err(e) => {
@@ -185,6 +200,8 @@ pub(super) fn apply(changed: &BTreeMap<String, String>, cx: &mut App) {
     {
         bindings.push(KeyBinding::new("escape", Dismiss, None));
     }
+    bindings.push(KeyBinding::new("tab", FocusNext, None));
+    bindings.push(KeyBinding::new("shift-tab", FocusPrev, None));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }

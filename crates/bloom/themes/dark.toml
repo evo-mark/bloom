@@ -14,12 +14,14 @@ hover = "#24242c"
 # Text
 text = "#f0f0f5"
 muted = "#a0a0b0"
-disabled = "#5a5a66"
-faint = "#606070"
+# At least 4.5:1 on every background (disabled: 3:1, as WCAG excuses it).
+disabled = "#6d6d7b"
+faint = "#8a8a9a"
 
 # Accents
-accent = "#0d9488"
-accent_hover = "#14b8a6"
+# Dark enough for on_accent text at 4.5:1.
+accent = "#0b7b71"
+accent_hover = "#096c63"
 on_accent = "#f0f0f5"
 highlight = "#14b8a6"
 highlight_tint = "#14b8a633"

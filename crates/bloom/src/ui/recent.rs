@@ -13,6 +13,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::Accessible;
 use super::image_cache::cached_img;
 use super::inertia::{Inertial, ScrollArea};
 use super::music::layout_toggle;
@@ -382,6 +383,7 @@ pub(super) fn video_tile(i: usize, item: VideoItem, cx: &mut Context<PlayerView>
     } = item;
     div()
         .id(("recent-video", i))
+        .list_item(name.clone())
         .w(px(VIDEO_TILE_W))
         .flex()
         .flex_col()
@@ -439,6 +441,7 @@ pub(super) fn song_tile(i: usize, item: SongItem, cx: &mut Context<PlayerView>) 
     let (title, artist) = (song.title.clone(), song.artist.clone());
     div()
         .id(("recent-song", i))
+        .list_item(format!("{title}, {artist}"))
         .w(px(SONG_TILE))
         .flex()
         .flex_col()
@@ -495,6 +498,7 @@ fn list_row(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .list_item(title.clone())
         .flex()
         .items_center()
         .gap_3()

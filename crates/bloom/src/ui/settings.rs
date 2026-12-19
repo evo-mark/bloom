@@ -16,6 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
+use super::a11y::{Accessible, Scopes};
 use super::autocomplete::{Autocomplete, AutocompleteState, autocomplete};
 use super::drop_prompt::Media;
 use super::inertia::{Inertial, ScrollArea};
@@ -29,8 +30,8 @@ use crate::config::{
     AUTO_REGION, Alignment, AutoHide, CdFormat, CdImportMode, ClickAction, Config,
     ContrastRecovery, ControlsConfig, Decryption, DoubleClickAction, EqPreset, FitToVideo,
     GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, Outline,
-    PlayOnInsert, RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction, SdUpscaling,
-    SubtitleEncoding, Theme, ToneMapping, UnlockDrive, WhilePlaying,
+    PlayOnInsert, ReduceMotion, RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction,
+    SdUpscaling, SubtitleEncoding, TextSize, Theme, ToneMapping, UnlockDrive, WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::mmbd;
@@ -137,6 +138,8 @@ pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
 pub(super) const THEME: &str = "theme";
+pub(super) const TEXT_SIZE: &str = "text-size";
+pub(super) const REDUCE_MOTION: &str = "reduce-motion";
 pub(super) const FIT_TO_VIDEO: &str = "fit-to-video";
 pub(super) const AUTO_HIDE: &str = "auto-hide";
 pub(super) const FRAME_BLENDING: &str = "frame-blending";
@@ -382,6 +385,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
         .gap_0p5()
         .p_3()
         .overflow_y_scroll()
+        .tab_list(t!("a11y.settings_pages"))
         .bg(colors().sidebar)
         .child(div().px_2().pb_2().text_lg().child(t!("settings.title")))
         .children(SettingsPage::GROUPS.iter().map(|(heading, pages)| {
@@ -450,6 +454,32 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         config.general.theme,
                         open_select == Some(THEME),
                         |view, value, cx| view.set_theme(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "text-size",
+                    t!("settings.text_size"),
+                    t!("settings.text_size_info"),
+                    select(
+                        TEXT_SIZE,
+                        &TextSize::ALL.map(|v| (text_size_label(v), v)),
+                        config.general.text_size,
+                        open_select == Some(TEXT_SIZE),
+                        |view, value, cx| view.set_text_size(value, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
+                    "reduce-motion",
+                    t!("settings.reduce_motion"),
+                    t!("settings.reduce_motion_info"),
+                    select(
+                        REDUCE_MOTION,
+                        &ReduceMotion::ALL.map(|v| (reduce_motion_label(v), v)),
+                        config.general.reduce_motion,
+                        open_select == Some(REDUCE_MOTION),
+                        |view, value, cx| view.set_reduce_motion(value, cx),
                         cx,
                     ),
                 ))
@@ -1358,6 +1388,7 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
     .justify_center()
     .child(
         card("settings-card")
+            .dialog(t!("settings.title"))
             .w(px(880.))
             // Never wider than the window.
             .max_w(gpui::relative(0.95))
@@ -1645,7 +1676,8 @@ fn skip_field(
     let field = div()
         .id(("skip-field", index))
         .key_context("TextInput")
-        .track_focus(focus)
+        .field_stop(focus, SkipLength::ALL[index].label())
+        .aria_value(text.clone())
         .w(px(84.))
         .h(px(30.))
         .px_3()
@@ -1940,7 +1972,7 @@ fn token_field(
     div()
         .id("listenbrainz-token-field")
         .key_context("TextInput")
-        .track_focus(&state.token_focus)
+        .field_stop(&state.token_focus, t!("settings.user_token"))
         .w(px(TOKEN_FIELD_W))
         .h(px(30.))
         .pl_3()
@@ -2187,7 +2219,12 @@ fn text_field(
     div()
         .id(id)
         .key_context("TextInput")
-        .track_focus(focus)
+        .track_focus(&focus.clone().tab_stop(true))
+        .text_input(
+            SharedString::from(hint.clone()),
+            SharedString::from(text.to_string()),
+        )
+        .focus_visible(|s| s.border_color(colors().highlight))
         .flex_1()
         .min_w(px(0.))
         .h(px(30.))
@@ -2480,6 +2517,10 @@ fn multi_select(
         .cursor_pointer()
         .hover(|s| s.border_color(colors().highlight))
         .gap_2()
+        .role(gpui::Role::ComboBox)
+        .aria_value(label.clone())
+        .aria_expanded(open)
+        .tab_stop_ringed()
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         .child(div().text_color(colors().muted).child("▾"))
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
@@ -2492,6 +2533,7 @@ fn multi_select(
                 let value = value.clone();
                 div()
                     .id(("multi-select-option", i))
+                    .checkbox(label.clone(), *on)
                     .px_3()
                     .py_1p5()
                     .rounded_md()
@@ -2532,6 +2574,8 @@ fn multi_select(
                 .child(
                     div()
                         .id("multi-select-options")
+                        .track_focus(&Scopes::scope("multi-select-options".into(), cx))
+                        .role(gpui::Role::List)
                         .occlude()
                         .min_w(px(width))
                         .max_w(px(SELECT_LIST_MAX_W.max(width)))
@@ -2585,6 +2629,11 @@ fn setting_row_with_detail(
     control: impl IntoElement,
 ) -> impl IntoElement {
     div()
+        .id(SharedString::from(format!("row-{id}")))
+        // Names the control in it, for screen readers.
+        .role(gpui::Role::Group)
+        .aria_label(SharedString::from(title.clone()))
+        .aria_description(SharedString::from(info.clone()))
         .w_full()
         .flex()
         .flex_row()
@@ -2732,6 +2781,10 @@ fn labelled_select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>
         .cursor_pointer()
         .hover(|s| s.border_color(colors().highlight))
         .gap_2()
+        .role(gpui::Role::ComboBox)
+        .aria_value(label.clone())
+        .aria_expanded(open)
+        .tab_stop_ringed()
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         .child(div().text_color(colors().muted).child("▾"))
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_select(id, cx)));
@@ -2746,6 +2799,7 @@ fn labelled_select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>
                 let selected = current == Some(value);
                 div()
                     .id(("select-option", i))
+                    .option(label.clone(), selected)
                     .px_3()
                     .py_1p5()
                     .rounded_md()
@@ -2771,6 +2825,9 @@ fn labelled_select<L: Into<SharedString> + Clone, T: Copy + PartialEq + 'static>
                 .child(
                     div()
                         .id("select-options")
+                        // Takes the focus as it opens; Tab keeps to it.
+                        .track_focus(&Scopes::scope("select-options".into(), cx))
+                        .role(gpui::Role::ListBox)
                         .occlude()
                         // As wide as the longest option (e.g. a long sound
                         // device name), within reason.
@@ -2826,6 +2883,7 @@ fn title_with_info(
 fn sidebar_item(page: SettingsPage, selected: bool, cx: &mut Context<PlayerView>) -> Stateful<Div> {
     div()
         .id(page.id())
+        .tab(page.label(), selected)
         .flex()
         .items_center()
         .gap_2p5()
@@ -2859,6 +2917,8 @@ fn sidebar_item(page: SettingsPage, selected: bool, cx: &mut Context<PlayerView>
 /// Heading over a group of settings on a page.
 fn section_heading(title: Cow<'static, str>) -> impl IntoElement {
     div()
+        .id(SharedString::from(format!("heading-{title}")))
+        .heading(SharedString::from(title.to_string()), 2)
         .mx_3()
         .pb_1()
         .border_b_1()
@@ -2922,7 +2982,26 @@ fn theme_label(value: Theme) -> Cow<'static, str> {
     match value {
         Theme::Dark => t!("settings.theme.dark"),
         Theme::Light => t!("settings.theme.light"),
+        Theme::HighContrast => t!("settings.theme.high_contrast"),
         Theme::System => t!("settings.theme.system"),
+    }
+}
+
+fn text_size_label(value: TextSize) -> Cow<'static, str> {
+    match value {
+        TextSize::System => t!("settings.text_size.system"),
+        TextSize::Normal => "100%".into(),
+        TextSize::Large => "115%".into(),
+        TextSize::Larger => "130%".into(),
+        TextSize::Largest => "150%".into(),
+    }
+}
+
+fn reduce_motion_label(value: ReduceMotion) -> Cow<'static, str> {
+    match value {
+        ReduceMotion::System => t!("settings.reduce_motion.system"),
+        ReduceMotion::On => t!("common.on"),
+        ReduceMotion::Off => t!("common.off"),
     }
 }
 
@@ -2942,6 +3021,13 @@ pub(super) fn switch(
     let inset = (SWITCH_H - SWITCH_KNOB) / 2.;
     div()
         .id(id)
+        .role(gpui::Role::Switch)
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .tab_stop_ringed()
         .flex_none()
         .relative()
         .w(px(SWITCH_W))
@@ -3128,6 +3214,7 @@ pub(super) fn reset_dialog(cx: &mut Context<PlayerView>) -> impl IntoElement {
     .justify_center()
     .child(
         card("reset-card")
+            .dialog(t!("reset.title"))
             .w(px(440.))
             .flex_col()
             .gap_4()
@@ -3425,6 +3512,10 @@ fn vertical_slider(
     };
     div()
         .id(drag.id)
+        .map(|d| {
+            let spoken = SharedString::from(format!("{}%", (fraction * 100.0).round()));
+            keyboard_slider(d, drag, fraction, spoken, cx)
+        })
         .group(group.clone())
         .relative()
         .w(px(20.))
@@ -3508,6 +3599,46 @@ pub(super) struct SliderDrag {
 const SLIDER_W: f32 = 160.;
 const SLIDER_KNOB: f32 = 14.;
 
+/// How far one press of an arrow key (or a screen reader's step) moves a
+/// slider.
+const SLIDER_STEP: f32 = 0.05;
+
+/// A slider's role and value for screen readers, and its keys: arrows (and
+/// a screen reader's increment and decrement) step it.
+fn keyboard_slider(
+    d: Stateful<Div>,
+    drag: SliderDrag,
+    fraction: f32,
+    spoken: SharedString,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let step = |by: f32, cx: &mut Context<PlayerView>| {
+        let player = cx.entity().downgrade();
+        move |_: Option<&gpui::accesskit::ActionData>, _: &mut gpui::Window, cx: &mut gpui::App| {
+            let _ = player.update(cx, |view, cx| view.set_slider(drag, fraction + by, cx));
+        }
+    };
+    d.role(gpui::Role::Slider)
+        .aria_numeric_value(f64::from((fraction * 100.0).round()))
+        .aria_min_numeric_value(0.0)
+        .aria_max_numeric_value(100.0)
+        .aria_value(spoken)
+        .tab_stop_ringed()
+        .on_a11y_action(gpui::AccessibleAction::Increment, step(SLIDER_STEP, cx))
+        .on_a11y_action(gpui::AccessibleAction::Decrement, step(-SLIDER_STEP, cx))
+        .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, _, cx| {
+            let by = match ev.keystroke.key.as_str() {
+                "right" | "up" => SLIDER_STEP,
+                "left" | "down" => -SLIDER_STEP,
+                "home" => -1.0,
+                "end" => 1.0,
+                _ => return,
+            };
+            view.set_slider(drag, fraction + by, cx);
+            cx.stop_propagation();
+        }))
+}
+
 /// Horizontal slider at `fraction` (0..=1) with its value shown beside it.
 /// Press anywhere on it and drag; the panel follows the drag.
 fn slider(
@@ -3522,6 +3653,7 @@ fn slider(
     let bounds = bounds.clone();
     let track = div()
         .id(drag.id)
+        .map(|d| keyboard_slider(d, drag, fraction, SharedString::from(value.clone()), cx))
         .group(group.clone())
         .relative()
         .w(px(SLIDER_W))
