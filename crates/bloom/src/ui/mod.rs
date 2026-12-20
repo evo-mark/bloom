@@ -12,6 +12,7 @@ mod chapter_dialog;
 mod controls;
 mod disc_picker;
 mod drop_prompt;
+mod file_actions;
 mod file_subs;
 mod frames;
 mod framing;

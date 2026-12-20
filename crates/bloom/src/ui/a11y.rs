@@ -6,11 +6,16 @@
 //! text) and its state. Those that do something are also Tab stops: Tab
 //! and Shift+Tab move between them, Enter or Space presses the one focused
 //! (gpui turns that into its click), and it's ringed while focused from the
-//! keyboard.
+//! keyboard. Shift+F10 or the Menu key opens the right-click menu of what's
+//! focused ([`with_menu_key`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
-    BoxShadow, Div, Hsla, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Toggled, point, px,
+    App, Bounds, BoxShadow, Div, Hsla, InteractiveElement, KeyDownEvent, Keystroke, ParentElement,
+    Pixels, Point, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled,
+    Window, canvas, point, px,
 };
 
 use super::theme::{colors, high_contrast};
@@ -249,5 +254,132 @@ impl Scopes {
                 window.focus(&handle, cx);
             }
         }
+    }
+}
+
+/// What a click on an item of a list that can be selected (songs, CD
+/// tracks) means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowClick {
+    /// Select it: just it, or with Ctrl toggle it in the selection, with
+    /// Shift select the run to it.
+    Select(gpui::Modifiers),
+    /// Play it: a double-click, or Enter.
+    Activate,
+    /// The second click of a Ctrl- or Shift-double-click, or a third:
+    /// nothing.
+    Nothing,
+}
+
+/// What `ev`, on an item of a list that can be selected, means: a click
+/// selects, a double-click (or Enter) plays.
+pub(super) fn row_click(ev: &gpui::ClickEvent) -> RowClick {
+    use gpui::ClickEvent;
+    let count = match ev {
+        ClickEvent::Keyboard(_) => None,
+        ClickEvent::Mouse(_) => Some(ev.click_count()),
+        ClickEvent::Touch(touch) => Some(touch.tap_count),
+    };
+    row_click_of(count, ev.modifiers())
+}
+
+/// [`row_click`] for a click that's the `count`th in a row (`None`: a key).
+fn row_click_of(count: Option<usize>, modifiers: gpui::Modifiers) -> RowClick {
+    let selecting = modifiers.control || modifiers.shift;
+    match count {
+        None if selecting => RowClick::Select(modifiers),
+        None => RowClick::Activate,
+        Some(0 | 1) => RowClick::Select(modifiers),
+        Some(2) if !selecting => RowClick::Activate,
+        Some(_) => RowClick::Nothing,
+    }
+}
+
+/// The keys that open a right-click menu from the keyboard: Shift+F10, or
+/// the Menu key.
+pub(super) fn is_menu_key(key: &Keystroke) -> bool {
+    let m = &key.modifiers;
+    let plain = !m.control && !m.alt && !m.platform && !m.function;
+    match key.key.as_str() {
+        "menu" => plain && !m.shift,
+        "f10" => plain && m.shift,
+        _ => false,
+    }
+}
+
+/// Where a menu opened from the keyboard goes for something drawn at
+/// `bounds`: just inside its bottom-left corner (near the top of a tall
+/// tile).
+fn menu_point(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    bounds.origin + point(px(16.).min(bounds.size.width), bounds.size.height.min(px(48.)))
+}
+
+/// `el`, whose right-click menu `open` opens at a point (window
+/// coordinates), also opening it on Shift+F10 or the Menu key while it (or
+/// something in it) has the keyboard: at its corner, as last drawn.
+pub(super) fn with_menu_key<E>(
+    el: E,
+    open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+) -> E
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let drawn = bounds.clone();
+    el.relative()
+        .child(
+            canvas(move |b, _, _| drawn.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if !is_menu_key(&ev.keystroke) {
+                return;
+            }
+            let at = bounds.get().map_or_else(
+                || window.mouse_position(),
+                menu_point,
+            );
+            cx.stop_propagation();
+            open(at, window, cx);
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_menu_keys() {
+        let key = |s: &'static str| Keystroke::parse(s).expect("a keystroke");
+        assert!(is_menu_key(&key("menu")));
+        assert!(is_menu_key(&key("shift-f10")));
+        assert!(!is_menu_key(&key("f10")));
+        assert!(!is_menu_key(&key("ctrl-shift-f10")));
+        assert!(!is_menu_key(&key("m")));
+    }
+
+    #[test]
+    fn clicks_select_and_double_clicks_play() {
+        let plain = gpui::Modifiers::default();
+        let ctrl = gpui::Modifiers {
+            control: true,
+            ..plain
+        };
+        assert_eq!(row_click_of(Some(1), plain), RowClick::Select(plain));
+        assert_eq!(row_click_of(Some(2), plain), RowClick::Activate);
+        assert_eq!(row_click_of(Some(3), plain), RowClick::Nothing);
+        assert_eq!(row_click_of(Some(1), ctrl), RowClick::Select(ctrl));
+        assert_eq!(row_click_of(Some(2), ctrl), RowClick::Nothing);
+        assert_eq!(row_click_of(None, plain), RowClick::Activate, "Enter plays");
+        assert_eq!(row_click_of(None, ctrl), RowClick::Select(ctrl));
+    }
+
+    #[test]
+    fn puts_the_menu_in_the_corner() {
+        let row = Bounds::new(point(px(100.), px(200.)), gpui::size(px(400.), px(30.)));
+        assert_eq!(menu_point(row), point(px(116.), px(230.)));
+        let tile = Bounds::new(point(px(0.), px(0.)), gpui::size(px(160.), px(240.)));
+        assert_eq!(menu_point(tile), point(px(16.), px(48.)));
     }
 }

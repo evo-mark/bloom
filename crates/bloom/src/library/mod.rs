@@ -96,15 +96,19 @@ pub struct Library {
 }
 
 impl Library {
-    /// Start indexing `folders` (showing all but the `hidden` file types;
-    /// downloading art if `online`). Events go to `events`.
+    /// Start indexing `folders` (showing all but the `hidden` file types
+    /// and `hidden_files`; downloading art if `online`). Events go to
+    /// `events`.
     pub fn start(
         folders: Vec<PathBuf>,
         hidden: Vec<String>,
+        hidden_files: Vec<PathBuf>,
         online: bool,
         events: async_channel::Sender<Event>,
     ) -> Self {
-        Self::start_at(index_path(), folders, hidden, online, events)
+        let library = Self::start_at(index_path(), folders, hidden, online, events);
+        library.set_hidden_files(hidden_files);
+        library
     }
 
     /// [`start`](Self::start), keeping the index at `index`.
@@ -134,6 +138,11 @@ impl Library {
 
     pub fn set_hidden_extensions(&self, hidden: Vec<String>) {
         let _ = self.tx.send(Msg::Hidden(hidden));
+    }
+
+    /// Leave these songs out of what's shown ("Hide from library").
+    pub fn set_hidden_files(&self, files: Vec<PathBuf>) {
+        let _ = self.tx.send(Msg::HiddenFiles(files.into_iter().collect()));
     }
 
     pub fn set_online(&self, online: bool) {
@@ -170,6 +179,7 @@ enum Msg {
     },
     Folders(Vec<PathBuf>),
     Hidden(Vec<String>),
+    HiddenFiles(HashSet<PathBuf>),
     Online(bool),
     /// Paths the watcher saw change.
     Changed(Vec<PathBuf>),
@@ -230,6 +240,8 @@ struct Worker {
     store_path: Option<PathBuf>,
     folders: Vec<PathBuf>,
     hidden: Vec<String>,
+    /// Songs hidden one by one.
+    hidden_files: HashSet<PathBuf>,
     online: bool,
     events: async_channel::Sender<Event>,
     tx: Sender<Msg>,
@@ -279,6 +291,7 @@ impl Worker {
             store_path,
             folders,
             hidden,
+            hidden_files: HashSet::new(),
             online,
             events,
             tx,
@@ -342,6 +355,13 @@ impl Worker {
                 self.hidden = hidden;
                 self.stale = true;
                 self.publish();
+            }
+            Msg::HiddenFiles(files) => {
+                if files != self.hidden_files {
+                    self.hidden_files = files;
+                    self.stale = true;
+                    self.publish();
+                }
             }
             Msg::Online(online) => {
                 if online != self.online {
@@ -477,7 +497,7 @@ impl Worker {
     }
 
     fn publish(&mut self) {
-        let snapshot = self.store.snapshot(&self.hidden);
+        let snapshot = self.store.snapshot_without(&self.hidden, &self.hidden_files);
         let _ = self.events.try_send(Event::Snapshot(Arc::new(snapshot)));
         self.stale = false;
         self.published = Instant::now();

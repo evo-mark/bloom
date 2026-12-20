@@ -27,7 +27,7 @@ use super::theme::colors;
 use super::update_prompt::UpdateState;
 use crate::bdplus::{self, BdplusInfo};
 use crate::config::{
-    AUTO_REGION, Alignment, AutoHide, CdFormat, CdImportMode, ClickAction, Config,
+    AUTO_REGION, Alignment, AutoHide, CdFormat, CdImportMode, CdSilentTracks, ClickAction, Config,
     ContrastRecovery, ControlsConfig, Decryption, DoubleClickAction, EqPreset, FitToVideo,
     GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, Outline,
     PlayOnInsert, ReduceMotion, RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction,
@@ -134,6 +134,7 @@ pub(super) const WHILE_PLAYING: &str = "while-playing";
 pub(super) const CD_IMPORT: &str = "cd-import";
 pub(super) const EQ_PRESET: &str = "eq-preset";
 pub(super) const CD_FORMAT: &str = "cd-format";
+pub(super) const CD_SILENT_TRACKS: &str = "cd-silent-tracks";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
 pub(super) const LANGUAGE: &str = "language";
@@ -1136,6 +1137,21 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                         |view, value, cx| view.update_config(|c| c.audio.cd_format = value, cx),
                         cx,
                     ),
+                ))
+                .child(setting_row(
+                    "cd-silent-tracks",
+                    t!("settings.cd_silent_tracks"),
+                    t!("settings.cd_silent_tracks_info"),
+                    select(
+                        CD_SILENT_TRACKS,
+                        &CdSilentTracks::ALL.map(|v| (cd_silent_tracks_label(v), v)),
+                        config.audio.cd_silent_tracks,
+                        open_select == Some(CD_SILENT_TRACKS),
+                        |view, value, cx| {
+                            view.update_config(|c| c.audio.cd_silent_tracks = value, cx)
+                        },
+                        cx,
+                    ),
                 )),
             SettingsPage::Library => d
                 .child(section_heading(t!("settings.library_videos")))
@@ -1155,10 +1171,20 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     cx,
                 ))
                 .when(!config.video.added.is_empty(), |d| {
-                    d.child(added_list(
+                    d.child(path_list(
                         "video-added",
+                        added_strings(),
                         &config.video.added,
                         |view, i, cx| view.remove_added(Media::Video, i, cx),
+                        cx,
+                    ))
+                })
+                .when(!config.video.hidden_files.is_empty(), |d| {
+                    d.child(path_list(
+                        "video-hidden",
+                        hidden_strings(),
+                        &config.video.hidden_files,
+                        |view, i, cx| view.unhide_file(Media::Video, i, cx),
                         cx,
                     ))
                 })
@@ -1206,10 +1232,20 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     cx,
                 ))
                 .when(!config.audio.added.is_empty(), |d| {
-                    d.child(added_list(
+                    d.child(path_list(
                         "audio-added",
+                        added_strings(),
                         &config.audio.added,
                         |view, i, cx| view.remove_added(Media::Audio, i, cx),
+                        cx,
+                    ))
+                })
+                .when(!config.audio.hidden_files.is_empty(), |d| {
+                    d.child(path_list(
+                        "audio-hidden",
+                        hidden_strings(),
+                        &config.audio.hidden_files,
+                        |view, i, cx| view.unhide_file(Media::Audio, i, cx),
                         cx,
                     ))
                 })
@@ -2359,10 +2395,35 @@ fn folder_list(
         .child(list)
 }
 
-/// Settings → Library → "Manually added": files and folders dropped on
-/// the window with "Add to library", each with Remove.
-fn added_list(
+fn added_strings() -> PathListStrings {
+    PathListStrings {
+        title: t!("settings.manually_added"),
+        info: t!("settings.manually_added_info"),
+        button: t!("common.remove"),
+    }
+}
+
+fn hidden_strings() -> PathListStrings {
+    PathListStrings {
+        title: t!("settings.hidden_files"),
+        info: t!("settings.hidden_files_info"),
+        button: t!("settings.hidden_files_show"),
+    }
+}
+
+/// What a [`path_list`] is called, and its rows' button.
+struct PathListStrings {
+    title: Cow<'static, str>,
+    info: Cow<'static, str>,
+    button: Cow<'static, str>,
+}
+
+/// Settings → Library → "Manually added" (files and folders dropped on the
+/// window with "Add to library", each with Remove) or "Hidden" (hidden
+/// from the library, each with Show).
+fn path_list(
     id: &'static str,
+    strings: PathListStrings,
     items: &[std::path::PathBuf],
     on_remove: fn(&mut PlayerView, usize, &mut Context<PlayerView>),
     cx: &mut Context<PlayerView>,
@@ -2407,7 +2468,7 @@ fn added_list(
                 )
             })
             .child(
-                text_button((id, i), t!("common.remove"))
+                text_button((id, i), strings.button.clone())
                     .text_sm()
                     .on_click(cx.listener(move |view, _, _, cx| on_remove(view, i, cx))),
             )
@@ -2417,11 +2478,7 @@ fn added_list(
         .flex_col()
         .gap_2()
         .p_3()
-        .child(title_with_info(
-            id,
-            t!("settings.manually_added"),
-            t!("settings.manually_added_info"),
-        ))
+        .child(title_with_info(id, strings.title.clone(), strings.info.clone()))
         .child(
             div()
                 .flex()
@@ -2950,6 +3007,14 @@ fn cd_format_label(value: CdFormat) -> Cow<'static, str> {
         CdFormat::Flac => t!("settings.cd_format.flac"),
         CdFormat::Mp3Cbr320 => t!("settings.cd_format.mp3_320"),
         CdFormat::Mp3V0 => t!("settings.cd_format.mp3_v0"),
+    }
+}
+
+fn cd_silent_tracks_label(value: CdSilentTracks) -> Cow<'static, str> {
+    match value {
+        CdSilentTracks::Remove => t!("settings.cd_silent_tracks.remove"),
+        CdSilentTracks::Combine => t!("settings.cd_silent_tracks.combine"),
+        CdSilentTracks::Keep => t!("settings.cd_silent_tracks.keep"),
     }
 }
 

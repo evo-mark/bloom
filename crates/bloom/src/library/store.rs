@@ -2,7 +2,7 @@
 //! and artist art found for them. Kept on disk between runs, and turned
 //! into a [`Snapshot`] (albums and artists) for the Music tab.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -222,6 +222,12 @@ impl Store {
 
     /// The albums and artists, leaving out file types in `hidden`.
     pub fn snapshot(&self, hidden: &[String]) -> Snapshot {
+        self.snapshot_without(hidden, &HashSet::new())
+    }
+
+    /// The albums and artists, leaving out file types in `hidden` and the
+    /// songs in `hidden_files`.
+    pub fn snapshot_without(&self, hidden: &[String], hidden_files: &HashSet<PathBuf>) -> Snapshot {
         let mut extensions = BTreeMap::new();
         let mut albums: HashMap<String, AlbumEntry> = HashMap::new();
         let mut artists: HashMap<String, ArtistEntry> = HashMap::new();
@@ -234,7 +240,7 @@ impl Store {
                 continue;
             };
             *extensions.entry(ext.clone()).or_insert(0usize) += 1;
-            if hidden.contains(&ext) {
+            if hidden.contains(&ext) || hidden_files.contains(path) {
                 continue;
             }
             match track.album.as_deref() {
@@ -612,6 +618,11 @@ mod tests {
             Some(&2),
             "counts include hidden types"
         );
+
+        let hidden = HashSet::from([PathBuf::from("/m/b/1.mp3")]);
+        let without_one = store.snapshot_without(&[], &hidden);
+        assert_eq!(without_one.albums.len(), 1, "its only song hidden");
+        assert_eq!(without_one.extensions.get("mp3"), Some(&1));
     }
 
     fn album_named<'a>(snap: &'a Snapshot, title: &str) -> Vec<&'a AlbumEntry> {

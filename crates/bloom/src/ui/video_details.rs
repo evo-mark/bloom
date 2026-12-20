@@ -13,6 +13,7 @@ use rust_i18n::t;
 
 use super::PlayerView;
 use super::a11y::Accessible;
+use super::drop_prompt::Media;
 use super::image_cache::cached_img;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::playlists::NewItems;
@@ -41,6 +42,9 @@ pub(super) struct ItemMenu {
     /// What "Add to playlist…" adds: the film, the show's episodes, or the
     /// episode.
     pub videos: Vec<PlaylistVideo>,
+    /// The film's or episode's file (or Blu-ray folder), to hide or move to
+    /// the Trash (`None`: a show, which is many).
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +195,40 @@ pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoEl
             view.open_playlist_picker(NewItems::Videos(videos.clone()), at, cx);
         }))
     });
+    let file_items = menu.file.clone().map(|file| {
+        let hide = {
+            let file = file.clone();
+            item(
+                "vim-hide",
+                t!("files.hide").into(),
+                SharedString::default(),
+                true,
+                false,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.close_video_item_menu(cx);
+                view.hide_file(Media::Video, file.clone(), cx);
+            }))
+        };
+        let name = menu.name.clone();
+        let trash = item(
+            "vim-trash",
+            t!("files.trash").into(),
+            SharedString::default(),
+            true,
+            false,
+        )
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.close_video_item_menu(cx);
+            view.ask_trash_file(Media::Video, file.clone(), name.clone(), cx);
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .child(div().my_1().h(px(1.)).bg(colors().border))
+            .child(hide)
+            .child(trash)
+    });
     deferred(
         anchored().position(at).snap_to_window().child(
             card("video-item-menu")
@@ -199,7 +237,8 @@ pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoEl
                 .flex_col()
                 .p_1()
                 .children(add)
-                .children(edit),
+                .children(edit)
+                .children(file_items),
         ),
     )
     .with_priority(1)

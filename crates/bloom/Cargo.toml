@@ -49,6 +49,7 @@ sha2 = "0.10"
 md-5 = "0.10"
 raw-window-handle = "0.6"
 x11rb = "0.13"
+trash = "5.2.9"
 
 # `cargo deb` packaging; build with packaging/linux/build-deb.sh, which also
 # makes the symbolic icon. Paths under target/release/ are taken from the

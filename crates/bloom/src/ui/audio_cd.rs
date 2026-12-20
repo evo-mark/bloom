@@ -14,7 +14,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::a11y::Accessible;
+use super::a11y::{Accessible, row_click, with_menu_key};
 use super::inertia::{Inertial, ScrollArea};
 use super::music::{art, duration, tracks};
 use super::overlay::{backdrop, card, explanation, secondary_button, text_button};
@@ -42,6 +42,9 @@ pub(super) struct CdImport {
     pub tracks: usize,
     /// How many tracks the disc has.
     pub tracks_on_disc: usize,
+    /// The whole disc is being imported (though silent tracks may be left
+    /// out).
+    pub whole: bool,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -52,6 +55,8 @@ pub(super) enum ImportPhase {
     Preparing,
     /// Reading a track to find the drive's read offset.
     FindingOffset,
+    /// Reading every track to find any that are silent all through.
+    FindingSilence,
     /// Ripping every track.
     Ripping,
     /// Reading these tracks (indexes) again with error correction: they
@@ -64,6 +69,7 @@ impl CdImport {
     fn overall(&self) -> Option<f32> {
         let count = match &self.phase {
             ImportPhase::Preparing | ImportPhase::FindingOffset => return None,
+            ImportPhase::FindingSilence => self.tracks_on_disc,
             ImportPhase::Ripping => self.tracks,
             ImportPhase::Rereading(again) => again.len(),
         };
@@ -81,6 +87,9 @@ pub(super) enum ImportEvent {
     Checked(usize, TrackCheck),
     /// The drive's read offset was found.
     Offset(i32),
+    /// What's ripped, now the silent tracks are known: each file's first
+    /// track (indexes).
+    Planned(Vec<usize>),
     Done(Result<(), String>),
 }
 
@@ -254,6 +263,11 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
     let label = match &import.phase {
         ImportPhase::Preparing => t!("cd.preparing", folder = folder),
         ImportPhase::FindingOffset => t!("cd.finding_offset"),
+        ImportPhase::FindingSilence => t!(
+            "cd.finding_silence",
+            k = import.track + 1,
+            count = import.tracks_on_disc
+        ),
         ImportPhase::Ripping if import.indexes.len() == import.tracks_on_disc => t!(
             "cd.importing",
             n = import.track + 1,
@@ -318,8 +332,9 @@ fn progress(import: &CdImport, cx: &mut Context<PlayerView>) -> AnyElement {
         .into_any_element()
 }
 
-/// Track `i`: click to play the disc from there, Ctrl-click or
-/// Shift-click to select it (or a run of tracks), right-click for a menu.
+/// Track `i`: click to select it (Ctrl- or Shift-click to add it, or a run
+/// of tracks), double-click or Enter to play the disc from there,
+/// right-click for a menu.
 /// The one playing is highlighted; those imported have a tick (or a
 /// warning, if they don't match other rips).
 fn track_row(
@@ -366,7 +381,7 @@ fn track_row(
         .hover(|s| s.bg(colors().hover))
         .when(selected, |d| d.bg(colors().highlight_tint))
         .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
-            view.click_cd_track(i, ev.modifiers(), cx)
+            view.click_cd_track(i, row_click(ev), cx)
         }))
         .on_mouse_down(
             MouseButton::Right,
@@ -375,6 +390,12 @@ fn track_row(
                 view.open_cd_track_menu(i, ev.position, cx);
             }),
         )
+        .map(|d| {
+            let player = cx.entity().downgrade();
+            with_menu_key(d, move |at, _, cx| {
+                let _ = player.update(cx, |view, cx| view.open_cd_track_menu(i, at, cx));
+            })
+        })
         .child(number)
         .child(
             div()

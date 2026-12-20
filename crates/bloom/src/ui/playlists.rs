@@ -16,7 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::a11y::Accessible;
+use super::a11y::{Accessible, with_menu_key};
 use super::image_cache::cached_img;
 use super::inertia::{Inertial, ScrollArea};
 use super::music::duration;
@@ -806,6 +806,12 @@ fn item_row(
                 view.open_playlist_item_menu(i, ev.position, cx);
             }),
         )
+        .map(|d| {
+            let player = cx.entity().downgrade();
+            with_menu_key(d, move |at, _, cx| {
+                let _ = player.update(cx, |view, cx| view.open_playlist_item_menu(i, at, cx));
+            })
+        })
         .into_any_element()
 }
 

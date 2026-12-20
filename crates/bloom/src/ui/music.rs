@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, Div, ElementId, FocusHandle,
+    Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle,
     ScrollStrategy, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
     percentage, point, prelude::*, px, size, svg, uniform_list,
@@ -21,7 +21,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::a11y::Accessible;
+use super::a11y::{Accessible, row_click, with_menu_key};
 use super::image_cache::cached_img;
 use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
@@ -267,6 +267,8 @@ pub(super) struct MusicModel {
     /// The song playing, and the one whose menu is open.
     pub playing: Option<PathBuf>,
     pub menu_for: Option<PathBuf>,
+    /// The songs selected (Ctrl- and Shift-click).
+    pub selected: Selected,
     pub status: Status,
     /// No audio folders chosen yet.
     pub no_folders: bool,
@@ -482,6 +484,7 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         songs,
         playing,
         menu_for,
+        selected,
         status,
         no_folders,
         sort_open,
@@ -557,7 +560,18 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         };
         empty(message, None, cx)
     } else if config.view == MusicView::Songs {
-        song_list(snapshot, songs, order, playing, menu_for, nav, cx)
+        song_list(
+            SongList {
+                snapshot,
+                songs,
+                order,
+                playing,
+                menu_for,
+                selected,
+            },
+            nav,
+            cx,
+        )
     } else {
         items(&config, snapshot, order, width, nav, cx)
     };
@@ -1149,17 +1163,28 @@ fn music_scrollbar(
     })
 }
 
-/// Every song (`order`: indexes into `songs`), one a row: only the rows on
-/// screen are made.
-fn song_list(
+/// What the Songs view lists.
+struct SongList {
     snapshot: Arc<Snapshot>,
     songs: Arc<[SongRef]>,
+    /// Indexes into `songs`, in order.
     order: Arc<[usize]>,
     playing: Option<PathBuf>,
     menu_for: Option<PathBuf>,
-    nav: ItemsNav,
-    cx: &mut Context<PlayerView>,
-) -> AnyElement {
+    selected: Selected,
+}
+
+/// Every song, one a row: only the rows on screen are made. Ctrl+A selects
+/// them all.
+fn song_list(list: SongList, nav: ItemsNav, cx: &mut Context<PlayerView>) -> AnyElement {
+    let SongList {
+        snapshot,
+        songs,
+        order,
+        playing,
+        menu_for,
+        selected,
+    } = list;
     let player = cx.entity().downgrade();
     let bar = music_scrollbar(&nav.list_scroll, nav.list_bar.clone(), cx);
     let list = uniform_list(
@@ -1173,12 +1198,17 @@ fn song_list(
                     let track = &album.track_list[t];
                     let on = playing.as_deref() == Some(track.path.as_path());
                     let menu_open = menu_for.as_deref() == Some(track.path.as_path());
+                    let state = RowState {
+                        on,
+                        menu_open,
+                        selected: selected.contains(&track.path),
+                    };
                     div()
                         .w_full()
                         .h(px(LIST_ROW_H))
                         .px(px(PAD))
                         .flex()
-                        .child(song_row(n, album, track, on, menu_open, player.clone()))
+                        .child(song_row(n, album, track, state, player.clone()))
                 })
                 .collect()
         },
@@ -1190,20 +1220,56 @@ fn song_list(
         MouseButton::Left,
         cx.listener(|view, _, _, _| view.stop_music_fling()),
     );
-    div().size_full().child(list).child(bar).into_any_element()
+    div()
+        .size_full()
+        .on_key_down(select_all_keys(cx))
+        .child(list)
+        .child(bar)
+        .into_any_element()
+}
+
+/// The songs selected (by path).
+pub(super) type Selected = Arc<std::collections::HashSet<PathBuf>>;
+
+/// How a song's row is drawn.
+#[derive(Clone, Copy)]
+struct RowState {
+    /// It's playing.
+    on: bool,
+    /// Its menu's open.
+    menu_open: bool,
+    selected: bool,
+}
+
+/// Ctrl+A in a list of songs: select them all.
+fn select_all_keys(
+    cx: &mut Context<PlayerView>,
+) -> impl Fn(&KeyDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    cx.listener(|view, ev: &KeyDownEvent, _, cx| {
+        let k = &ev.keystroke;
+        if k.key == "a" && k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
+            view.select_all_songs(cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// A song in the Songs view: its cover, title, who it's by and its album,
-/// and its length. Click to play it, right-click for its menu; the one
-/// playing is highlighted.
+/// and its length. Click to select it (Ctrl- or Shift-click to add it, or a
+/// run of songs), double-click or Enter to play it, right-click for its
+/// menu; the one playing is highlighted.
 fn song_row(
     n: usize,
     album: &AlbumEntry,
     track: &TrackEntry,
-    on: bool,
-    menu_open: bool,
+    state: RowState,
     player: WeakEntity<PlayerView>,
 ) -> AnyElement {
+    let RowState {
+        on,
+        menu_open,
+        selected,
+    } = state;
     let choice = song_choice(album, track);
     let for_menu = choice.clone();
     let play = player.clone();
@@ -1234,20 +1300,31 @@ fn song_row(
     row(cover, track.title.clone(), detail, length)
         .id(ElementId::NamedInteger("music-song".into(), n as u64))
         .list_item(spoken)
+        .aria_selected(selected)
         .px_2()
         .rounded_sm()
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
         .when(menu_open, |d| d.bg(colors().hover))
+        .when(selected, |d| d.bg(colors().highlight_tint))
         .when(on, |d| d.text_color(colors().highlight))
-        .on_click(move |_, _, cx| {
-            let choice = choice.clone();
-            let _ = play.update(cx, |view, cx| view.choose_song(choice, cx));
+        .on_click(move |ev: &ClickEvent, _, cx| {
+            let (choice, click) = (choice.clone(), row_click(ev));
+            let _ = play.update(cx, |view, cx| view.click_song(choice, click, cx));
         })
-        .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
-            cx.stop_propagation();
-            let (song, at) = (for_menu.clone(), ev.position);
-            let _ = player.update(cx, |view, cx| view.open_song_menu(song, at, cx));
+        .on_mouse_down(MouseButton::Right, {
+            let (player, for_menu) = (player.clone(), for_menu.clone());
+            move |ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let (song, at) = (for_menu.clone(), ev.position);
+                let _ = player.update(cx, |view, cx| view.open_song_menu(song, at, cx));
+            }
+        })
+        .map(|d| {
+            with_menu_key(d, move |at, _, cx| {
+                let song = for_menu.clone();
+                let _ = player.update(cx, |view, cx| view.open_song_menu(song, at, cx));
+            })
         })
         .into_any_element()
 }
@@ -1265,16 +1342,21 @@ fn artist_picture(artist: &ArtistEntry, side: f32, hidden: bool, art_bounds: &Ar
 
 /// `el` with the art menu (choose a picture, or go back to the one found)
 /// on right-click; `custom` if the art shown is one the user chose.
-fn with_art_menu<E: InteractiveElement>(
+fn with_art_menu<E: InteractiveElement + ParentElement + Styled>(
     el: E,
     owner: ArtOwner,
     custom: bool,
     player: WeakEntity<PlayerView>,
 ) -> E {
-    el.on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
+    let (key_owner, key_player) = (owner.clone(), player.clone());
+    let el = el.on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
         let (owner, at) = (owner.clone(), ev.position);
         let _ = player.update(cx, |view, cx| view.open_art_menu(owner, custom, at, cx));
         cx.stop_propagation();
+    });
+    with_menu_key(el, move |at, _, cx| {
+        let owner = key_owner.clone();
+        let _ = key_player.update(cx, |view, cx| view.open_art_menu(owner, custom, at, cx));
     })
 }
 
@@ -1465,24 +1547,18 @@ fn artist_detail(artist: &ArtistEntry) -> String {
 
 /// An artist's page: their picture and name, then a section for each of
 /// their albums (oldest first) with its tracks.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn artist_page(
     artist: &ArtistEntry,
     snapshot: &Snapshot,
     nav: &MusicNav,
     playing: Option<&Path>,
     menu_for: Option<&Path>,
+    selected: &Selected,
     stats: &PlayStats,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let mut their_albums: Vec<&AlbumEntry> = snapshot
-        .albums
-        .iter()
-        .filter(|a| a.artist_key == artist.key)
-        .collect();
-    // Undated albums last.
-    their_albums.sort_by(|a, b| {
-        (a.year.is_none(), a.year, &a.title_sort).cmp(&(b.year.is_none(), b.year, &b.title_sort))
-    });
+    let their_albums = artist_albums(snapshot, &artist.key);
     let arriving = matches!(nav.flying(), Some((_, true)));
     let hero_bounds = nav.hero_bounds.clone();
     let hero = art(artist.picture.as_deref(), HERO, true, "icons/user.svg")
@@ -1532,11 +1608,12 @@ pub(super) fn artist_page(
     }
     let on_scroll = cx.listener(|view, ev: &ScrollEvent, _, cx| view.music_scrolled(ev, cx));
     let on_press = cx.listener(|view, _, _, _| view.stop_music_fling());
+    let select_all = select_all_keys(cx);
     // Everything but the picture fades in as it flies.
     let sections = their_albums.into_iter().map(|album| {
         div()
             .flex_none()
-            .child(album_section(album, playing, menu_for, cx))
+            .child(album_section(album, playing, menu_for, selected, cx))
             .with_animation(
                 ElementId::Name(format!("artist-album-{}", album.key).into()),
                 Animation::new(FLIGHT),
@@ -1552,6 +1629,7 @@ pub(super) fn artist_page(
         .track_scroll(&nav.page_scroll)
         .on_scroll(on_scroll)
         .on_mouse_down(MouseButton::Left, on_press)
+        .on_key_down(select_all)
         .bg(colors().background)
         .flex()
         .flex_col()
@@ -1787,11 +1865,26 @@ pub(super) fn played_at(secs: i64) -> String {
     }
 }
 
+/// An artist's albums, as their page shows them: oldest first, undated
+/// last.
+pub(super) fn artist_albums<'a>(snapshot: &'a Snapshot, artist: &str) -> Vec<&'a AlbumEntry> {
+    let mut albums: Vec<&AlbumEntry> = snapshot
+        .albums
+        .iter()
+        .filter(|a| a.artist_key == artist)
+        .collect();
+    albums.sort_by(|a, b| {
+        (a.year.is_none(), a.year, &a.title_sort).cmp(&(b.year.is_none(), b.year, &b.title_sort))
+    });
+    albums
+}
+
 /// An album on its artist's page: the cover beside its tracks.
 fn album_section(
     album: &AlbumEntry,
     playing: Option<&Path>,
     menu_for: Option<&Path>,
+    selected: &Selected,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let total: u64 = album.track_list.iter().map(|t| t.duration_ms).sum();
@@ -1823,7 +1916,12 @@ fn album_section(
                     .into_any_element(),
             );
         }
-        rows.push(track_row(album, track, playing, menu_for, cx));
+        let state = RowState {
+            on: playing == Some(track.path.as_path()),
+            menu_open: menu_for == Some(track.path.as_path()),
+            selected: selected.contains(&track.path),
+        };
+        rows.push(track_row(album, track, state, cx));
     }
     div()
         .flex()
@@ -1859,18 +1957,21 @@ fn album_section(
         .into_any_element()
 }
 
-/// A track: click to play it, right-click for its menu (it stays
-/// highlighted while that's open). The one playing is highlighted, with a
-/// speaker in place of its number.
+/// A track: click to select it (Ctrl- or Shift-click to add it, or a run
+/// of tracks), double-click or Enter to play it, right-click for its menu
+/// (it stays highlighted while that's open). The one playing is highlighted, with a speaker in place of its
+/// number.
 fn track_row(
     album: &AlbumEntry,
     track: &TrackEntry,
-    playing: Option<&Path>,
-    menu_for: Option<&Path>,
+    state: RowState,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let on = playing == Some(track.path.as_path());
-    let menu_open = menu_for == Some(track.path.as_path());
+    let RowState {
+        on,
+        menu_open,
+        selected,
+    } = state;
     let number = div()
         .w(px(28.))
         .flex_none()
@@ -1894,6 +1995,7 @@ fn track_row(
             format!("track-{}", track.path.display()).into(),
         ))
         .list_item(track.title.clone())
+        .aria_selected(selected)
         .flex()
         .items_center()
         .gap_3()
@@ -1906,15 +2008,25 @@ fn track_row(
         .cursor_pointer()
         .hover(|s| s.bg(colors().hover))
         .when(menu_open, |d| d.bg(colors().hover))
-        .on_click(cx.listener(move |view, _, _, cx| view.choose_song(choice.clone(), cx)))
-        .on_mouse_down(
-            MouseButton::Right,
+        .when(selected, |d| d.bg(colors().highlight_tint))
+        .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
+            view.click_song(choice.clone(), row_click(ev), cx)
+        }))
+        .on_mouse_down(MouseButton::Right, {
+            let for_menu = for_menu.clone();
             cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
                 // Not the video's menu too.
                 cx.stop_propagation();
                 view.open_song_menu(for_menu.clone(), ev.position, cx);
-            }),
-        )
+            })
+        })
+        .map(|d| {
+            let player = cx.entity().downgrade();
+            with_menu_key(d, move |at, _, cx| {
+                let song = for_menu.clone();
+                let _ = player.update(cx, |view, cx| view.open_song_menu(song, at, cx));
+            })
+        })
         .child(number)
         .child(
             div()

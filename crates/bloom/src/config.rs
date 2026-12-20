@@ -700,6 +700,10 @@ pub struct VideoConfig {
     /// (dropped on the window with "Add to library"), outside the folders.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<PathBuf>,
+    /// Videos (files or Blu-ray folders) hidden from the library with
+    /// "Hide from library".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_files: Vec<PathBuf>,
     /// Look the films and shows up on TheTVDB, for posters, titles and
     /// episode names (Settings → Library). Needs `[thetvdb] api_key`.
     pub download_info: bool,
@@ -721,6 +725,7 @@ impl Default for VideoConfig {
             folders: Vec::new(),
             hidden_extensions: Vec::new(),
             added: Vec::new(),
+            hidden_files: Vec::new(),
             download_info: true,
         }
     }
@@ -901,6 +906,9 @@ pub struct AudioConfig {
     /// window with "Add to library"), outside the folders.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<PathBuf>,
+    /// Songs hidden from the library with "Hide from library".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_files: Vec<PathBuf>,
     /// Download covers and artist pictures not found locally, from
     /// TheAudioDB.
     pub download_art: bool,
@@ -915,6 +923,9 @@ pub struct AudioConfig {
     pub cd_import: CdImportMode,
     /// What imported CD tracks are written as.
     pub cd_format: CdFormat,
+    /// What's done with silent tracks (the filler before a hidden track)
+    /// when a CD's imported.
+    pub cd_silent_tracks: CdSilentTracks,
     /// Each CD drive's read offset in samples (by make and model), found
     /// when a CD AccurateRip knows is imported.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1054,6 +1065,24 @@ impl CdFormat {
     }
 }
 
+/// What's done with a CD's silent tracks when it's imported: the dozens of
+/// short ones some discs put between the album and a hidden track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CdSilentTracks {
+    /// Left out.
+    #[default]
+    Remove,
+    /// Each run of them imported as one track.
+    Combine,
+    /// Imported like any other.
+    Keep,
+}
+
+impl CdSilentTracks {
+    pub const ALL: [Self; 3] = [Self::Remove, Self::Combine, Self::Keep];
+}
+
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
@@ -1064,12 +1093,14 @@ impl Default for AudioConfig {
             folders: Vec::new(),
             hidden_extensions: Vec::new(),
             added: Vec::new(),
+            hidden_files: Vec::new(),
             download_art: true,
             waveform: true,
             normalise: false,
             pause_for_other_players: false,
             cd_import: CdImportMode::default(),
             cd_format: CdFormat::default(),
+            cd_silent_tracks: CdSilentTracks::default(),
             drive_offsets: BTreeMap::new(),
             equaliser: EqualiserConfig::default(),
         }

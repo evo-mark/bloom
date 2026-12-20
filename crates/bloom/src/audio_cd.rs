@@ -6,12 +6,15 @@
 //! `$XDG_CACHE_HOME/bloom/cds/`, so a disc put in again isn't looked up
 //! again. Only the disc ID and its table of contents are sent.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bloom_media::accuraterip::{self, Pressing};
 use bloom_media::cd::{CdTrack, Rip, Toc};
 use serde_json::Value;
+
+use crate::config::CdSilentTracks;
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2/discid";
 const MUSICBRAINZ_RELEASE: &str = "https://musicbrainz.org/ws/2/release";
@@ -567,11 +570,7 @@ impl Import {
                     .map(str::to_string)
                     .unwrap_or_else(|| track_name(track.number));
                 let n = i as u32 + 1;
-                let name = if discs > 1 {
-                    format!("{disc}-{n:02} {}.{extension}", file_name(&title))
-                } else {
-                    format!("{n:02} {}.{extension}", file_name(&title))
-                };
+                let name = track_file(disc, discs, n, &title, extension);
                 let tags = Tags {
                     artist: known
                         .map(|k| k.artist.clone())
@@ -610,6 +609,58 @@ impl Import {
         }
     }
 
+    /// Rip tracks `run` (indexes, one after another) as one file, track
+    /// `run.start`'s: the run of silent tracks before a hidden one. It
+    /// takes `title` unless it has one from MusicBrainz, and no
+    /// MusicBrainz track or recording, as it's several.
+    pub fn combine(&mut self, run: Range<usize>, title: &str) {
+        let (first, last) = (run.start, run.end.saturating_sub(1));
+        if last <= first || last >= self.rips.len() {
+            return;
+        }
+        let end = self.rips[last].track.start + self.rips[last].track.sectors;
+        let last_on_disc = self.rips[last].last;
+        let tags = &mut self.tags[first];
+        if tags.track_id.is_none() {
+            tags.title = title.to_string();
+        }
+        tags.track_id = None;
+        tags.recording_id = None;
+        let rip = &mut self.rips[first];
+        rip.track.sectors = end - rip.track.start;
+        rip.last = last_on_disc;
+        self.rename(first);
+    }
+
+    /// Number the tracks as the disc's `pieces` (see [`pieces`], over every
+    /// track): each run's first track takes its place among them, and
+    /// they're the album's track count. The rest keep their numbers.
+    pub fn renumber(&mut self, pieces: &[Range<usize>]) {
+        let total = pieces.len() as u32;
+        for (n, run) in pieces.iter().enumerate() {
+            let Some(tags) = self.tags.get_mut(run.start) else {
+                continue;
+            };
+            tags.track = n as u32 + 1;
+            tags.tracks = total;
+            self.rename(run.start);
+        }
+    }
+
+    /// Name track `i`'s file for its number and title.
+    fn rename(&mut self, i: usize) {
+        let (Some(rip), Some(tags)) = (self.rips.get_mut(i), self.tags.get(i)) else {
+            return;
+        };
+        let extension = rip
+            .out
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = track_file(tags.disc, tags.discs, tags.track, &tags.title, &extension);
+        rip.out.set_file_name(name);
+    }
+
     /// Write track `i`'s tags (and the cover) into its file, once it's
     /// ripped.
     pub fn tag(&self, i: usize) -> Result<(), String> {
@@ -629,6 +680,46 @@ impl Import {
             && let Err(e) = std::fs::copy(cover, &to)
         {
             tracing::warn!(error = %e, "can't put the cover beside the imported files");
+        }
+    }
+}
+
+/// Track `n`'s file name: "01 Title.flac", or "2-01 Title.flac" when the
+/// album has more than one disc.
+fn track_file(disc: u32, discs: u32, n: u32, title: &str, extension: &str) -> String {
+    if discs > 1 {
+        format!("{disc}-{n:02} {}.{extension}", file_name(title))
+    } else {
+        format!("{n:02} {}.{extension}", file_name(title))
+    }
+}
+
+/// What's ripped of `tracks` (indexes, in order; `silent[i]` whether track
+/// `i` is silent all through), as runs of tracks each ripped to one file:
+/// silent tracks left out, each run of them combined, or kept. If every
+/// track's silent, they're kept: they were asked for.
+pub fn pieces(tracks: &[usize], silent: &[bool], mode: CdSilentTracks) -> Vec<Range<usize>> {
+    let is_silent = |i: usize| silent.get(i).copied().unwrap_or(false);
+    let single = |&i: &usize| i..i + 1;
+    match mode {
+        _ if tracks.iter().all(|&i| is_silent(i)) => tracks.iter().map(single).collect(),
+        CdSilentTracks::Keep => tracks.iter().map(single).collect(),
+        CdSilentTracks::Remove => tracks
+            .iter()
+            .filter(|&&i| !is_silent(i))
+            .map(single)
+            .collect(),
+        CdSilentTracks::Combine => {
+            let mut pieces: Vec<Range<usize>> = Vec::new();
+            for &i in tracks {
+                match pieces.last_mut() {
+                    Some(run) if run.end == i && is_silent(run.start) && is_silent(i) => {
+                        run.end = i + 1;
+                    }
+                    _ => pieces.push(i..i + 1),
+                }
+            }
+            pieces
         }
     }
 }
@@ -820,6 +911,104 @@ mod tests {
         let confidence = accuraterip::confidence(&pressings, 1, sums);
         println!("{sums:x?} → {confidence:?} in {:?}", started.elapsed());
         assert!(confidence.is_some());
+    }
+
+    #[test]
+    fn leaves_out_or_combines_silent_tracks() {
+        // Two songs, three silent tracks, then a hidden one.
+        let silent = [false, false, true, true, true, false];
+        let all: Vec<usize> = (0..6).collect();
+        assert_eq!(
+            pieces(&all, &silent, CdSilentTracks::Remove),
+            [0..1, 1..2, 5..6]
+        );
+        assert_eq!(
+            pieces(&all, &silent, CdSilentTracks::Combine),
+            [0..1, 1..2, 2..5, 5..6]
+        );
+        assert_eq!(pieces(&all, &silent, CdSilentTracks::Keep).len(), 6);
+        // Tracks not chosen break a run; silence alone is kept.
+        assert_eq!(
+            pieces(&[2, 4], &silent, CdSilentTracks::Combine),
+            [2..3, 4..5]
+        );
+        let alone = pieces(&[3], &silent, CdSilentTracks::Remove);
+        assert_eq!(alone.as_slice(), &[Range { start: 3, end: 4 }]);
+    }
+
+    #[test]
+    fn combines_a_run_into_one_file() {
+        let toc = Toc {
+            tracks: (0..4)
+                .map(|i| TocEntry {
+                    number: i as u8 + 1,
+                    start: i * 1000,
+                    audio: true,
+                })
+                .collect(),
+            lead_out: 4000,
+        };
+        let cd = AudioCd {
+            device: "/dev/sr0".into(),
+            disc_id: "DISC".into(),
+            tracks: toc.audio_tracks(),
+            toc,
+            release: None,
+            cover: None,
+            looking_up: false,
+            lookup_failed: false,
+            checks: Vec::new(),
+        };
+        let mut plan = Import::plan(&cd, Path::new("/music"), "flac", "A", "B", |n| {
+            format!("Track {n}")
+        });
+        plan.combine(1..4, "[silence]");
+        assert_eq!(plan.rips[1].track.start, 1000);
+        assert_eq!(plan.rips[1].track.sectors, 3000);
+        assert!(plan.rips[1].last);
+        assert_eq!(plan.tags[1].title, "[silence]");
+        assert_eq!(plan.tags[1].track, 2);
+        assert_eq!(plan.rips[1].out, PathBuf::from("/music/A/B/02 [silence].flac"));
+    }
+
+    #[test]
+    fn renumbers_after_silent_tracks() {
+        let toc = Toc {
+            tracks: (0..5)
+                .map(|i| TocEntry {
+                    number: i as u8 + 1,
+                    start: i * 1000,
+                    audio: true,
+                })
+                .collect(),
+            lead_out: 5000,
+        };
+        let cd = AudioCd {
+            device: "/dev/sr0".into(),
+            disc_id: "DISC".into(),
+            tracks: toc.audio_tracks(),
+            toc,
+            release: None,
+            cover: None,
+            looking_up: false,
+            lookup_failed: false,
+            checks: Vec::new(),
+        };
+        let silent = [false, true, true, true, false];
+        let all: Vec<usize> = (0..5).collect();
+        let mut plan = Import::plan(&cd, Path::new("/m"), "flac", "A", "B", |n| {
+            format!("Track {n}")
+        });
+        plan.renumber(&pieces(&all, &silent, CdSilentTracks::Remove));
+        assert_eq!((plan.tags[4].track, plan.tags[4].tracks), (2, 2));
+        assert_eq!(plan.rips[4].out, PathBuf::from("/m/A/B/02 Track 5.flac"));
+        let mut plan = Import::plan(&cd, Path::new("/m"), "flac", "A", "B", |n| {
+            format!("Track {n}")
+        });
+        plan.renumber(&pieces(&all, &silent, CdSilentTracks::Combine));
+        plan.combine(1..4, "[silence]");
+        assert_eq!(plan.rips[1].out, PathBuf::from("/m/A/B/02 [silence].flac"));
+        assert_eq!((plan.tags[4].track, plan.tags[4].tracks), (3, 3));
     }
 
     #[test]

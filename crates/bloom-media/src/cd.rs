@@ -445,6 +445,66 @@ pub fn waveforms(
     Ok(())
 }
 
+/// The loudest a sample of a silent track gets (about −60 dBFS): pressed
+/// silence is all zeros, but a little dither still counts.
+const SILENCE_PEAK: i16 = 32;
+/// What [`silent_tracks`]' reader returns once it hears something.
+const HEARD: &str = "\0heard";
+
+/// Whether 16-bit stereo `pcm` is all silence.
+fn silent(pcm: &[u8]) -> bool {
+    pcm.chunks_exact(2)
+        .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= SILENCE_PEAK as u16)
+}
+
+/// Which of `tracks` are silent all through: the filler some discs put
+/// before a hidden track. Each is read only until it makes a sound, so a
+/// track of music costs a moment and a silent one its length. Calls
+/// `progress` with the track being read (an index into `tracks`). Stops
+/// between sectors when `cancel` is set (an error). Slow: not on the UI
+/// thread.
+pub fn silent_tracks(
+    device: &Path,
+    tracks: &[CdTrack],
+    progress: &mut dyn FnMut(usize, f32),
+    cancel: &AtomicBool,
+) -> Result<Vec<bool>, String> {
+    ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+    let end = tracks
+        .iter()
+        .map(|t| t.start + t.sectors)
+        .max()
+        .unwrap_or(0);
+    let mut reader = DiscReader::open(device, false, end)?;
+    let mut found = Vec::with_capacity(tracks.len());
+    for (i, track) in tracks.iter().enumerate() {
+        progress(i, 0.);
+        let samples = track.sectors as usize * SECTOR_SAMPLES;
+        let mut done = 0;
+        let result = reader.read(
+            i64::from(track.start) * SECTOR_SAMPLES as i64,
+            samples,
+            &mut |pcm| {
+                if !silent(pcm) {
+                    return Err(HEARD.into());
+                }
+                done += pcm.len() / 4;
+                if done % (RATE as usize) < SECTOR_SAMPLES {
+                    progress(i, done as f32 / samples as f32);
+                }
+                Ok(())
+            },
+            cancel,
+        );
+        match result {
+            Ok(()) => found.push(true),
+            Err(e) if e == HEARD => found.push(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
 /// How far either way a drive's read offset is looked for (in samples).
 const OFFSET_RANGE: usize = 3000;
 /// How many tracks are tried when looking for it.
@@ -747,6 +807,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hears_silence() {
+        let pcm = |v: i16| [v.to_le_bytes(), v.wrapping_neg().to_le_bytes()].concat();
+        assert!(silent(&[pcm(0), pcm(SILENCE_PEAK)].concat()));
+        assert!(!silent(&[pcm(0), pcm(SILENCE_PEAK + 1)].concat()));
+        assert!(!silent(&pcm(i16::MIN)));
+    }
+
     /// The example from MusicBrainz's disc ID documentation.
     #[test]
     fn makes_musicbrainz_disc_ids() {
@@ -860,6 +928,29 @@ mod tests {
         seek(&mut input, second.start).unwrap();
         let (_, packet) = input.packets().next().unwrap();
         println!("packet {} bytes, pts {:?}", packet.size(), packet.pts());
+    }
+
+    /// Lists the silent tracks of the CD in /dev/sr0: `cargo test -p
+    /// bloom-media finds_silent_tracks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn finds_silent_tracks() {
+        let tracks = read_toc(Path::new("/dev/sr0")).unwrap().audio_tracks();
+        let started = std::time::Instant::now();
+        let silent = silent_tracks(
+            Path::new("/dev/sr0"),
+            &tracks,
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let numbers: Vec<u8> = tracks
+            .iter()
+            .zip(&silent)
+            .filter(|(_, s)| **s)
+            .map(|(t, _)| t.number)
+            .collect();
+        println!("silent: {numbers:?} in {:?}", started.elapsed());
     }
 
     /// Rips the first 20 seconds of track 1 of the CD in /dev/sr0:

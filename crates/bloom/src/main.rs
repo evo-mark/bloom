@@ -9,6 +9,7 @@ mod desktop_prefs;
 mod disc_probe;
 mod drive_probe;
 mod drives;
+mod file_trash;
 mod flatpak;
 mod gnudb;
 mod history;

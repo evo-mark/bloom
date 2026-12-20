@@ -960,6 +960,16 @@ settings.cd_format.mp3_320:
   en-GB: "MP3, 320 kbit/s"
 settings.cd_format.mp3_v0:
   en-GB: "MP3, V0 (variable)"
+settings.cd_silent_tracks:
+  en-GB: "Silent tracks"
+settings.cd_silent_tracks_info:
+  en-GB: "Some CDs hide a track at the end behind dozens of short silent tracks. Bloom can leave those out, combine each run of them into a single silent track so the pause before the hidden track is kept, or import them as they are."
+settings.cd_silent_tracks.remove:
+  en-GB: "Leave out"
+settings.cd_silent_tracks.combine:
+  en-GB: "Combine into one"
+settings.cd_silent_tracks.keep:
+  en-GB: "Import as they are"
 settings.sound_output_info:
   en-GB: "Choose which speakers or headphones Bloom plays through. \"System default\" follows your computer's sound settings."
 settings.while_playing:
@@ -1248,6 +1258,48 @@ settings.manually_added:
   en-GB: "Manually added"
 settings.manually_added_info:
   en-GB: "Files and folders dropped on Bloom with “Add to library” ticked, from outside the folders above. Remove one to take it out of the library (the file itself stays where it is)."
+settings.hidden_files:
+  en-GB: "Hidden"
+settings.hidden_files_info:
+  en-GB: "Left out of the library with “Hide from library”. The files themselves are untouched; Show puts one back."
+settings.hidden_files_show:
+  en-GB: "Show"
+files.hide:
+  en-GB: "Hide from library"
+files.hidden:
+  en-GB: "Hidden from the library. Settings → Library can show it again."
+files.trash:
+  en-GB: "Move to Trash…"
+files.trash_title:
+  en-GB: "Move “%{name}” to the Trash?"
+files.trash_body:
+  en-GB: "The file is moved to the Trash and leaves the library. You can restore it from the Trash in your file manager until it's emptied."
+files.trash_folder_body:
+  en-GB: "The folder and everything in it is moved to the Trash and leaves the library. You can restore it from the Trash in your file manager until it's emptied."
+files.trash_confirm:
+  en-GB: "Move to Trash"
+files.trashed:
+  en-GB: "Moved “%{name}” to the Trash"
+files.trash_failed:
+  en-GB: "Couldn't move it to the Trash: %{error}"
+files.hide_many:
+  en-GB: "Hide %{count} songs from library"
+files.hidden_many:
+  en-GB: "Hid %{count} songs from the library. Settings → Library can show them again."
+files.trash_many:
+  en-GB: "Move %{count} songs to Trash…"
+files.trash_title_many:
+  en-GB: "Move %{count} songs to the Trash?"
+files.n_songs:
+  en-GB: "%{count} songs"
+files.trash_many_body:
+  en-GB: "The files are moved to the Trash and leave the library. You can restore them from the Trash in your file manager until it's emptied."
+files.and_more:
+  en-GB: "and %{n} more"
+files.trashed_many:
+  en-GB: "Moved %{count} songs to the Trash"
+files.trash_failed_some:
+  en-GB: "Couldn't move %{n} of %{count} to the Trash: %{error}"
 settings.added_missing:
   en-GB: "Not found"
 play_prompt.cancel:
@@ -2099,6 +2151,14 @@ song_menu.reset_plays:
   en-GB: "Reset play history (%{count} plays)"
 song_menu.reset_plays_one:
   en-GB: "Reset play history (1 play)"
+queue.added_mixed:
+  en-GB: "Added %{count} songs to the queue"
+song_menu.queue_songs:
+  en-GB: "Add %{count} songs to queue"
+song_menu.play_songs:
+  en-GB: "Clear queue and play %{count} songs"
+song_menu.edit_tags_many:
+  en-GB: "Edit tags of %{count} songs…"
 queue.added_songs:
   en-GB: "Added to queue: %{count} songs from %{album}"
 music.plays_forgotten:
@@ -2133,6 +2193,10 @@ tags.cancel:
   en-GB: "Cancel"
 tags.save:
   en-GB: "Save"
+tags.saved_many:
+  en-GB: "Saved the tags of %{count} songs"
+tags.multiple_values:
+  en-GB: "Multiple values"
 tags.saved:
   en-GB: "Tags saved: %{title}"
 playlists.music:
@@ -2265,6 +2329,10 @@ cd.preparing:
   en-GB: "Getting ready to import to %{folder}"
 cd.finding_offset:
   en-GB: "Measuring the drive's read offset (only the first time)"
+cd.finding_silence:
+  en-GB: "Looking for silent tracks (%{k} of %{count})"
+cd.silence:
+  en-GB: "[silence]"
 cd.rereading:
   en-GB: "Reading track %{n} again carefully (%{k} of %{count})"
 cd.accurate:

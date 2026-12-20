@@ -84,6 +84,8 @@ use super::video_card::{self, VideoCard};
 use super::video_details::{
     self, DetailsEditor, Field as DetailsField, ItemMenu, Target as DetailsTarget,
 };
+use super::a11y::RowClick;
+use super::file_actions;
 use super::video_menu::ChapterChoice;
 use super::video_menu::{self, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
@@ -316,6 +318,8 @@ pub struct PlayerView {
     _advanced_timer: Option<Task<()>>,
     /// "Reset all settings?" is being asked.
     reset_confirm: bool,
+    /// "Move to Trash…" asking first.
+    trash_confirm: Option<file_actions::TrashConfirm>,
     /// Where each settings slider is on screen (by id), set while drawing.
     slider_bounds: settings::SliderBounds,
     /// The settings slider being dragged.
@@ -532,6 +536,10 @@ pub struct PlayerView {
     os_search: Option<SearchState>,
     /// A song's right-click menu, while open.
     song_menu: Option<SongMenu>,
+    /// The songs selected on the Music tab (Ctrl- and Shift-click), and the
+    /// one a Shift-click's run starts from.
+    song_selected: music::Selected,
+    song_anchor: Option<PathBuf>,
     /// The right-click menu on an album's cover or an artist's picture.
     art_menu: Option<ArtMenu>,
     /// The "Edit tags" dialog, while open.
@@ -729,10 +737,14 @@ struct CdImportJob {
     format: bloom_media::cd::AudioFormat,
     /// The drive's read offset, if it's been found before.
     known_offset: Option<i32>,
+    /// What's done with silent tracks.
+    silent_tracks: crate::config::CdSilentTracks,
+    /// The title a run of silent tracks combined into one gets.
+    silence_title: String,
 }
 
 fn import_cd(
-    job: &CdImportJob,
+    job: &mut CdImportJob,
     tx: &async_channel::Sender<ImportEvent>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -744,6 +756,8 @@ fn import_cd(
         secure,
         format,
         known_offset,
+        silent_tracks,
+        silence_title,
     } = job;
     let (device, secure, format) = (device.as_path(), *secure, *format);
     use bloom_media::{accuraterip, cd};
@@ -764,8 +778,41 @@ fn import_cd(
             Err(e) => tracing::warn!(error = %e, "couldn't find the CD drive's read offset"),
         }
     }
+    // Each file's tracks (indexes): silent ones left out or combined.
+    let pieces = if *silent_tracks == crate::config::CdSilentTracks::Keep {
+        tracks.iter().map(|&i| i..i + 1).collect()
+    } else {
+        // Every track, not just those chosen: the tracks are numbered as
+        // the disc would be without its silence.
+        let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::FindingSilence));
+        let disc: Vec<cd::CdTrack> = plan.rips.iter().map(|r| r.track).collect();
+        let silent = cd::silent_tracks(
+            device,
+            &disc,
+            &mut |j, f| {
+                let _ = tx.send_blocking(ImportEvent::Progress(j, f));
+            },
+            cancel,
+        )?;
+        let all: Vec<usize> = (0..disc.len()).collect();
+        plan.renumber(&audio_cd::pieces(&all, &silent, *silent_tracks));
+        let pieces = audio_cd::pieces(tracks, &silent, *silent_tracks);
+        let quiet: Vec<usize> = tracks.iter().copied().filter(|&i| silent[i]).collect();
+        if !quiet.is_empty() {
+            tracing::info!(tracks = ?quiet, mode = ?silent_tracks, "silent CD tracks");
+        }
+        pieces
+    };
+    for run in pieces.iter().filter(|r| r.len() > 1) {
+        plan.combine(run.clone(), silence_title);
+    }
+    let plan = &*plan;
+    let firsts: Vec<usize> = pieces.iter().map(|r| r.start).collect();
+    let _ = tx.send_blocking(ImportEvent::Planned(firsts.clone()));
+    let combined = |i: usize| pieces.iter().any(|r| r.start == i && r.len() > 1);
     let check = |i: usize, sums| {
-        if pressings.is_empty() {
+        // A combined run's checksum is nobody else's.
+        if pressings.is_empty() || combined(i) {
             TrackCheck::Unchecked
         } else {
             accuraterip::confidence(&pressings, i, sums)
@@ -781,7 +828,7 @@ fn import_cd(
     let offset = offset.unwrap_or(0);
     let _ = tx.send_blocking(ImportEvent::Phase(ImportPhase::Ripping));
     let mut mismatched = Vec::new();
-    let rips: Vec<cd::Rip> = tracks.iter().map(|&i| plan.rips[i].clone()).collect();
+    let rips: Vec<cd::Rip> = firsts.iter().map(|&i| plan.rips[i].clone()).collect();
     cd::rip(
         device,
         cd::RipOptions {
@@ -794,7 +841,7 @@ fn import_cd(
             let _ = tx.send_blocking(ImportEvent::Progress(j, f));
         },
         &mut |j, sums| {
-            let i = tracks[j];
+            let i = firsts[j];
             let checked = check(i, sums);
             if checked == TrackCheck::Mismatch {
                 mismatched.push(i);
@@ -871,6 +918,7 @@ impl PlayerView {
         let library = Library::start(
             config.audio.roots(),
             config.audio.hidden_extensions.clone(),
+            config.audio.hidden_files.clone(),
             config.audio.download_art,
             library_tx,
         );
@@ -987,6 +1035,7 @@ impl PlayerView {
             advanced_animation: None,
             _advanced_timer: None,
             reset_confirm: false,
+            trash_confirm: None,
             slider_bounds: Default::default(),
             slider_drag: None,
             open_select: None,
@@ -1109,6 +1158,8 @@ impl PlayerView {
             secondary: None,
             os_search: None,
             song_menu: None,
+            song_selected: Default::default(),
+            song_anchor: None,
             art_menu: None,
             tag_editor: None,
             blocked: UoMask::NONE,
@@ -2094,14 +2145,123 @@ impl PlayerView {
         }
     }
 
-    /// A song was right-clicked: its menu, at `at`.
+    /// A song was clicked: a click selects just it, Ctrl toggles it in the
+    /// selection, Shift selects the run from the last clicked (adding to
+    /// the selection with Ctrl); a double-click (or Enter) plays it.
+    pub(super) fn click_song(&mut self, choice: SongChoice, click: RowClick, cx: &mut Context<Self>) {
+        let path = choice.track.path.clone();
+        let modifiers = match click {
+            RowClick::Select(modifiers) => modifiers,
+            RowClick::Activate => {
+                self.song_anchor = Some(path);
+                self.choose_song(choice, cx);
+                cx.notify();
+                return;
+            }
+            RowClick::Nothing => return,
+        };
+        if modifiers.shift {
+            let shown: Vec<PathBuf> = self
+                .shown_songs()
+                .into_iter()
+                .map(|s| s.track.path)
+                .collect();
+            let anchor = self.song_anchor.clone().unwrap_or_else(|| path.clone());
+            let ends = (
+                shown.iter().position(|p| *p == anchor),
+                shown.iter().position(|p| *p == path),
+            );
+            let selected = Arc::make_mut(&mut self.song_selected);
+            if !modifiers.control {
+                selected.clear();
+            }
+            match ends {
+                (Some(a), Some(b)) => selected.extend(shown[a.min(b)..=a.max(b)].iter().cloned()),
+                _ => {
+                    selected.insert(path.clone());
+                }
+            }
+            if self.song_anchor.is_none() {
+                self.song_anchor = Some(path);
+            }
+        } else if modifiers.control {
+            let selected = Arc::make_mut(&mut self.song_selected);
+            if !selected.remove(&path) {
+                selected.insert(path.clone());
+            }
+            self.song_anchor = Some(path);
+        } else {
+            self.song_selected = Arc::new([path.clone()].into());
+            self.song_anchor = Some(path);
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+A on the Music tab: every song shown.
+    pub(super) fn select_all_songs(&mut self, cx: &mut Context<Self>) {
+        let all = self.shown_songs().into_iter().map(|s| s.track.path).collect();
+        self.song_selected = Arc::new(all);
+        cx.notify();
+    }
+
+    pub(super) fn clear_song_selection(&mut self, cx: &mut Context<Self>) {
+        self.song_selected = Default::default();
+        self.song_anchor = None;
+        cx.notify();
+    }
+
+    /// The songs the Music tab shows, in order: an artist's page's, album
+    /// by album, or the Songs view's (none in the other views).
+    fn shown_songs(&mut self) -> Vec<SongChoice> {
+        let artist = self
+            .music_nav
+            .artist
+            .as_ref()
+            .map(|(key, _)| key.clone())
+            .filter(|key| self.music.artists.iter().any(|a| &a.key == key));
+        if let Some(artist) = artist {
+            return music::artist_albums(&self.music, &artist)
+                .into_iter()
+                .flat_map(|album| {
+                    album.track_list.iter().map(move |t| SongChoice {
+                        track: t.clone(),
+                        artist: album.artist.clone(),
+                        album: album.title.clone(),
+                        cover: album.cover.clone(),
+                        album_key: Some(album.key.clone()),
+                        from_album: false,
+                    })
+                })
+                .collect();
+        }
+        if self.config.music.view != MusicView::Songs {
+            return Vec::new();
+        }
+        let (songs, order) = (self.music_songs(), self.music_order());
+        self.song_choices(order.iter().map(|&i| songs[i]))
+    }
+
+    /// A song was right-clicked: its menu, at `at`; the menu for every
+    /// song selected if it's one of them, else just for it.
     pub(super) fn open_song_menu(
         &mut self,
         song: SongChoice,
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.song_menu = Some(SongMenu { at, song });
+        let path = &song.track.path;
+        let songs = if self.song_selected.contains(path) && self.song_selected.len() > 1 {
+            let selected = self.song_selected.clone();
+            self.shown_songs()
+                .into_iter()
+                .filter(|s| selected.contains(&s.track.path))
+                .collect()
+        } else {
+            self.song_selected = Default::default();
+            self.song_anchor = Some(path.clone());
+            Vec::new()
+        };
+        self.song_menu = Some(SongMenu { at, song, songs });
         self.video_menu = None;
         self.quick_menu = None;
         cx.notify();
@@ -2237,9 +2397,13 @@ impl PlayerView {
             self.play_track(first, cx);
         }
         let songs: Vec<SongChoice> = songs.collect();
+        let one_album = songs.windows(2).all(|w| w[0].album_key == w[1].album_key);
         match songs.as_slice() {
             [] => {}
             [song] => self.show_notice(t!("queue.added", title = song.track.title), cx),
+            _ if !one_album => {
+                self.show_notice(t!("queue.added_mixed", count = songs.len()), cx)
+            }
             [first, ..] => self.show_notice(
                 t!(
                     "queue.added_songs",
@@ -2285,38 +2449,69 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_tag_editor_many(vec![song], window, cx);
+    }
+
+    /// "Edit tags of N songs…" (or "Edit tags…" for one): the dialog opens
+    /// at once and fills in once every file's tags are read (off the UI
+    /// thread).
+    pub(super) fn open_tag_editor_many(
+        &mut self,
+        songs: Vec<SongChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if songs.is_empty() {
+            return;
+        }
         let focus: [FocusHandle; Field::ALL.len()] = std::array::from_fn(|_| cx.focus_handle());
-        window.focus(&focus[0], cx);
-        let path = song.track.path.clone();
-        self.tag_editor = Some(TagEditor {
-            path: path.clone(),
-            title: song.track.title.clone(),
+        let paths: Vec<PathBuf> = songs.iter().map(|s| s.track.path.clone()).collect();
+        let title = match songs.as_slice() {
+            [one] => one.track.title.clone(),
+            many => t!("files.n_songs", count = many.len()).into_owned(),
+        };
+        let editor = TagEditor {
+            paths: paths.clone(),
+            title,
             before: None,
             values: Tags::default(),
+            mixed: Default::default(),
+            touched: Default::default(),
             focus,
             fields: Default::default(),
             status: TagStatus::Reading,
-        });
+        };
+        if let Some(&first) = editor.shown().first() {
+            window.focus(&editor.focus[first], cx);
+        }
+        self.tag_editor = Some(editor);
         cx.notify();
         let reading = cx.background_executor().spawn({
-            let path = path.clone();
-            async move { tags::read(&path) }
+            let paths = paths.clone();
+            async move {
+                paths
+                    .iter()
+                    .map(|p| tags::read(p).map_err(|e| (p.clone(), e)))
+                    .collect::<Result<Vec<Tags>, _>>()
+            }
         });
         cx.spawn(async move |this, cx| {
             let read = reading.await;
             let _ = this.update(cx, |view, cx| {
-                // Still open, for the same file.
-                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.path == path) else {
+                // Still open, for the same files.
+                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.paths == paths) else {
                     return;
                 };
                 match read {
-                    Ok(tags) => {
-                        editor.values = tags.clone();
-                        editor.before = Some(tags);
-                        editor.status = TagStatus::Ready;
-                    }
-                    Err(e) => {
+                    Ok(tags) => editor.read(tags),
+                    Err((path, e)) => {
                         tracing::warn!(error = %e, file = %path.display(), "can't read tags");
+                        let e = if paths.len() > 1 {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            format!("{name}: {e}")
+                        } else {
+                            e
+                        };
                         editor.status = TagStatus::CantRead(e);
                     }
                 }
@@ -2386,11 +2581,13 @@ impl PlayerView {
             return;
         };
         if ev.keystroke.key == "tab" {
-            let n = Field::ALL.len();
+            let shown = editor.shown();
+            let n = shown.len();
+            let at = shown.iter().position(|&s| s == i).unwrap_or(0);
             let next = if ev.keystroke.modifiers.shift {
-                (i + n - 1) % n
+                shown[(at + n - 1) % n]
             } else {
-                (i + 1) % n
+                shown[(at + 1) % n]
             };
             window.focus(&editor.focus[next], cx);
             editor.fields[next].select_all(editor.values.get(Field::ALL[next]));
@@ -2412,6 +2609,7 @@ impl PlayerView {
                     if field.numeric() {
                         value.retain(|c| c.is_ascii_digit());
                     }
+                    editor.touched[i] = true;
                 }
                 Edit::Moved => {}
                 Edit::Ignored => return,
@@ -2421,44 +2619,55 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// Write the edited tags to the file, off the UI thread; the dialog
-    /// closes once they're saved.
+    /// Write the edited fields to each file, off the UI thread; the dialog
+    /// closes once they're saved. Stops at the first file that can't be
+    /// written (those before it keep their new tags).
     pub(super) fn save_tags(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.tag_editor.as_mut().filter(|e| e.can_save()) else {
             return;
         };
-        let Some(before) = editor.before.clone() else {
-            return;
-        };
-        if before == editor.values {
+        let Some(changes) = editor.changes() else {
             self.close_tag_editor(cx);
             return;
-        }
+        };
         editor.status = TagStatus::Saving;
-        let (path, after) = (editor.path.clone(), editor.values.clone());
-        let saving = cx.background_executor().spawn({
-            let path = path.clone();
-            let after = after.clone();
-            async move { tags::write(&path, &before, &after) }
+        let paths = editor.paths.clone();
+        let many = editor.many();
+        let written = changes.len();
+        // One song's new title, for the notice.
+        let new_title = changes
+            .first()
+            .map(|(_, _, after)| after.title.trim().to_string())
+            .unwrap_or_default();
+        let saving = cx.background_executor().spawn(async move {
+            for (path, before, after) in &changes {
+                tags::write(path, before, after).map_err(|e| (path.clone(), e))?;
+            }
+            Ok::<(), (PathBuf, TagError)>(())
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let saved = saving.await;
             let _ = this.update(cx, |view, cx| {
-                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.path == path) else {
+                let Some(editor) = view.tag_editor.as_mut().filter(|e| e.paths == paths) else {
                     return;
                 };
                 match saved {
                     Ok(()) => {
-                        let title = if after.title.trim().is_empty() {
-                            editor.title.clone()
+                        let notice = if many {
+                            t!("tags.saved_many", count = written)
                         } else {
-                            after.title.trim().to_string()
+                            let title = if new_title.is_empty() {
+                                editor.title.clone()
+                            } else {
+                                new_title
+                            };
+                            t!("tags.saved", title = title)
                         };
                         view.close_tag_editor(cx);
-                        view.show_notice(t!("tags.saved", title = title), cx);
+                        view.show_notice(notice, cx);
                     }
-                    Err(e) => {
+                    Err((path, e)) => {
                         let message = match e {
                             TagError::NotANumber(field) => t!(
                                 "tags.not_a_number",
@@ -2467,6 +2676,13 @@ impl PlayerView {
                             .into_owned(),
                             TagError::File(e) => {
                                 tracing::warn!(error = %e, file = %path.display(), "can't save tags");
+                                let e = if many {
+                                    let name =
+                                        path.file_name().unwrap_or_default().to_string_lossy();
+                                    format!("{name}: {e}")
+                                } else {
+                                    e
+                                };
                                 t!("tags.cant_save", error = e).into_owned()
                             }
                         };
@@ -3574,6 +3790,7 @@ impl PlayerView {
             songs: self.music_songs(),
             playing: self.song_path().map(Path::to_path_buf),
             menu_for: self.song_menu_path().map(Path::to_path_buf),
+            selected: self.song_selected.clone(),
             status: self.library_status,
             no_folders: self.config.audio.roots().is_empty(),
             sort_open: self.open_select == Some(music::MUSIC_SORT),
@@ -3597,6 +3814,7 @@ impl PlayerView {
                         &self.music_nav,
                         self.song_path(),
                         self.song_menu_path(),
+                        &self.song_selected,
                         &self.play_stats,
                         cx,
                     ))
@@ -5560,6 +5778,7 @@ impl PlayerView {
         let updates = crate::videos::start(
             video.roots(),
             video.hidden_extensions.clone(),
+            video.hidden_files.clone(),
             client,
             self.video_overrides.clone(),
         );
@@ -5721,11 +5940,16 @@ impl PlayerView {
                 .map(playlist_ui::show_items)
                 .unwrap_or_default(),
         };
+        let file = match &target {
+            DetailsTarget::Film(path) => Some(path.clone()),
+            DetailsTarget::Show(_) => None,
+        };
         self.video_item_menu = Some(ItemMenu {
             at,
             target: Some(target),
             name,
             videos,
+            file,
         });
         self.video_menu = None;
         self.quick_menu = None;
@@ -5753,6 +5977,7 @@ impl PlayerView {
             target: None,
             name: episode.title.clone(),
             videos: vec![episode],
+            file: Some(path),
         });
         self.video_menu = None;
         self.quick_menu = None;
@@ -7846,6 +8071,7 @@ impl PlayerView {
             || self.quick_menu.is_some()
             || self.about_open
             || self.reset_confirm
+            || self.trash_confirm.is_some()
             || self.resume_prompt.is_some()
             || self.insert_prompt.is_some()
             || self.play_prompt.is_some()
@@ -7871,6 +8097,8 @@ impl PlayerView {
             self.close_shortcut_editor(cx);
         } else if self.reset_confirm {
             self.cancel_reset_settings(cx);
+        } else if self.trash_confirm.is_some() {
+            self.cancel_trash_file(cx);
         } else if self.add_key.is_some() {
             self.close_add_key(cx);
         } else if self.playlist_name.is_some() {
@@ -7919,6 +8147,8 @@ impl PlayerView {
             self.close_quick_menu(cx);
         } else if self.settings.is_some() {
             self.close_settings(cx);
+        } else if !self.song_selected.is_empty() {
+            self.clear_song_selection(cx);
         } else {
             return false;
         }
@@ -9289,14 +9519,20 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// A CD track clicked: Ctrl toggles it in the selection, Shift selects
-    /// the run from the last clicked; a plain click plays from it.
-    pub(super) fn click_cd_track(
-        &mut self,
-        i: usize,
-        modifiers: gpui::Modifiers,
-        cx: &mut Context<Self>,
-    ) {
+    /// A CD track clicked: a click selects just it, Ctrl toggles it in the
+    /// selection, Shift selects the run from the last clicked; a
+    /// double-click (or Enter) plays the disc from it.
+    pub(super) fn click_cd_track(&mut self, i: usize, click: RowClick, cx: &mut Context<Self>) {
+        let modifiers = match click {
+            RowClick::Select(modifiers) => modifiers,
+            RowClick::Activate => {
+                self.cd_anchor = Some(i);
+                self.play_cd(i, cx);
+                cx.notify();
+                return;
+            }
+            RowClick::Nothing => return,
+        };
         if modifiers.shift {
             let from = self.cd_anchor.unwrap_or(i);
             if !modifiers.control {
@@ -9309,9 +9545,8 @@ impl PlayerView {
             }
             self.cd_anchor = Some(i);
         } else {
-            self.cd_selected.clear();
+            self.cd_selected = BTreeSet::from([i]);
             self.cd_anchor = Some(i);
-            self.play_cd(i, cx);
         }
         cx.notify();
     }
@@ -9422,6 +9657,7 @@ impl PlayerView {
             fraction: 0.,
             tracks: indexes.len(),
             tracks_on_disc,
+            whole: indexes.len() == tracks_on_disc,
             cancel: cancel.clone(),
         });
         // The drive's wanted for importing: no more measuring.
@@ -9434,12 +9670,15 @@ impl PlayerView {
             secure,
             format,
             known_offset,
+            silent_tracks: self.config.audio.cd_silent_tracks,
+            silence_title: t!("cd.silence").into_owned(),
         };
         let (tx, rx) = async_channel::unbounded();
         let spawned = std::thread::Builder::new()
             .name("bloom-cd-import".into())
             .spawn(move || {
-                let result = import_cd(&job, &tx, &cancel);
+                let mut job = job;
+                let result = import_cd(&mut job, &tx, &cancel);
                 if result.is_ok() {
                     job.plan.place_cover();
                 }
@@ -9498,6 +9737,12 @@ impl PlayerView {
                     *slot = Some(check);
                 }
             }
+            ImportEvent::Planned(firsts) => {
+                if let Some(import) = &mut self.cd_import {
+                    import.tracks = firsts.len();
+                    import.indexes = firsts;
+                }
+            }
             ImportEvent::Offset(offset) => {
                 tracing::info!(drive, offset, "found the CD drive's read offset");
                 if let Some(drive) = drive {
@@ -9527,7 +9772,7 @@ impl PlayerView {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let some = import.indexes.len() < import.tracks_on_disc;
+                        let some = !import.whole;
                         let count = checks.len();
                         let mismatched = checks
                             .iter()
@@ -10489,6 +10734,161 @@ impl PlayerView {
     }
 
     /// Settings → Library → Manually added → Remove.
+    /// "Hide from library": leave `path` out of the music or video library
+    /// (Settings → Library lists it, to show it again).
+    pub(super) fn hide_file(&mut self, media: Media, path: PathBuf, cx: &mut Context<Self>) {
+        self.hide_files(media, vec![path], cx);
+    }
+
+    /// "Hide from library" for several at once.
+    pub(super) fn hide_files(&mut self, media: Media, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let count = paths.len();
+        let hidden = self.hidden_files(media);
+        hidden.extend(paths);
+        hidden.sort();
+        hidden.dedup();
+        self.save_settings();
+        self.apply_hidden_files(media, cx);
+        self.clear_song_selection(cx);
+        let notice = if count == 1 {
+            t!("files.hidden")
+        } else {
+            t!("files.hidden_many", count = count)
+        };
+        self.show_notice(notice, cx);
+    }
+
+    /// Settings → Library → "Hidden" → Show: put the `index`th hidden file
+    /// back in the library.
+    pub(super) fn unhide_file(&mut self, media: Media, index: usize, cx: &mut Context<Self>) {
+        let hidden = self.hidden_files(media);
+        if index >= hidden.len() {
+            return;
+        }
+        hidden.remove(index);
+        self.save_settings();
+        self.apply_hidden_files(media, cx);
+        cx.notify();
+    }
+
+    fn hidden_files(&mut self, media: Media) -> &mut Vec<PathBuf> {
+        match media {
+            Media::Video => &mut self.config.video.hidden_files,
+            Media::Audio => &mut self.config.audio.hidden_files,
+        }
+    }
+
+    fn apply_hidden_files(&mut self, media: Media, cx: &mut Context<Self>) {
+        match media {
+            Media::Audio => self
+                .library
+                .set_hidden_files(self.config.audio.hidden_files.clone()),
+            Media::Video => self.scan_videos(cx),
+        }
+    }
+
+    /// "Move to Trash…": ask first.
+    pub(super) fn ask_trash_file(
+        &mut self,
+        media: Media,
+        path: PathBuf,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.trash_confirm = Some(file_actions::TrashConfirm {
+            paths: vec![path],
+            name,
+            media,
+        });
+        cx.notify();
+    }
+
+    /// "Move to Trash…" for several at once: ask first.
+    pub(super) fn ask_trash_files(&mut self, media: Media, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let name = t!("files.n_songs", count = paths.len()).into_owned();
+        self.trash_confirm = Some(file_actions::TrashConfirm { paths, name, media });
+        cx.notify();
+    }
+
+    pub(super) fn cancel_trash_file(&mut self, cx: &mut Context<Self>) {
+        self.trash_confirm = None;
+        cx.notify();
+    }
+
+    /// Move the file asked about to the Trash (off the UI thread), then
+    /// take it out of the library.
+    pub(super) fn trash_file(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.trash_confirm.take() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let paths = confirm.paths.clone();
+            let results = cx
+                .background_spawn(async move {
+                    paths
+                        .iter()
+                        .map(|p| crate::file_trash::move_to_trash(p))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let mut error = None;
+                let mut gone = Vec::new();
+                for (path, result) in confirm.paths.iter().zip(results) {
+                    match result {
+                        Ok(()) => {
+                            tracing::info!(path = %path.display(), "moved to the Trash");
+                            gone.push(path.clone());
+                        }
+                        Err(e) => {
+                            tracing::warn!(path = %path.display(), error = %e, "can't move to the Trash");
+                            error.get_or_insert(e);
+                        }
+                    }
+                }
+                view.forget_trashed(confirm.media, &gone, cx);
+                view.clear_song_selection(cx);
+                let total = confirm.paths.len();
+                let notice = match error {
+                    None if total == 1 => t!("files.trashed", name = confirm.name),
+                    None => t!("files.trashed_many", count = total),
+                    Some(e) if total == 1 => t!("files.trash_failed", error = e),
+                    Some(e) => t!(
+                        "files.trash_failed_some",
+                        n = total - gone.len(),
+                        count = total,
+                        error = e
+                    ),
+                };
+                view.show_notice(notice, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `path` has gone to the Trash: out of the library (the music
+    /// library's watcher sees it go from its folders; not what was added
+    /// by hand) and of the lists of what's hidden and added.
+    fn forget_trashed(&mut self, media: Media, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let (hidden, added) = match media {
+            Media::Video => (&mut self.config.video.hidden_files, &mut self.config.video.added),
+            Media::Audio => (&mut self.config.audio.hidden_files, &mut self.config.audio.added),
+        };
+        hidden.retain(|p| !paths.contains(p));
+        let was_added = added.iter().any(|p| paths.contains(p));
+        added.retain(|p| !paths.contains(p));
+        self.save_settings();
+        match media {
+            Media::Audio if was_added => self.library.set_folders(self.config.audio.roots()),
+            Media::Audio => {}
+            Media::Video => self.scan_videos(cx),
+        }
+    }
+
     pub(super) fn remove_added(&mut self, media: Media, index: usize, cx: &mut Context<Self>) {
         let added = match media {
             Media::Video => &mut self.config.video.added,
@@ -12090,6 +12490,18 @@ impl Render for PlayerView {
                     }
                 }),
             )
+            // Shift+F10 or the Menu key while a film plays: its menu, in
+            // the middle of the window.
+            .on_key_down(cx.listener(|view, ev: &gpui::KeyDownEvent, window, cx| {
+                if super::a11y::is_menu_key(&ev.keystroke)
+                    && view.source.is_some()
+                    && !view.overlay_open()
+                {
+                    let size = window.viewport_size();
+                    view.open_video_menu(gpui::point(size.width / 2., size.height / 2.), cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -12165,6 +12577,9 @@ impl Render for PlayerView {
                 ))
             })
             .when(self.reset_confirm, |d| d.child(settings::reset_dialog(cx)))
+            .when_some(self.trash_confirm.as_ref(), |d, confirm| {
+                d.child(file_actions::trash_dialog(confirm, cx))
+            })
             .when(self.cd_folder_dialog, |d| {
                 d.child(audio_cd_ui::folder_dialog(
                     &self.config.audio.roots(),

@@ -16,7 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::PlayerView;
-use super::a11y::Accessible;
+use super::a11y::{Accessible, with_menu_key};
 use super::image_cache::cached_img;
 use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
@@ -710,6 +710,10 @@ fn film_item(
             view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
         })
     };
+    let menu_key = {
+        let (target, name) = (Target::Film(film.path.clone()), name.clone());
+        item_menu_key(player, target, name)
+    };
     let item = match layout {
         MusicLayout::Grid => tile(
             ("videos-film", i),
@@ -756,11 +760,25 @@ fn film_item(
             .into_any_element()
         }
     };
-    div()
+    let wrapper = div()
         .when(layout == MusicLayout::List, |d| d.flex_1().min_w(px(0.)))
         .on_mouse_down(MouseButton::Right, menu)
-        .child(item)
-        .into_any_element()
+        .child(item);
+    with_menu_key(wrapper, menu_key).into_any_element()
+}
+
+/// Shift+F10 or the Menu key on a film or show: its menu, at the point
+/// given.
+fn item_menu_key(
+    player: &WeakEntity<PlayerView>,
+    target: Target,
+    name: String,
+) -> impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static {
+    let player = player.clone();
+    move |at, _, cx| {
+        let (target, name) = (target.clone(), name.clone());
+        let _ = player.update(cx, |view, cx| view.open_video_item_menu(target, name, at, cx));
+    }
 }
 
 /// "3 seasons", or "12 episodes" for a show with one season.
@@ -804,6 +822,11 @@ fn show_item(
             view.open_video_item_menu(target.clone(), name.clone(), ev.position, cx);
         })
     };
+    let menu_key = item_menu_key(
+        player,
+        Target::Show(show.override_key.clone()),
+        show.name.clone(),
+    );
     let item = match layout {
         MusicLayout::Grid => tile(
             ("videos-show", i),
@@ -842,11 +865,11 @@ fn show_item(
         .tooltip_show_delay(video_card::DELAY)
         .into_any_element(),
     };
-    div()
+    let wrapper = div()
         .when(layout == MusicLayout::List, |d| d.flex_1().min_w(px(0.)))
         .on_mouse_down(MouseButton::Right, menu)
-        .child(item)
-        .into_any_element()
+        .child(item);
+    with_menu_key(wrapper, menu_key).into_any_element()
 }
 
 fn season_name(number: u32) -> SharedString {
@@ -1080,13 +1103,20 @@ fn episode_row(
             let path = path.clone();
             cx.listener(move |view, _, _, cx| view.play_video_file(path.clone(), resume, cx))
         })
-        .on_mouse_down(
-            MouseButton::Right,
+        .on_mouse_down(MouseButton::Right, {
+            let path = path.clone();
             cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 view.open_episode_menu(path.clone(), ev.position, cx);
-            }),
-        )
+            })
+        })
+        .map(|d| {
+            let player = cx.entity().downgrade();
+            with_menu_key(d, move |at, _, cx| {
+                let path = path.clone();
+                let _ = player.update(cx, |view, cx| view.open_episode_menu(path, at, cx));
+            })
+        })
         .into_any_element()
 }
 

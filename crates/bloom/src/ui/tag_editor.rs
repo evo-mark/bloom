@@ -1,6 +1,11 @@
 //! "Edit tags" (on a song's right-click menu): its title, artists, album,
 //! track and disc numbers and year, written back to the file. The library
 //! sees the file change and reads it again.
+//!
+//! For several songs at once (the selected songs' menu) the same dialog
+//! leaves out the title and track number; a field the songs differ in
+//! shows "Multiple values", and only the fields edited are written to each
+//! file.
 
 use std::path::PathBuf;
 
@@ -18,13 +23,19 @@ use super::theme::colors;
 use crate::tags::{Field, Tags};
 
 pub(super) struct TagEditor {
-    pub path: PathBuf,
+    /// The songs' files (one, or several edited together).
+    pub paths: Vec<PathBuf>,
     /// What the menu called the song (until the tags are read).
     pub title: String,
-    /// The tags as read: `None` until they have been.
-    pub before: Option<Tags>,
-    /// The fields as edited.
+    /// Each file's tags as read: `None` until they have been.
+    pub before: Option<Vec<Tags>>,
+    /// The fields as edited (as read, those the songs share).
     pub values: Tags,
+    /// Fields the songs differ in, in [`Field::ALL`] order.
+    pub mixed: [bool; Field::ALL.len()],
+    /// Fields that have been edited, in [`Field::ALL`] order: only these
+    /// are written.
+    pub touched: [bool; Field::ALL.len()],
     /// Each field's focus, in [`Field::ALL`] order.
     pub focus: [FocusHandle; Field::ALL.len()],
     /// Each field's cursor and selection, in [`Field::ALL`] order.
@@ -47,7 +58,75 @@ impl TagEditor {
     pub fn can_save(&self) -> bool {
         self.before.is_some() && matches!(self.status, Status::Ready | Status::Error(_))
     }
+
+    /// Several songs are edited together.
+    pub fn many(&self) -> bool {
+        self.paths.len() > 1
+    }
+
+    /// The fields shown (indexes into [`Field::ALL`]): all for one song;
+    /// for several, not the title and track number, which are each
+    /// song's own.
+    pub fn shown(&self) -> Vec<usize> {
+        let many = self.many();
+        (0..Field::ALL.len())
+            .filter(|&i| !many || !matches!(Field::ALL[i], Field::Title | Field::Track))
+            .collect()
+    }
+
+    /// The tags just read: the fields shown are those the songs share
+    /// (empty, and marked mixed, where they differ).
+    pub fn read(&mut self, tags: Vec<Tags>) {
+        (self.values, self.mixed) = shared(&tags);
+        self.before = Some(tags);
+        self.status = Status::Ready;
+    }
+
+    /// What's written to each file (with its tags as read): the fields
+    /// edited, the rest as they were. `None` if nothing's changed.
+    pub fn changes(&self) -> Option<Vec<(PathBuf, Tags, Tags)>> {
+        let before = self.before.as_ref()?;
+        changes(&self.paths, before, &self.values, &self.touched)
+    }
 }
+
+/// The fields `tags` share (empty where they differ), and which differ.
+fn shared(tags: &[Tags]) -> (Tags, [bool; Field::ALL.len()]) {
+    let mut values = tags.first().cloned().unwrap_or_default();
+    let mut mixed = [false; Field::ALL.len()];
+    for (i, field) in Field::ALL.into_iter().enumerate() {
+        mixed[i] = tags.iter().any(|t| t.get(field) != values.get(field));
+        if mixed[i] {
+            values.get_mut(field).clear();
+        }
+    }
+    (values, mixed)
+}
+
+/// Each of `paths` whose tags change, with its tags `before` and after:
+/// the `touched` fields set to `values`. `None` if none change.
+fn changes(
+    paths: &[PathBuf],
+    before: &[Tags],
+    values: &Tags,
+    touched: &[bool; Field::ALL.len()],
+) -> Option<Vec<(PathBuf, Tags, Tags)>> {
+    let changes: Vec<(PathBuf, Tags, Tags)> = paths
+        .iter()
+        .zip(before)
+        .filter_map(|(path, before)| {
+            let mut after = before.clone();
+            for (i, field) in Field::ALL.into_iter().enumerate() {
+                if touched[i] {
+                    *after.get_mut(field) = values.get(field).to_string();
+                }
+            }
+            (after != *before).then(|| (path.clone(), before.clone(), after))
+        })
+        .collect();
+    (!changes.is_empty()).then_some(changes)
+}
+
 
 pub(super) fn field_label(field: Field) -> SharedString {
     match field {
@@ -73,6 +152,8 @@ pub(super) fn dialog(
         let f = Field::ALL[i];
         let on = focused == Some(i);
         let value = editor.values.get(f).to_string();
+        // The songs differ here, and it hasn't been edited.
+        let mixed = editor.mixed[i] && !editor.touched[i] && value.is_empty() && !on;
         let input = div()
             .id(("tag-field", i))
             .key_context("TextInput")
@@ -115,7 +196,19 @@ pub(super) fn dialog(
             .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
                 view.tag_editor_key(i, ev, window, cx)
             }))
-            .child(editor.fields[i].element(&value, on && ready));
+            .map(|d| {
+                if mixed {
+                    d.child(
+                        div()
+                            .truncate()
+                            .italic()
+                            .text_color(colors().faint)
+                            .child(t!("tags.multiple_values")),
+                    )
+                } else {
+                    d.child(editor.fields[i].element(&value, on && ready))
+                }
+            });
         div()
             .flex()
             .flex_col()
@@ -134,7 +227,8 @@ pub(super) fn dialog(
     // side by side.
     let mut text_fields = Vec::new();
     let mut number_fields = Vec::new();
-    for (i, f) in Field::ALL.into_iter().enumerate() {
+    for i in editor.shown() {
+        let f = Field::ALL[i];
         if f.numeric() {
             number_fields.push(field(i, cx).flex_1());
         } else {
@@ -150,11 +244,13 @@ pub(super) fn dialog(
         Status::Ready => None,
     };
     let can_save = editor.can_save();
-    let file_name = editor
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let file_name = match editor.paths.as_slice() {
+        [one] => one
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        many => t!("files.n_songs", count = many.len()).into_owned(),
+    };
 
     let buttons = div()
         .flex()
@@ -249,4 +345,51 @@ pub(super) fn dialog(
             .child(div().flex().gap_3().children(number_fields))
             .child(buttons),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(title: &str, album: &str, year: &str) -> Tags {
+        Tags {
+            title: title.into(),
+            artist: "A".into(),
+            album: album.into(),
+            year: year.into(),
+            ..Tags::default()
+        }
+    }
+
+    #[test]
+    fn shows_what_songs_share() {
+        let tags = [song("One", "X", "1999"), song("Two", "X", "2001")];
+        let (values, mixed) = shared(&tags);
+        assert_eq!((values.artist.as_str(), values.album.as_str()), ("A", "X"));
+        assert_eq!(values.year, "");
+        let at = |f: Field| Field::ALL.iter().position(|&g| g == f).unwrap();
+        assert!(mixed[at(Field::Year)] && mixed[at(Field::Title)]);
+        assert!(!mixed[at(Field::Album)]);
+    }
+
+    #[test]
+    fn writes_only_what_was_edited() {
+        let paths = [PathBuf::from("/1.flac"), PathBuf::from("/2.flac")];
+        let before = [song("One", "X", "1999"), song("Two", "Y", "2001")];
+        let (mut values, _) = shared(&before);
+        let mut touched = [false; Field::ALL.len()];
+        assert!(changes(&paths, &before, &values, &touched).is_none());
+        let album = Field::ALL.iter().position(|&f| f == Field::Album).unwrap();
+        values.album = "Z".into();
+        touched[album] = true;
+        let out = changes(&paths, &before, &values, &touched).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].2, song("One", "Z", "1999"), "title and year kept");
+        assert_eq!(out[1].2, song("Two", "Z", "2001"));
+        // Set to what one already has: only the other changes.
+        values.album = "X".into();
+        let out = changes(&paths, &before, &values, &touched).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, paths[1]);
+    }
 }

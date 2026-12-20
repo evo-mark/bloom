@@ -625,13 +625,15 @@ fn build(files: &[FoundFile], cache: Option<&InfoCache>, overrides: &Overrides) 
     library
 }
 
-/// Scan `folders` on a thread of its own. The receiver gets the library
+/// Scan `folders` on a thread of its own, leaving out the `hidden` file
+/// types and `hidden_files`. The receiver gets the library
 /// as soon as it's found, with what's already known; then, with `client`
 /// (downloading information is on), again as TheTVDB fills in what isn't.
 /// Dropping the receiver stops it.
 pub fn start(
     folders: Vec<PathBuf>,
     hidden: Vec<String>,
+    hidden_files: Vec<PathBuf>,
     client: Option<Client>,
     overrides: Overrides,
 ) -> async_channel::Receiver<Arc<Library>> {
@@ -640,6 +642,7 @@ pub fn start(
         .name("video-library".into())
         .spawn(move || {
             let mut files = scan(&folders, &hidden);
+            files.retain(|f| !hidden_files.contains(&f.path));
             let pins = apply_overrides(&mut files, &overrides);
             let mut cache = InfoCache::open();
             if let Some(cache) = cache.as_mut() {
@@ -1013,6 +1016,7 @@ mod tests {
         }
         let updates = start(
             vec![dir.clone()],
+            Vec::new(),
             Vec::new(),
             Some(Client::new(key)),
             Overrides::default(),
