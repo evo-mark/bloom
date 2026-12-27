@@ -120,6 +120,10 @@ pub(crate) enum Transfer {
     Pq,
     /// ARIB STD-B67 hybrid log-gamma.
     Hlg,
+    /// Dolby Vision without an HDR10 base layer (profile 5, as streaming
+    /// services use): IPTPQc2, not YCbCr, readable only with its metadata.
+    /// Shown as anything else it turns green and purple.
+    DolbyVision,
 }
 
 /// The frame's HDR transfer, or `None` for SDR video.
@@ -127,7 +131,26 @@ pub(crate) fn hdr_transfer(frame: &ffmpeg::frame::Video) -> Option<Transfer> {
     match frame.color_transfer_characteristic() {
         TransferCharacteristic::SMPTE2084 => Some(Transfer::Pq),
         TransferCharacteristic::ARIB_STD_B67 => Some(Transfer::Hlg),
+        // Profile 5 frames come untagged, with only their metadata.
+        TransferCharacteristic::Unspecified | TransferCharacteristic::Reserved0
+            if has_dovi_metadata(frame) =>
+        {
+            Some(Transfer::DolbyVision)
+        }
         _ => None,
+    }
+}
+
+/// Whether the decoder attached Dolby Vision metadata (libplacebo applies
+/// it; the CPU path doesn't).
+pub(crate) fn has_dovi_metadata(frame: &ffmpeg::frame::Video) -> bool {
+    // SAFETY: valid frame; only looks the side data up.
+    unsafe {
+        !ffmpeg::ffi::av_frame_get_side_data(
+            frame.as_ptr(),
+            ffmpeg::ffi::AVFrameSideDataType::AV_FRAME_DATA_DOVI_METADATA,
+        )
+        .is_null()
     }
 }
 
@@ -274,7 +297,9 @@ impl CpuToneMap {
         let code = |i: usize| i as f32 / (LUT - 1) as f32;
         let nits: Vec<f32> = (0..LUT)
             .map(|i| match transfer {
-                Transfer::Pq => pq_to_nits(code(i)),
+                // Dolby Vision's intensity is PQ; its colour can't be
+                // read here, so it stays wrong (libplacebo reads it).
+                Transfer::Pq | Transfer::DolbyVision => pq_to_nits(code(i)),
                 Transfer::Hlg => hlg_to_nits(code(i)),
             })
             .collect();
@@ -309,7 +334,9 @@ impl CpuToneMap {
         mapper: ToneMapper,
     ) -> Self {
         let peak = match transfer {
-            Transfer::Pq => peak.unwrap_or(DEFAULT_PEAK).clamp(SDR_WHITE, 10_000.0),
+            Transfer::Pq | Transfer::DolbyVision => {
+                peak.unwrap_or(DEFAULT_PEAK).clamp(SDR_WHITE, 10_000.0)
+            }
             Transfer::Hlg => 1000.0,
         };
         let clip = mapper == ToneMapper::Clip;
@@ -479,6 +506,17 @@ pub(crate) fn rgb48_scaler(
 
 /// `buffer → libplacebo → buffersink`, producing BGRA BT.709 frames: HDR
 /// tone mapped, or SD video enlarged (see [`crate::Upscaling`]).
+/// What libplacebo does besides scaling to BT.709 BGRA.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Placebo<'a> {
+    /// HDR video, tone mapped.
+    ToneMap(&'a ToneMapping),
+    /// SD video, enlarged.
+    Upscale,
+    /// SDR BT.2020 video, its colours mapped into BT.709's.
+    MapGamut,
+}
+
 pub(crate) struct PlaceboGraph {
     graph: ffmpeg::filter::Graph,
 }
@@ -486,14 +524,14 @@ pub(crate) struct PlaceboGraph {
 impl PlaceboGraph {
     /// `hw_frames`: for GPU frames (VA-API), their frames context, so
     /// libplacebo reads them in place (its device must be derived from
-    /// theirs). `tone_mapping`: for HDR video; `None`: SD video, enlarged.
+    /// theirs).
     pub(crate) fn new(
         format: Pixel,
         hw_frames: Option<*mut ffmpeg::ffi::AVBufferRef>,
         (w, h): (u32, u32),
         (out_w, out_h): (u32, u32),
         rate: Option<ffmpeg::Rational>,
-        tone_mapping: Option<&ToneMapping>,
+        processing: Placebo,
         device: &HwDevice,
     ) -> Result<Self, ffmpeg::Error> {
         use ffmpeg::ffi;
@@ -536,8 +574,8 @@ impl PlaceboGraph {
         }
         let out = unsafe { graph.add(&sink, "out", "")?.as_mut_ptr() };
 
-        let processing = match tone_mapping {
-            Some(settings) => format!(
+        let processing = match processing {
+            Placebo::ToneMap(settings) => format!(
                 "tonemapping={}:gamut_mode={}:peak_detect={}:contrast_recovery={}:\
                  apply_dolbyvision={}",
                 settings.mapper.placebo_name(),
@@ -549,7 +587,8 @@ impl PlaceboGraph {
             // The sharpest of libplacebo's standard filters (mpv's "high
             // quality" choice), and debanding, as SD's 8-bit gradients show
             // once enlarged.
-            None => "upscaler=ewa_lanczossharp:deband=1".to_owned(),
+            Placebo::Upscale => "upscaler=ewa_lanczossharp:deband=1".to_owned(),
+            Placebo::MapGamut => "gamut_mode=perceptual".to_owned(),
         };
         let args = std::ffi::CString::new(format!(
             "w={out_w}:h={out_h}:format=bgra:colorspace=bt709:color_primaries=bt709:\

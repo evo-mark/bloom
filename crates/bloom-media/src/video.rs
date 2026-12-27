@@ -15,8 +15,8 @@ use crate::decode::{Msg, to_90k};
 use crate::deint::Deinterlacer;
 use crate::frame::display_aspect;
 use crate::hdr::{
-    CpuToneMap, HdrProcessing, PlaceboGraph, ToneMapper, Transfer, content_peak, hdr_transfer,
-    rgb48_scaler,
+    CpuToneMap, HdrProcessing, Placebo, PlaceboGraph, ToneMapper, Transfer, content_peak,
+    has_dovi_metadata, hdr_transfer, rgb48_scaler,
 };
 use crate::hw;
 use crate::input::Generation;
@@ -308,7 +308,8 @@ fn upscaled(size: (u32, u32), aspect: f32, target: Option<(u32, u32)>) -> Option
 
 /// Decoded frame → BGRA at the size it's shown: swscale for SDR video;
 /// for HDR, tone mapped on the GPU (libplacebo) or the CPU. Rebuilt when
-/// the input format, the HDR settings or the output size change.
+/// the input format, its colours, the HDR settings or the output size
+/// change.
 struct Converter {
     control: Arc<VideoControl>,
     key: Option<ConvertKey>,
@@ -335,6 +336,8 @@ struct ConvertKey {
     /// The size frames are produced at.
     out: (u32, u32),
     hdr: Option<Transfer>,
+    /// How SDR frames' colours are read.
+    colour: SdrColour,
     settings_version: u64,
     generation: u64,
 }
@@ -411,7 +414,7 @@ impl Converter {
         let on_gpu = hw::is_hw_frame(src);
         // GPU tone mapping reads GPU frames where they are; every other
         // path needs them in memory.
-        if on_gpu && !(hdr_transfer(src).is_some() && self.tone_maps_in_place()) {
+        if on_gpu && !hdr_transfer(src).is_some_and(|t| self.tone_maps_in_place(t)) {
             let mut copy = std::mem::replace(&mut self.downloaded, ffmpeg::frame::Video::empty());
             let result = hw::download(src, &mut copy)
                 .and_then(|()| self.convert_frame(&mut copy, pts, rate, generation, frames));
@@ -456,6 +459,7 @@ impl Converter {
             size,
             out: out.unwrap_or_else(|| fit(size, target)),
             hdr,
+            colour: SdrColour::of(src),
             settings_version,
             // A new segment (seek): the GPU path's queued frames are stale.
             generation,
@@ -525,10 +529,15 @@ impl Converter {
     }
 
     /// HDR frames from the GPU decoder go to libplacebo as they are.
-    fn tone_maps_in_place(&self) -> bool {
-        !self.direct_failed
-            && !self.gpu_failed
-            && self.control.tone_mapping().processing == HdrProcessing::Gpu
+    fn tone_maps_in_place(&self, transfer: Transfer) -> bool {
+        !self.direct_failed && !self.gpu_failed && self.gpu_tone_maps(transfer)
+    }
+
+    /// HDR goes to libplacebo when chosen, and always for profile 5 Dolby
+    /// Vision, whose colours only libplacebo can read.
+    fn gpu_tone_maps(&self, transfer: Transfer) -> bool {
+        transfer == Transfer::DolbyVision
+            || self.control.tone_mapping().processing == HdrProcessing::Gpu
     }
 
     /// `hw_frames`: the frames context of GPU frames (`None`: in memory).
@@ -541,23 +550,33 @@ impl Converter {
         let (w, h) = key.size;
         let (out_w, out_h) = key.out;
         let Some(transfer) = key.hdr else {
-            if key.enlarges() {
+            // libplacebo enlarges SD, and maps BT.2020's colours into
+            // BT.709's, which swscale can't.
+            let placebo = if key.enlarges() {
+                Some(Placebo::Upscale)
+            } else if key.colour.wide_gamut {
+                Some(Placebo::MapGamut)
+            } else {
+                None
+            };
+            if let Some(processing) = placebo {
                 if !self.gpu_failed
                     && let Some(device) = self.control.vulkan()
                 {
-                    match PlaceboGraph::new(key.format, None, key.size, key.out, rate, None, device)
-                    {
+                    match PlaceboGraph::new(
+                        key.format, None, key.size, key.out, rate, processing, device,
+                    ) {
                         Ok(graph) => {
-                            tracing::info!(from = ?key.size, to = ?key.out, "upscaling on the GPU");
+                            tracing::info!(from = ?key.size, to = ?key.out, ?processing, "SDR on the GPU");
                             return Ok(ConvertPath::Gpu(graph));
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "libplacebo unavailable; upscaling on the CPU");
+                            tracing::warn!(error = %e, "libplacebo unavailable; SDR on the CPU");
                             self.gpu_failed = true;
                         }
                     }
                 }
-                tracing::info!(from = ?key.size, to = ?key.out, "upscaling on the CPU");
+                tracing::info!(from = ?key.size, to = ?key.out, ?processing, "SDR on the CPU");
             }
             let flags = if key.enlarges() {
                 scaling::Flags::LANCZOS
@@ -568,11 +587,15 @@ impl Converter {
             };
             let mut ctx =
                 scaling::Context::get(key.format, w, h, Pixel::BGRA, out_w, out_h, flags)?;
-            use_bt709(&mut ctx);
+            key.colour.apply(&mut ctx);
             return Ok(ConvertPath::Sdr(ctx));
         };
-        let settings = self.control.tone_mapping();
-        if settings.processing == HdrProcessing::Gpu
+        let mut settings = self.control.tone_mapping();
+        if transfer == Transfer::DolbyVision {
+            // Without its metadata applied the picture is green and purple.
+            settings.dolby_vision = true;
+        }
+        if self.gpu_tone_maps(transfer)
             && !self.gpu_failed
             && let Some(device) = self.control.vulkan()
         {
@@ -583,7 +606,7 @@ impl Converter {
                 key.size,
                 key.out,
                 rate,
-                Some(&settings),
+                Placebo::ToneMap(&settings),
                 device,
             ) {
                 Ok(graph) => {
@@ -603,6 +626,11 @@ impl Converter {
             }
         }
         tracing::info!(?transfer, peak = ?self.peak, out = ?key.out, "HDR tone mapping on the CPU");
+        if transfer == Transfer::DolbyVision {
+            tracing::warn!(
+                "Dolby Vision profile 5 needs libplacebo (Vulkan): colours will be wrong"
+            );
+        }
         if key.out == key.size && CpuToneMap::converts_directly(key.format, w) {
             return Ok(ConvertPath::Cpu(None));
         }
@@ -646,7 +674,7 @@ pub(crate) fn full_size(
             h,
             scaling::Flags::BICUBIC,
         )?;
-        use_bt709(&mut ctx);
+        SdrColour::of(frame).apply(&mut ctx);
         let mut out = ffmpeg::frame::Video::empty();
         ctx.run(frame, &mut out)?;
         return Ok(packed(&out, pts));
@@ -670,19 +698,6 @@ pub(crate) fn full_size(
 }
 
 /// A BGRA frame's pixels, without row padding.
-/// Whether the decoder attached Dolby Vision metadata (libplacebo applies
-/// it; the CPU path doesn't).
-fn has_dovi_metadata(frame: &ffmpeg::frame::Video) -> bool {
-    // SAFETY: valid frame; only looks the side data up.
-    unsafe {
-        !ffmpeg::ffi::av_frame_get_side_data(
-            frame.as_ptr(),
-            ffmpeg::ffi::AVFrameSideDataType::AV_FRAME_DATA_DOVI_METADATA,
-        )
-        .is_null()
-    }
-}
-
 fn packed(frame: &ffmpeg::frame::Video, pts: i64) -> VideoFrame {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let stride = frame.stride(0);
@@ -700,19 +715,115 @@ fn packed(frame: &ffmpeg::frame::Video, pts: i64) -> VideoFrame {
     }
 }
 
-/// Blu-ray HD video is BT.709 limited range; swscale defaults to BT.601.
-pub(crate) fn use_bt709(ctx: &mut scaling::Context) {
-    use ffmpeg::ffi;
-    // SAFETY: valid SwsContext owned by `ctx`; coefficient tables are static.
-    unsafe {
-        let coeffs = ffi::sws_getCoefficients(ffi::SWS_CS_ITU709);
-        ffi::sws_setColorspaceDetails(ctx.as_mut_ptr(), coeffs, 0, coeffs, 1, 0, 1 << 16, 1 << 16);
+/// How an SDR frame's YCbCr is read: from its tags, else guessed as mpv
+/// and libplacebo do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SdrColour {
+    /// swscale's `SWS_CS_*` matrix.
+    matrix: i32,
+    /// 0 ..= 255 (phones, screen recordings), not 16 ..= 235.
+    full_range: bool,
+    /// BT.2020 primaries: colours past BT.709's, which swscale can't map.
+    wide_gamut: bool,
+}
+
+impl SdrColour {
+    pub(crate) fn of(frame: &ffmpeg::frame::Video) -> Self {
+        use ffmpeg::color::{Primaries, Range, Space};
+        use ffmpeg::ffi;
+        let space = frame.color_space();
+        let wide_gamut = frame.color_primaries() == Primaries::BT2020
+            || matches!(space, Space::BT2020NCL | Space::BT2020CL);
+        let matrix = match space {
+            Space::BT709 => ffi::SWS_CS_ITU709,
+            Space::BT470BG | Space::SMPTE170M => ffi::SWS_CS_ITU601,
+            Space::SMPTE240M => ffi::SWS_CS_SMPTE240M,
+            Space::FCC => ffi::SWS_CS_FCC,
+            Space::BT2020NCL | Space::BT2020CL => ffi::SWS_CS_BT2020,
+            // Untagged: by its primaries, else its size (SD, as on DVDs,
+            // is BT.601; HD is BT.709).
+            _ if wide_gamut => ffi::SWS_CS_BT2020,
+            _ if frame.width() >= 1280 || frame.height() > 576 => ffi::SWS_CS_ITU709,
+            _ => ffi::SWS_CS_ITU601,
+        } as i32;
+        let full_range = match frame.color_range() {
+            Range::JPEG => true,
+            Range::MPEG => false,
+            // The old "J" formats are full range by definition.
+            _ => matches!(
+                frame.format(),
+                Pixel::YUVJ420P
+                    | Pixel::YUVJ422P
+                    | Pixel::YUVJ444P
+                    | Pixel::YUVJ440P
+                    | Pixel::YUVJ411P
+            ),
+        };
+        Self {
+            matrix,
+            full_range,
+            wide_gamut,
+        }
+    }
+
+    /// Have `ctx` read frames this way, making full-range BT.709 RGB.
+    pub(crate) fn apply(self, ctx: &mut scaling::Context) {
+        use ffmpeg::ffi;
+        // SAFETY: valid SwsContext owned by `ctx`; coefficient tables are static.
+        unsafe {
+            let src = ffi::sws_getCoefficients(self.matrix);
+            let dst = ffi::sws_getCoefficients(ffi::SWS_CS_ITU709 as i32);
+            ffi::sws_setColorspaceDetails(
+                ctx.as_mut_ptr(),
+                src,
+                i32::from(self.full_range),
+                dst,
+                1,
+                0,
+                1 << 16,
+                1 << 16,
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, upscaled};
+    use super::{SdrColour, fit, upscaled};
+    use ffmpeg::color::{Primaries, Range, Space};
+    use ffmpeg::format::Pixel;
+    use ffmpeg_next as ffmpeg;
+
+    #[test]
+    fn reads_sdr_colours() {
+        let frame = |format, w, h| ffmpeg::frame::Video::new(format, w, h);
+        let (bt601, bt709, bt2020) = (
+            ffmpeg::ffi::SWS_CS_ITU601 as i32,
+            ffmpeg::ffi::SWS_CS_ITU709 as i32,
+            ffmpeg::ffi::SWS_CS_BT2020 as i32,
+        );
+        // Untagged: SD is BT.601, HD BT.709, both limited range.
+        let dvd = SdrColour::of(&frame(Pixel::YUV420P, 720, 576));
+        assert_eq!(
+            (dvd.matrix, dvd.full_range, dvd.wide_gamut),
+            (bt601, false, false)
+        );
+        let hd = SdrColour::of(&frame(Pixel::YUV420P, 1280, 720));
+        assert_eq!(hd.matrix, bt709);
+        // Tags win over the size.
+        let mut tagged = frame(Pixel::YUV420P, 1920, 1080);
+        tagged.set_color_space(Space::SMPTE170M);
+        tagged.set_color_range(Range::JPEG);
+        let tagged = SdrColour::of(&tagged);
+        assert_eq!((tagged.matrix, tagged.full_range), (bt601, true));
+        // "J" formats are full range.
+        assert!(SdrColour::of(&frame(Pixel::YUVJ420P, 640, 480)).full_range);
+        // BT.2020 primaries alone: wide gamut, BT.2020 matrix.
+        let mut uhd = frame(Pixel::YUV420P10LE, 3840, 2160);
+        uhd.set_color_primaries(Primaries::BT2020);
+        let uhd = SdrColour::of(&uhd);
+        assert_eq!((uhd.matrix, uhd.wide_gamut), (bt2020, true));
+    }
 
     #[test]
     fn upscales_sd_only() {

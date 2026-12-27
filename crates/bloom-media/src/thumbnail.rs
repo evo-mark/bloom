@@ -12,7 +12,7 @@ use ffmpeg_next as ffmpeg;
 use crate::VideoFrame;
 use crate::decode::to_90k;
 use crate::hdr::{CpuToneMap, ToneMapper, content_peak, hdr_transfer, rgb48_scaler};
-use crate::video::use_bt709;
+use crate::video::SdrColour;
 
 /// Decode the first key frame in `ts` (BDAV transport stream bytes, e.g.
 /// read from a seek point) and scale it to `width` pixels wide, keeping
@@ -218,7 +218,7 @@ fn scale(
         out_h,
         scaling::Flags::AREA,
     )?;
-    use_bt709(&mut ctx);
+    SdrColour::of(src).apply(&mut ctx);
     ctx.run(src, &mut out)?;
 
     let stride = out.stride(0);
