@@ -8,6 +8,8 @@ description: "Bloom's home page, recently played and continue watching lists, an
 
 The home page is what Bloom shows when nothing is playing. The **Home** button at the top of the sidebar takes you back to it (stopping a film and remembering where you were).
 
+![Bloom's home page, with buttons to open a disc, folder or file, a Continue watching row of films and a Recently played row of albums](/screenshots/home.png){.screenshot}
+
 - **At the top**, the ways to start: **Open Disc**, **Open Folder**, **Open File** and **Shuffle All Songs**, which plays every song in your music library in a random order.
 - **Continue watching** lists the films and episodes you're part-way through, and a disc while it's in the drive. Click one to carry on.
 - **Recently played** shows the songs you've played lately. **See all** opens the Recent page.

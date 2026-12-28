@@ -18,6 +18,8 @@ You can also drag songs or folders onto Bloom's window and tick **Add to my Musi
 
 ## Browsing
 
+![The Albums view: a grid of album covers sorted A to Z, with the Artists, Albums and Songs tabs, the search field, the sort menu and the grid and list buttons along the top](/screenshots/albums.png){.screenshot}
+
 - **Artists**, **Albums** and **Songs** at the top left switch between the three views.
 - The **search field** beside them filters the view as you type: artists by name, albums by title, and songs by title, artist or album. Capitals, accents, spaces and punctuation don't matter, so "acdc" finds AC/DC and "bjork" finds Björk. **Esc** or the **×** clears it.
 - The **sort menu** at the top right orders albums A–Z, Z–A, by artist, by date added, newest first or most played; artists A–Z, Z–A, by date added, by number of albums or most played; and songs A–Z, Z–A, by artist, by album, by date added, most played or most recently played.
@@ -27,6 +29,8 @@ You can also drag songs or folders onto Bloom's window and tick **Add to my Musi
 Alphabetical order works like a record shop: a leading "The", "A" or "An" is skipped, so The Strokes sort under S. A name that's only an article followed by itself, such as The The, sorts under T. Capitals, accents and leading punctuation are ignored too.
 
 Bloom remembers your choices for next time.
+
+![The Artists view: a grid of round artist pictures, each with the number of albums](/screenshots/artists.png){.screenshot}
 
 Click an artist to open their page: their picture moves up to the top, with a section below for each of their albums (oldest first) listing its tracks. Opposite their picture, a box shows how often you've played them: their total plays, where that puts them among your most played artists, their most played album (for artists with more than one) and song (click the song to play it), and when you first and last played them. To go back, click **Artists** at the top of the window, press <kbd>Esc</kbd>, or use your mouse's back button.
 

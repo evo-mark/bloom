@@ -33,3 +33,25 @@
 @media (min-width: 640px) {
   :root { --vp-home-hero-image-filter: blur(72px); }
 }
+
+/* Screenshots of the app: ![…](/screenshots/….png){.screenshot} */
+.vp-doc img.screenshot {
+  display: block;
+  margin: 24px auto;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+
+.dark .vp-doc img.screenshot {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+/* The screenshot below the features on the home page (VPHomeContent sets its width) */
+.home-screenshot {
+  padding: 32px 0 64px;
+}
+
+@media (min-width: 960px) {
+  .home-screenshot { padding: 48px 0 96px; }
+}

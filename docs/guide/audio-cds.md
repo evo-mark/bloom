@@ -6,6 +6,8 @@ description: "Play audio CDs on Linux with Bloom, and rip them to FLAC or MP3 wi
 
 Put a music CD in your drive and **Audio CD** appears in the sidebar, and Bloom shows the CD's tracks (unless you're watching something, or the CD was already in when Bloom started: then click **Audio CD** to see them).
 
+![An audio CD's page: its cover, album, artist, year and length, the Play, Import and Eject buttons and the track list, with a track playing and its waveform on the seek bar](/screenshots/audio-cd.png){.screenshot}
+
 ## Track names and covers
 
 Bloom looks the CD up on [MusicBrainz](https://musicbrainz.org) for its album, artist and track names, with its cover from the [Cover Art Archive](https://coverartarchive.org). If MusicBrainz doesn't know the CD, Bloom asks [GnuDB](https://gnudb.org) instead, and then looks for a cover on TheAudioDB. Only the CD's table of contents (its track lengths) is sent, never anything about you. Each CD is looked up once: the answer is kept for next time.

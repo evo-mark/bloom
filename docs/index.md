@@ -56,3 +56,9 @@ features:
     title: Subtitles your way
     details: Use the disc's subtitles, open a subtitle file, or search OpenSubtitles from inside Bloom.
 ---
+
+<div class="home-screenshot">
+
+![Bloom's home page, with buttons to open a disc, folder or file, a Continue watching row of films and a Recently played row of albums](/screenshots/home.png){.screenshot}
+
+</div>

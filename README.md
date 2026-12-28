@@ -1,20 +1,51 @@
 <p align="center">
-    <a href="https://evomark.co.uk" target="_blank" alt="Link to evoMark's website">
+    <a href="https://evomark.co.uk" target="_blank">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--dark.svg">
           <source media="(prefers-color-scheme: light)" srcset="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg">
-          <img alt="evoMark company logo" src="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg" width="500">
+          <img alt="evoMark" src="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg" width="160">
         </picture>
     </a>
 </p>
 
-# Bloom
+<br>
 
-> Your media at your fingertips
+<p align="center">
+    <img src="logo.svg" alt="The Bloom logo: a teal flower whose petals open around a gear" width="128" height="128">
+</p>
+
+<h1 align="center">Bloom</h1>
+
+<h3 align="center"><em>Your media at your fingertips</em></h3>
+
+<p align="center">
+    <a href="https://evo-mark.github.io/bloom">User guide</a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/evo-mark/bloom/releases/latest">Download</a>
+    &nbsp;·&nbsp;
+    <a href="#building-from-source">Build from source</a>
+</p>
+
+<p align="center">
+    <img src="docs/public/screenshots/home.png" alt="Bloom's home page, with buttons to open a disc, folder or file, a Continue watching row of films and a Recently played row of albums" width="800">
+</p>
 
 Bloom is a native media player for Linux, written in Rust. It plays Blu-ray and 4K UHD Blu-ray discs with their full menu support, plays and imports audio CDs, and keeps your music and video libraries.
 
 Bloom does **not** include decryption keys. Encrypted discs are opened by `libaacs` and `libbdplus` using keys you provide.
+
+## Screenshots
+
+<table>
+    <tr>
+        <td><img src="docs/public/screenshots/albums.png" alt="The Albums view of the music library: a grid of album covers sorted A to Z"></td>
+        <td><img src="docs/public/screenshots/artists.png" alt="The Artists view of the music library: a grid of round artist pictures with album counts"></td>
+    </tr>
+    <tr>
+        <td><img src="docs/public/screenshots/films.png" alt="The Films view of the video library: a grid of film posters with genre and sort menus"></td>
+        <td><img src="docs/public/screenshots/audio-cd.png" alt="An audio CD's page with its cover, track list, Play and Import buttons, and a waveform on the seek bar while a track plays"></td>
+    </tr>
+</table>
 
 ## Documentation
 

@@ -28,6 +28,8 @@ If Bloom gets something wrong, right-click the film or show and choose **Edit de
 
 ## Browsing
 
+![The Films tab: a grid of film posters with their years, and the search field, genre menu, sort menu and grid and list buttons along the top](/screenshots/films.png){.screenshot}
+
 - **Films** shows posters or a list: switch with the buttons at the top right. **TV** shows each show; click one to see its seasons and episodes.
 - The **search field** filters as you type: films by title, and shows by show or episode name.
 - The **genre menu** narrows the view to one genre.
