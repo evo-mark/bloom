@@ -1,24 +1,23 @@
-<p align="center">
+<img src="logo.svg" alt="The Bloom logo: a teal flower whose petals open around a gear" width="112" height="112" align="left">
+
+<h1>Bloom</h1>
+
+<h3><em>Your media at your fingertips</em></h3>
+
+<br clear="left">
+
+<p>
+    <sub>A project by</sub>&nbsp;
     <a href="https://evomark.co.uk" target="_blank">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--dark.svg">
           <source media="(prefers-color-scheme: light)" srcset="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg">
-          <img alt="evoMark" src="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg" width="160">
+          <img alt="evoMark" src="https://evomark.co.uk/wp-content/uploads/static/evomark-logo--light.svg" height="24" align="absmiddle">
         </picture>
     </a>
 </p>
 
-<br>
-
-<p align="center">
-    <img src="logo.svg" alt="The Bloom logo: a teal flower whose petals open around a gear" width="128" height="128">
-</p>
-
-<h1 align="center">Bloom</h1>
-
-<h3 align="center"><em>Your media at your fingertips</em></h3>
-
-<p align="center">
+<p>
     <a href="https://evo-mark.github.io/bloom">User guide</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/evo-mark/bloom/releases/latest">Download</a>
