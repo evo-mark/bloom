@@ -1,0 +1,1 @@
+var e=`/bloom/screenshots/audio-cd.png`,t=`/bloom/screenshots/albums.png`,n=`/bloom/screenshots/artists.png`,r=`/bloom/screenshots/home.png`,i=`/bloom/screenshots/films.png`;export{e as a,t as i,r as n,n as r,i as t};
