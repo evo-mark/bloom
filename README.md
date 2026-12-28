@@ -1,10 +1,11 @@
-<img src="logo.svg" alt="The Bloom logo: a teal flower whose petals open around a gear" width="112" height="112" align="left">
-
-<h1>Bloom</h1>
-
-<h3><em>Your media at your fingertips</em></h3>
-
-<br clear="left">
+<h1>
+    <img src="logo.svg" alt="" width="144" height="144" align="left">
+    <br>
+    Bloom
+    <br>
+    <sub><sub><em>Your media at your fingertips</em></sub></sub>
+    <br clear="left">
+</h1>
 
 <p>
     <sub>A project by</sub>&nbsp;
@@ -17,7 +18,7 @@
     </a>
 </p>
 
-<p>
+<p align="center">
     <a href="https://evo-mark.github.io/bloom">User guide</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/evo-mark/bloom/releases/latest">Download</a>
