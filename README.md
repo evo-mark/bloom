@@ -30,7 +30,7 @@
     <img src="docs/public/screenshots/home.png" alt="Bloom's home page, with buttons to open a disc, folder or file, a Continue watching row of films and a Recently played row of albums" width="800">
 </p>
 
-Bloom is a native media player for Linux, written in Rust. It plays Blu-ray and 4K UHD Blu-ray discs with their full menu support, plays and imports audio CDs, and keeps your music and video libraries.
+Bloom is a native media player for Linux, written in Rust. It plays Blu-ray and 4K UHD Blu-ray discs with full menu support, plays and imports audio CDs, and keeps your music and video libraries organised.
 
 Bloom does **not** include decryption keys. Encrypted discs are opened by `libaacs` and `libbdplus` using keys you provide.
 
@@ -49,14 +49,14 @@ Bloom does **not** include decryption keys. Encrypted discs are opened by `libaa
 
 ## Documentation
 
-The user guide is at **[evo-mark.github.io/bloom](https://evo-mark.github.io/bloom)**. See this for installation and usage instructions and an exploration of the settings and features available in Bloom.
+The user guide is at **[evo-mark.github.io/bloom](https://evo-mark.github.io/bloom)**. See this for installation and usage instructions as well as a rundown of the settings and features available in Bloom.
 
 ## Roadmap
 
 The following features are planned, but not yet implemented into Bloom:
 
 - HDR output (currently mapped to SDR on all screens)
-- Translations (currently on English and US English are available)
+- Translations (currently only English and US English are available)
 
 ## Download
 
@@ -83,8 +83,6 @@ packaging/linux/install.sh               # install for your user (--uninstall to
 ```
 
 `packaging/linux/build-deb.sh` and `build-tarball.sh <version>` build packages locally. Pushing to `main` with `#patch`, `#minor` or `#major` in a commit message tags a release and builds it (`.github/workflows/release.yml`).
-
-The workspace is split into `bloom-disc` (a safe libbluray wrapper), `bloom-engine` (the playback thread), `bloom-media` (FFmpeg decoding, audio output and audio CDs) and `bloom` (the gpui application).
 
 ## Licence
 
