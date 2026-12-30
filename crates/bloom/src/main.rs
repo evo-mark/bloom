@@ -153,7 +153,7 @@ mod tests {
         // A key can also prefix others ("settings.theme" / "settings.theme.dark").
         assert_eq!(t!("settings.theme", locale = "en-GB"), "Theme");
         assert_eq!(t!("settings.theme.dark", locale = "en-GB"), "Dark");
-        // Placeholders are filled in.
+        // Fill the placeholders from i18n
         assert_eq!(
             t!(
                 "start.many_discs",

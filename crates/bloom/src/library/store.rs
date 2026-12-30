@@ -55,13 +55,6 @@ pub struct Track {
     pub duration_ms: u64,
 }
 
-impl Track {
-    /// Who the track is filed under: the album artist, else the artist.
-    pub fn filed_under(&self) -> Option<&str> {
-        self.album_artist.as_deref().or(self.artist.as_deref())
-    }
-}
-
 /// A file's size and times, for spotting changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
@@ -243,24 +236,22 @@ impl Store {
             if hidden.contains(&ext) || hidden_files.contains(path) {
                 continue;
             }
-            match track.album.as_deref() {
-                Some(album) => groups
-                    .entry(group_key(path, track, album))
-                    .or_default()
-                    .push((path, track)),
-                None => {
-                    if let Some(artist) = track.filed_under() {
-                        count_for(&mut artists, artist, track);
-                    }
-                }
-            }
+            // A song with no album is a single, an album of its own.
+            let title = match &track.album {
+                Some(album) => album.clone(),
+                None => song_title(path, track),
+            };
+            groups
+                .entry(group_key(path, track, &title))
+                .or_default()
+                .push((path, track));
         }
 
         for tracks in groups.values() {
             let Some(artist) = album_artist(tracks) else {
                 continue;
             };
-            let album = album_title(tracks);
+            let album = &album_title(tracks);
             // Albums of the same artist and title (copies in two folders)
             // are still one, as their art and plays are kept by this key.
             let key = album_key(&artist, album);
@@ -287,11 +278,7 @@ impl Store {
                 });
                 entry.track_list.push(TrackEntry {
                     path: path.clone(),
-                    title: track.title.clone().unwrap_or_else(|| {
-                        path.file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    }),
+                    title: song_title(path, track),
                     number: track.track,
                     disc: track.disc,
                     duration_ms: track.duration_ms,
@@ -394,12 +381,27 @@ fn album_folder(path: &Path) -> &Path {
     }
 }
 
-/// The album title most of its tracks give (the first, on a tie).
-fn album_title<'a>(tracks: &[(&PathBuf, &'a Track)]) -> &'a str {
+/// A track's title tag, else its file name.
+fn song_title(path: &Path, track: &Track) -> String {
+    track.title.clone().unwrap_or_else(|| {
+        path.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    })
+}
+
+/// The album title most of its tracks give (the first, on a tie), or for a
+/// single, the song's.
+fn album_title(tracks: &[(&PathBuf, &Track)]) -> String {
     let titles: Vec<&str> = tracks
         .iter()
         .filter_map(|(_, t)| t.album.as_deref())
         .collect();
+    if titles.is_empty()
+        && let Some((path, track)) = tracks.first()
+    {
+        return song_title(path, track);
+    }
     let mut best = ("", 0);
     for title in &titles {
         let count = titles
@@ -410,7 +412,7 @@ fn album_title<'a>(tracks: &[(&PathBuf, &'a Track)]) -> &'a str {
             best = (title, count);
         }
     }
-    best.0
+    best.0.to_string()
 }
 
 /// Who an album is filed under: the album artist its tracks are tagged
@@ -589,7 +591,13 @@ mod tests {
         );
 
         let snap = store.snapshot(&[]);
-        assert_eq!(snap.albums.len(), 2);
+        assert_eq!(snap.albums.len(), 3, "a song with no album is a single");
+        let single = album_named(&snap, "1");
+        assert_eq!(single.len(), 1, "titled after the song (here its file)");
+        assert_eq!(
+            (single[0].artist.as_str(), single[0].tracks),
+            ("Hot Chip", 1)
+        );
         let vvv = snap
             .albums
             .iter()
@@ -597,11 +605,7 @@ mod tests {
             .unwrap();
         assert_eq!((vvv.tracks, vvv.added), (2, 3));
         assert_eq!(vvv.cover.as_deref(), Some(Path::new("/c/vvv.jpg")));
-        assert_eq!(
-            snap.artists.len(),
-            2,
-            "an artist without albums still counts"
-        );
+        assert_eq!(snap.artists.len(), 2);
         let hives = snap.artists.iter().find(|a| a.sort == "hives").unwrap();
         assert_eq!((hives.albums, hives.tracks, hives.added), (2, 3, 9));
         assert_eq!(
@@ -612,7 +616,7 @@ mod tests {
         assert_eq!(snap.extensions.get("flac"), Some(&2));
 
         let without_flac = store.snapshot(&["flac".into()]);
-        assert_eq!(without_flac.albums.len(), 1);
+        assert_eq!(without_flac.albums.len(), 2);
         assert_eq!(
             without_flac.extensions.get("flac"),
             Some(&2),
@@ -621,7 +625,7 @@ mod tests {
 
         let hidden = HashSet::from([PathBuf::from("/m/b/1.mp3")]);
         let without_one = store.snapshot_without(&[], &hidden);
-        assert_eq!(without_one.albums.len(), 1, "its only song hidden");
+        assert_eq!(without_one.albums.len(), 2, "its only song hidden");
         assert_eq!(without_one.extensions.get("mp3"), Some(&1));
     }
 

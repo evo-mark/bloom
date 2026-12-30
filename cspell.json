@@ -4,7 +4,17 @@
   "ignorePaths": [],
   "dictionaryDefinitions": [],
   "dictionaries": [],
-  "words": ["evomark"],
-  "ignoreWords": [],
+  "words": ["evomark", "scrobble"],
+  "ignoreWords": [
+    "BDMV",
+    "KEYDB",
+    "bdplus",
+    "gnudb",
+    "libaacs",
+    "makemkv",
+    "mmbd",
+    "opensubtitles",
+    "theaudiodb"
+  ],
   "import": []
 }
