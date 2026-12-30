@@ -146,6 +146,11 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(in crate::ui) fn set_ignore_duplicates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(|c| c.audio.ignore_duplicates = on, cx);
+        self.library.set_ignore_duplicates(on);
+    }
+
     /// Turning it on looks up anything not known yet.
     pub(in crate::ui) fn set_download_video_info(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(|c| c.video.download_info = on, cx);

@@ -924,6 +924,10 @@ settings.audio_types_looking:
   en-GB: "Looking…"
 settings.audio_types_none_found:
   en-GB: "No audio found"
+settings.ignore_duplicates:
+  en-GB: "Ignore duplicates"
+settings.ignore_duplicates_info:
+  en-GB: "Show one copy of a song an album has more than once: the same disc, track number and title, and nearly the same length. The copy added first is the one shown."
 settings.download_art:
   en-GB: "Download missing artwork"
 settings.download_video_info:

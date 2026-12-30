@@ -702,6 +702,7 @@ impl PlayerView {
             config.audio.roots(),
             config.audio.hidden_extensions.clone(),
             config.audio.hidden_files.clone(),
+            config.audio.ignore_duplicates,
             config.audio.download_art,
             library_tx,
         );

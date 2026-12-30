@@ -97,17 +97,19 @@ pub struct Library {
 
 impl Library {
     /// Start indexing `folders` (showing all but the `hidden` file types
-    /// and `hidden_files`; downloading art if `online`). Events go to
-    /// `events`.
+    /// and `hidden_files`, and with `ignore_duplicates` one copy of a song;
+    /// downloading art if `online`). Events go to `events`.
     pub fn start(
         folders: Vec<PathBuf>,
         hidden: Vec<String>,
         hidden_files: Vec<PathBuf>,
+        ignore_duplicates: bool,
         online: bool,
         events: async_channel::Sender<Event>,
     ) -> Self {
         let library = Self::start_at(index_path(), folders, hidden, online, events);
         library.set_hidden_files(hidden_files);
+        library.set_ignore_duplicates(ignore_duplicates);
         library
     }
 
@@ -145,6 +147,10 @@ impl Library {
         let _ = self.tx.send(Msg::HiddenFiles(files.into_iter().collect()));
     }
 
+    pub fn set_ignore_duplicates(&self, ignore: bool) {
+        let _ = self.tx.send(Msg::IgnoreDuplicates(ignore));
+    }
+
     pub fn set_online(&self, online: bool) {
         let _ = self.tx.send(Msg::Online(online));
     }
@@ -180,6 +186,7 @@ enum Msg {
     Folders(Vec<PathBuf>),
     Hidden(Vec<String>),
     HiddenFiles(HashSet<PathBuf>),
+    IgnoreDuplicates(bool),
     Online(bool),
     /// Paths the watcher saw change.
     Changed(Vec<PathBuf>),
@@ -242,6 +249,7 @@ struct Worker {
     hidden: Vec<String>,
     /// Songs hidden one by one.
     hidden_files: HashSet<PathBuf>,
+    ignore_duplicates: bool,
     online: bool,
     events: async_channel::Sender<Event>,
     tx: Sender<Msg>,
@@ -292,6 +300,7 @@ impl Worker {
             folders,
             hidden,
             hidden_files: HashSet::new(),
+            ignore_duplicates: false,
             online,
             events,
             tx,
@@ -359,6 +368,13 @@ impl Worker {
             Msg::HiddenFiles(files) => {
                 if files != self.hidden_files {
                     self.hidden_files = files;
+                    self.stale = true;
+                    self.publish();
+                }
+            }
+            Msg::IgnoreDuplicates(ignore) => {
+                if ignore != self.ignore_duplicates {
+                    self.ignore_duplicates = ignore;
                     self.stale = true;
                     self.publish();
                 }
@@ -497,7 +513,9 @@ impl Worker {
     }
 
     fn publish(&mut self) {
-        let snapshot = self.store.snapshot_without(&self.hidden, &self.hidden_files);
+        let snapshot =
+            self.store
+                .snapshot_without(&self.hidden, &self.hidden_files, self.ignore_duplicates);
         let _ = self.events.try_send(Event::Snapshot(Arc::new(snapshot)));
         self.stale = false;
         self.published = Instant::now();

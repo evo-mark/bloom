@@ -1266,6 +1266,17 @@ pub(super) fn panel(model: PanelModel<'_>, cx: &mut Context<PlayerView>) -> impl
                     ))
                 })
                 .child(setting_row(
+                    "ignore-duplicates",
+                    t!("settings.ignore_duplicates"),
+                    t!("settings.ignore_duplicates_info"),
+                    switch(
+                        "ignore-duplicates-switch",
+                        config.audio.ignore_duplicates,
+                        |view, on, cx| view.set_ignore_duplicates(on, cx),
+                        cx,
+                    ),
+                ))
+                .child(setting_row(
                     "download-art",
                     t!("settings.download_art"),
                     t!("settings.download_art_info"),

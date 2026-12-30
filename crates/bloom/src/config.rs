@@ -909,6 +909,8 @@ pub struct AudioConfig {
     /// Songs hidden from the library with "Hide from library".
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_files: Vec<PathBuf>,
+    /// Show one copy of a song an album has more than once.
+    pub ignore_duplicates: bool,
     /// Download covers and artist pictures not found locally, from
     /// TheAudioDB.
     pub download_art: bool,
@@ -1094,6 +1096,7 @@ impl Default for AudioConfig {
             hidden_extensions: Vec::new(),
             added: Vec::new(),
             hidden_files: Vec::new(),
+            ignore_duplicates: true,
             download_art: true,
             waveform: true,
             normalise: false,

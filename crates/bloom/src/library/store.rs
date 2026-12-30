@@ -215,12 +215,18 @@ impl Store {
 
     /// The albums and artists, leaving out file types in `hidden`.
     pub fn snapshot(&self, hidden: &[String]) -> Snapshot {
-        self.snapshot_without(hidden, &HashSet::new())
+        self.snapshot_without(hidden, &HashSet::new(), false)
     }
 
-    /// The albums and artists, leaving out file types in `hidden` and the
-    /// songs in `hidden_files`.
-    pub fn snapshot_without(&self, hidden: &[String], hidden_files: &HashSet<PathBuf>) -> Snapshot {
+    /// The albums and artists, leaving out file types in `hidden`, the
+    /// songs in `hidden_files` and, with `ignore_duplicates`, all but one
+    /// copy of a song an album has twice (see [`same_song`]).
+    pub fn snapshot_without(
+        &self,
+        hidden: &[String],
+        hidden_files: &HashSet<PathBuf>,
+        ignore_duplicates: bool,
+    ) -> Snapshot {
         let mut extensions = BTreeMap::new();
         let mut albums: HashMap<String, AlbumEntry> = HashMap::new();
         let mut artists: HashMap<String, ArtistEntry> = HashMap::new();
@@ -247,15 +253,35 @@ impl Store {
                 .push((path, track));
         }
 
+        // Albums of the same artist and title (copies in two folders) are
+        // still one, as their art and plays are kept by this key.
+        let mut merged: BTreeMap<String, Album> = BTreeMap::new();
         for tracks in groups.values() {
             let Some(artist) = album_artist(tracks) else {
                 continue;
             };
-            let album = &album_title(tracks);
-            // Albums of the same artist and title (copies in two folders)
-            // are still one, as their art and plays are kept by this key.
-            let key = album_key(&artist, album);
-            for &(path, track) in tracks {
+            let album = album_title(tracks);
+            merged
+                .entry(album_key(&artist, &album))
+                .or_insert_with(|| (artist, album, Vec::new()))
+                .2
+                .extend(tracks);
+        }
+
+        for (key, (artist, album, mut tracks)) in merged {
+            if ignore_duplicates {
+                // The first copy added stays.
+                tracks.sort_by_key(|(_, track)| track.added);
+                let mut kept: Vec<(&PathBuf, &Track)> = Vec::with_capacity(tracks.len());
+                for (path, track) in tracks {
+                    if !kept.iter().any(|&(p, t)| same_song((p, t), (path, track))) {
+                        kept.push((path, track));
+                    }
+                }
+                tracks = kept;
+            }
+            let album = &album;
+            for (path, track) in tracks {
                 count_for(&mut artists, &artist, track);
                 let entry = albums.entry(key.clone()).or_insert_with(|| AlbumEntry {
                     key: key.clone(),
@@ -330,6 +356,9 @@ impl Store {
     }
 }
 
+/// An album's artist, title and tracks.
+type Album<'a> = (String, String, Vec<(&'a PathBuf, &'a Track)>);
+
 /// Adds `track` to `artist`'s counts.
 fn count_for(artists: &mut HashMap<String, ArtistEntry>, artist: &str, track: &Track) {
     let entry = artists
@@ -379,6 +408,16 @@ fn album_folder(path: &Path) -> &Path {
         Some(up) if disc => up,
         _ => dir,
     }
+}
+
+/// Whether two of an album's tracks are copies of one song: the same disc,
+/// number and title, and no more than two seconds apart in length (a copy
+/// in another format or from another rip can differ by a little).
+fn same_song(a: (&PathBuf, &Track), b: (&PathBuf, &Track)) -> bool {
+    a.1.disc == b.1.disc
+        && a.1.track == b.1.track
+        && normalise(&song_title(a.0, a.1)) == normalise(&song_title(b.0, b.1))
+        && a.1.duration_ms.abs_diff(b.1.duration_ms) <= 2000
 }
 
 /// A track's title tag, else its file name.
@@ -624,9 +663,43 @@ mod tests {
         );
 
         let hidden = HashSet::from([PathBuf::from("/m/b/1.mp3")]);
-        let without_one = store.snapshot_without(&[], &hidden);
+        let without_one = store.snapshot_without(&[], &hidden, false);
         assert_eq!(without_one.albums.len(), 2, "its only song hidden");
         assert_eq!(without_one.extensions.get("mp3"), Some(&1));
+    }
+
+    #[test]
+    fn duplicates_can_be_ignored() {
+        let song = |title: &str, number, duration_ms, added| Track {
+            title: Some(title.into()),
+            track: Some(number),
+            duration_ms,
+            ..track("Low", Some("Things We Lost in the Fire"), added)
+        };
+        let mut store = Store::default();
+        let t = &mut store.tracks;
+        t.insert("/m/flac/1.flac".into(), song("Sunflower", 1, 240_000, 5));
+        t.insert("/m/mp3/1.mp3".into(), song("Sunflower", 1, 241_500, 2));
+        t.insert("/m/mp3/2.mp3".into(), song("Whitetail", 2, 200_000, 2));
+        t.insert("/m/live/1.flac".into(), song("Sunflower", 1, 300_000, 1));
+
+        let all = store.snapshot_without(&[], &HashSet::new(), false);
+        assert_eq!(all.albums[0].tracks, 4);
+        assert_eq!(all.artists[0].tracks, 4);
+
+        let one_each = store.snapshot_without(&[], &HashSet::new(), true);
+        let album = &one_each.albums[0];
+        let paths: Vec<_> = album
+            .track_list
+            .iter()
+            .map(|t| t.path.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            ["/m/live/1.flac", "/m/mp3/1.mp3", "/m/mp3/2.mp3"],
+            "the first copy added stays; a much longer take isn't a copy"
+        );
+        assert_eq!(one_each.artists[0].tracks, 3);
     }
 
     fn album_named<'a>(snap: &'a Snapshot, title: &str) -> Vec<&'a AlbumEntry> {
