@@ -968,7 +968,10 @@ mod tests {
         assert!(plan.rips[1].last);
         assert_eq!(plan.tags[1].title, "[silence]");
         assert_eq!(plan.tags[1].track, 2);
-        assert_eq!(plan.rips[1].out, PathBuf::from("/music/A/B/02 [silence].flac"));
+        assert_eq!(
+            plan.rips[1].out,
+            PathBuf::from("/music/A/B/02 [silence].flac")
+        );
     }
 
     #[test]

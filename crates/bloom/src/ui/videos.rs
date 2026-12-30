@@ -777,7 +777,9 @@ fn item_menu_key(
     let player = player.clone();
     move |at, _, cx| {
         let (target, name) = (target.clone(), name.clone());
-        let _ = player.update(cx, |view, cx| view.open_video_item_menu(target, name, at, cx));
+        let _ = player.update(cx, |view, cx| {
+            view.open_video_item_menu(target, name, at, cx)
+        });
     }
 }
 

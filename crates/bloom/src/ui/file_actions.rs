@@ -25,7 +25,10 @@ const LISTED: usize = 5;
 
 /// "Move “Name” to the Trash?" (or "Move 12 songs…"), with the file's path
 /// (or the first few files' names), Cancel and Move to Trash.
-pub(super) fn trash_dialog(confirm: &TrashConfirm, cx: &mut Context<PlayerView>) -> impl IntoElement {
+pub(super) fn trash_dialog(
+    confirm: &TrashConfirm,
+    cx: &mut Context<PlayerView>,
+) -> impl IntoElement {
     let what = match confirm.paths.as_slice() {
         [one] if one.is_dir() => t!("files.trash_folder_body"),
         [_] => t!("files.trash_body"),
@@ -64,42 +67,47 @@ pub(super) fn trash_dialog(confirm: &TrashConfirm, cx: &mut Context<PlayerView>)
         1 => t!("files.trash_title", name = confirm.name),
         n => t!("files.trash_title_many", count = n),
     };
-    backdrop("trash-backdrop", true, |view, cx| view.cancel_trash_file(cx), cx)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            card("trash-card")
-                .dialog(title.clone())
-                .w(px(460.))
-                .flex_col()
-                .gap_4()
-                .p_6()
-                .text_color(colors().text)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            svg()
-                                .flex_none()
-                                .path("icons/warning.svg")
-                                .size(px(20.))
-                                .text_color(colors().danger),
-                        )
-                        .child(div().min_w(px(0.)).text_lg().child(title)),
-                )
-                .child(div().text_sm().text_color(colors().muted).child(what))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .text_xs()
-                        .text_color(colors().muted)
-                        .overflow_hidden()
-                        .children(listed.into_iter().map(|l| div().truncate().child(l))),
-                )
-                .child(buttons),
-        )
+    backdrop(
+        "trash-backdrop",
+        true,
+        |view, cx| view.cancel_trash_file(cx),
+        cx,
+    )
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(
+        card("trash-card")
+            .dialog(title.clone())
+            .w(px(460.))
+            .flex_col()
+            .gap_4()
+            .p_6()
+            .text_color(colors().text)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        svg()
+                            .flex_none()
+                            .path("icons/warning.svg")
+                            .size(px(20.))
+                            .text_color(colors().danger),
+                    )
+                    .child(div().min_w(px(0.)).text_lg().child(title)),
+            )
+            .child(div().text_sm().text_color(colors().muted).child(what))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_xs()
+                    .text_color(colors().muted)
+                    .overflow_hidden()
+                    .children(listed.into_iter().map(|l| div().truncate().child(l))),
+            )
+            .child(buttons),
+    )
 }

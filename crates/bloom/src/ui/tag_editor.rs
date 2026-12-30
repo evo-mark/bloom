@@ -127,7 +127,6 @@ fn changes(
     (!changes.is_empty()).then_some(changes)
 }
 
-
 pub(super) fn field_label(field: Field) -> SharedString {
     match field {
         Field::Title => t!("tags.field.title"),

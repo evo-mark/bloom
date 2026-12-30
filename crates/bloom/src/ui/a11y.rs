@@ -311,7 +311,11 @@ pub(super) fn is_menu_key(key: &Keystroke) -> bool {
 /// `bounds`: just inside its bottom-left corner (near the top of a tall
 /// tile).
 fn menu_point(bounds: Bounds<Pixels>) -> Point<Pixels> {
-    bounds.origin + point(px(16.).min(bounds.size.width), bounds.size.height.min(px(48.)))
+    bounds.origin
+        + point(
+            px(16.).min(bounds.size.width),
+            bounds.size.height.min(px(48.)),
+        )
 }
 
 /// `el`, whose right-click menu `open` opens at a point (window
@@ -336,10 +340,9 @@ where
             if !is_menu_key(&ev.keystroke) {
                 return;
             }
-            let at = bounds.get().map_or_else(
-                || window.mouse_position(),
-                menu_point,
-            );
+            let at = bounds
+                .get()
+                .map_or_else(|| window.mouse_position(), menu_point);
             cx.stop_propagation();
             open(at, window, cx);
         })

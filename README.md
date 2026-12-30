@@ -56,6 +56,7 @@ The user guide is at **[evo-mark.github.io/bloom](https://evo-mark.github.io/blo
 The following features are planned, but not yet implemented into Bloom:
 
 - HDR output (currently mapped to SDR on all screens)
+- Jellyfin integration for playing media from a local or remote server
 - Translations (currently only English and US English are available)
 
 ## Download
