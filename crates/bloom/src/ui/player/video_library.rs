@@ -440,8 +440,14 @@ impl PlayerView {
         self.scan_videos(cx);
     }
 
-    /// Built just before it's shown.
+    /// Built just before it's shown. None while a menu or dialog is open:
+    /// gpui doesn't cancel a pending tooltip on a right-click, and only
+    /// checks the card's bounds (not what covers them) when the delay ends,
+    /// so it would otherwise pop up over the context menu.
     pub(in crate::ui) fn video_card(&self, target: &DetailsTarget) -> Option<VideoCard> {
+        if self.overlay_open() {
+            return None;
+        }
         let privacy = &self.config.privacy;
         let date = |secs: u64| music::played_at(i64::try_from(secs).unwrap_or(0));
         let size_of = |path: &Path| {
