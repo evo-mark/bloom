@@ -33,6 +33,15 @@ impl PlayerView {
                 }
                 _ => return,
             },
+            "audio_earlier" | "audio_later" => t!(
+                "toast.audio_delay",
+                delay = delays::format_delay(self.audio_delay_ms())
+            ),
+            "subtitles_earlier" | "subtitles_later" if self.can_delay_subtitles() => t!(
+                "toast.subtitle_delay",
+                delay = delays::format_delay(self.subtitle_delay_ms())
+            ),
+            "subtitles_earlier" | "subtitles_later" => t!("toast.no_subtitle_delay"),
             id => match shortcuts::skip_of(id) {
                 Some((length, _)) => t!(
                     "toast.skip",

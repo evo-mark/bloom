@@ -68,10 +68,7 @@ pub(super) fn page(
 
 /// The heading over one service's settings, with its logo if Bloom has
 /// one.
-fn integration_heading(
-    logo: Option<&'static str>,
-    title: Cow<'static, str>,
-) -> impl IntoElement {
+fn integration_heading(logo: Option<&'static str>, title: Cow<'static, str>) -> impl IntoElement {
     div()
         .mx_3()
         .pb_1()

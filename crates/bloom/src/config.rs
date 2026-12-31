@@ -934,6 +934,9 @@ pub struct AudioConfig {
     pub drive_offsets: BTreeMap<String, i32>,
     /// The graphic equaliser over everything played.
     pub equaliser: EqualiserConfig,
+    /// How much later than the picture each video's sound is heard, in
+    /// milliseconds (negative: earlier), until it's changed from the menu.
+    pub delay_ms: i64,
 }
 
 /// Settings → Audio → "Equaliser".
@@ -1106,6 +1109,7 @@ impl Default for AudioConfig {
             cd_silent_tracks: CdSilentTracks::default(),
             drive_offsets: BTreeMap::new(),
             equaliser: EqualiserConfig::default(),
+            delay_ms: 0,
         }
     }
 }

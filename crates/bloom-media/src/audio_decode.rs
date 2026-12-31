@@ -13,11 +13,13 @@ use ffmpeg::{ChannelLayout, Rational};
 use ffmpeg_next as ffmpeg;
 
 use crate::audio::{AudioQueue, OutputFormat};
+use crate::control::VideoControl;
 use crate::decode::{Msg, to_90k};
 use crate::input::Generation;
 use crate::rate::{self, Rate, Tempo};
 
-/// Decode at most this far ahead of what the device is playing.
+/// Decode at most this far ahead of what the device is playing (and, with
+/// the sound delayed, that much further: the picture runs ahead of it).
 const MAX_BUFFERED: Duration = Duration::from_millis(400);
 
 pub(crate) fn run(
@@ -25,6 +27,7 @@ pub(crate) fn run(
     latest: Arc<Generation>,
     queue: Option<Arc<AudioQueue>>,
     rate: Arc<Rate>,
+    control: Arc<VideoControl>,
 ) {
     let mut current: Option<(u64, decoder::Audio, Rational)> = None;
     // Audio before this (90 kHz) is discarded: see `Msg::Start`.
@@ -99,7 +102,9 @@ pub(crate) fn run(
                             }
                         };
                         // Backpressure against the device, abandoning on flush.
-                        while queue.buffered() > MAX_BUFFERED && generation == latest.get() {
+                        let most = MAX_BUFFERED
+                            + Duration::from_millis(control.audio_delay_ms().max(0) as u64);
+                        while queue.buffered() > most && generation == latest.get() {
                             std::thread::sleep(Duration::from_millis(5));
                         }
                         queue.push(generation, pts, samples, speed);

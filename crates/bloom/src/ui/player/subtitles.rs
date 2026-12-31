@@ -489,10 +489,10 @@ impl PlayerView {
         let text = if self.external_active {
             self.external_subs
                 .as_ref()?
-                .text_at(self.playback_time()?)?
+                .text_at(self.subtitle_time()?)?
         } else {
             self.file_subs
-                .at(self.file_subtitle_stream()?, self.playback_time()?)
+                .at(self.file_subtitle_stream()?, self.subtitle_time()?)
                 .text?
         };
         Some(subtitle_text::cue(
@@ -520,7 +520,7 @@ impl PlayerView {
         lift: f32,
         within: f32,
     ) -> Vec<impl IntoElement + use<>> {
-        let Some((stream, t)) = self.file_subtitle_stream().zip(self.playback_time()) else {
+        let Some((stream, t)) = self.file_subtitle_stream().zip(self.subtitle_time()) else {
             return Vec::new();
         };
         let Some(((cw, ch), parts)) = self.file_subs.at(stream, t).pictures else {

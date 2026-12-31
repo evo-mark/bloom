@@ -1,9 +1,9 @@
 //! Settings and requests shared between the UI and the video pipeline:
-//! HDR tone mapping, hardware decoding, the size frames are needed at, and
-//! full-size copies of recent frames for screenshots.
+//! HDR tone mapping, hardware decoding, the size frames are needed at, the
+//! audio delay, and full-size copies of recent frames for screenshots.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ffmpeg_next as ffmpeg;
@@ -16,6 +16,10 @@ use crate::hw::HwDevice;
 /// ahead of the one on screen (the sink's frame channel, the UI's queue,
 /// and a few libplacebo holds back).
 pub(crate) const RECENT_FRAMES: usize = 20;
+
+/// The furthest the sound can be moved from the picture, either way, in
+/// milliseconds. The packet queues are sized to hold this much video.
+pub const MAX_AUDIO_DELAY_MS: i64 = 5_000;
 
 /// How video smaller than HD (DVDs, SD files) is enlarged to the size it's
 /// shown at.
@@ -43,6 +47,9 @@ pub struct VideoControl {
     /// Largest size frames are shown at, in device pixels, as `w << 32 | h`;
     /// 0: no limit.
     output_size: AtomicU64,
+    /// How much later than the picture the sound is heard, in milliseconds
+    /// (negative: earlier).
+    audio_delay_ms: AtomicI64,
     /// Recent decoded frames by 90 kHz PTS, while frames are shown scaled
     /// down (otherwise what's on screen is already full size).
     recent: Mutex<VecDeque<(i64, Recent)>>,
@@ -77,6 +84,7 @@ impl VideoControl {
             hardware_decoding: AtomicBool::new(hardware_decoding),
             upscaling: AtomicU8::new(Upscaling::Standard as u8),
             output_size: AtomicU64::new(0),
+            audio_delay_ms: AtomicI64::new(0),
             recent: Mutex::new(VecDeque::new()),
             vaapi: OnceLock::new(),
             vulkan: OnceLock::new(),
@@ -133,6 +141,26 @@ impl VideoControl {
             0 => None,
             v => Some(((v >> 32) as u32, v as u32)),
         }
+    }
+
+    /// Hear the sound `ms` later than the picture it belongs to (negative:
+    /// earlier), up to [`MAX_AUDIO_DELAY_MS`]. Applies at once: the picture
+    /// skips ahead or waits to match.
+    pub fn set_audio_delay(&self, ms: i64) {
+        self.audio_delay_ms.store(
+            ms.clamp(-MAX_AUDIO_DELAY_MS, MAX_AUDIO_DELAY_MS),
+            Ordering::Release,
+        );
+    }
+
+    pub fn audio_delay_ms(&self) -> i64 {
+        self.audio_delay_ms.load(Ordering::Acquire)
+    }
+
+    /// The audio delay in stream time (90 kHz) at `speed`: what to add to
+    /// the time heard to get the time to show.
+    pub(crate) fn audio_delay_ticks(&self, speed: f32) -> i64 {
+        (self.audio_delay_ms() as f64 * 90.0 * f64::from(speed)) as i64
     }
 
     /// The VA-API device (`None`: no GPU decoder).

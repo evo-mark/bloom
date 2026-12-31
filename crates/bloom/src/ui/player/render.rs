@@ -162,6 +162,18 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &TakeScreenshot, _, cx| this.take_screenshot(cx)))
             .on_action(cx.listener(|this, _: &CycleSubtitles, _, cx| this.cycle_subtitles(cx)))
             .on_action(cx.listener(|this, _: &CycleAudio, _, cx| this.cycle_audio(cx)))
+            .on_action(
+                cx.listener(|this, _: &AudioEarlier, _, cx| this.nudge_audio_delay(false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AudioLater, _, cx| this.nudge_audio_delay(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &SubtitlesEarlier, _, cx| {
+                    this.nudge_subtitle_delay(false, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SubtitlesLater, _, cx| this.nudge_subtitle_delay(true, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
             .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {
@@ -483,6 +495,18 @@ impl Render for PlayerView {
                         audio: self.audio_choices(),
                         subtitles: self.subtitle_choices(),
                         muted: self.config.audio.muted,
+                        audio_delay: Delay {
+                            ms: self.audio_delay_ms(),
+                            enabled: true,
+                            can_reset: self.audio_delay_changed(),
+                            keys: self.delay_keys("audio_earlier", "audio_later"),
+                        },
+                        subtitle_delay: Delay {
+                            ms: self.subtitle_delay_ms(),
+                            enabled: self.can_delay_subtitles(),
+                            can_reset: self.subtitle_delay_ms() != 0,
+                            keys: self.delay_keys("subtitles_earlier", "subtitles_later"),
+                        },
                         chapters,
                         current_chapter,
                         can_add_chapter: self.can_add_chapter(),

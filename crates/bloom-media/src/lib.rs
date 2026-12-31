@@ -38,7 +38,7 @@ mod thumbnail;
 mod video;
 
 pub use audio::{AudioDevice, audio_devices};
-pub use control::{Upscaling, VideoControl};
+pub use control::{MAX_AUDIO_DELAY_MS, Upscaling, VideoControl};
 pub use equaliser::{EQ_BANDS, EQ_MAX_GAIN, EqGains, set_equaliser};
 pub use frame::VideoFrame;
 pub use hdr::{GamutMapping, HdrProcessing, ToneMapper, ToneMapping};

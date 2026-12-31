@@ -24,7 +24,7 @@ use crate::{audio_decode, video};
 const CHUNK_QUEUE: usize = 32;
 /// Compressed packets queued per decoder. Generous, because packets are
 /// small and a deep queue keeps audio flowing while video decode is busy.
-const VIDEO_PACKETS: usize = 96;
+const VIDEO_PACKETS: usize = 96 + 60 * (crate::control::MAX_AUDIO_DELAY_MS as usize / 1000);
 const AUDIO_PACKETS: usize = 512;
 /// Decoded frames buffered ahead of presentation.
 const FRAME_QUEUE: usize = 6;
@@ -51,6 +51,8 @@ pub struct FfmpegSink {
     /// Last presented video PTS (fallback clock for libbluray).
     video_pts: Arc<AtomicI64>,
     audio: Option<Arc<AudioQueue>>,
+    /// Holds the audio delay, which shifts the clock.
+    control: Arc<VideoControl>,
     /// Secondary audio file being mixed in (decoder thread lives here).
     secondary: Option<Secondary>,
     paused: Arc<AtomicBool>,
@@ -123,19 +125,26 @@ impl FfmpegSink {
             })?,
             spawn("bloom-video", {
                 let latest = latest.clone();
+                let control = control.clone();
                 Box::new(move || video::run(video_rx, latest, frame_tx, control))
             })?,
             spawn("bloom-audiodec", {
-                let (latest, audio, rate) = (latest.clone(), audio.clone(), rate.clone());
-                Box::new(move || audio_decode::run(audio_rx, latest, audio, rate))
+                let (latest, audio, rate, control) = (
+                    latest.clone(),
+                    audio.clone(),
+                    rate.clone(),
+                    control.clone(),
+                );
+                Box::new(move || audio_decode::run(audio_rx, latest, audio, rate, control))
             })?,
             spawn("bloom-present", {
-                let (latest, video_pts, audio, paused, rate) = (
+                let (latest, video_pts, audio, paused, rate, control) = (
                     latest.clone(),
                     video_pts.clone(),
                     audio.clone(),
                     paused.clone(),
                     rate.clone(),
+                    control.clone(),
                 );
                 Box::new(move || {
                     present(
@@ -143,8 +152,11 @@ impl FfmpegSink {
                         &latest,
                         &video_pts,
                         &paused,
-                        audio.as_deref(),
-                        &rate,
+                        Heard {
+                            audio: audio.as_deref(),
+                            control: &control,
+                            rate: &rate,
+                        },
                         on_frame,
                     )
                 })
@@ -157,6 +169,7 @@ impl FfmpegSink {
             selection,
             video_pts,
             audio,
+            control,
             secondary: None,
             paused,
             rate,
@@ -166,6 +179,14 @@ impl FfmpegSink {
             threads,
             output,
         })
+    }
+
+    fn heard(&self) -> Heard<'_> {
+        Heard {
+            audio: self.audio.as_deref(),
+            control: &self.control,
+            rate: &self.rate,
+        }
     }
 
     /// Where a media file's subtitles go, as they're decoded (a little
@@ -291,7 +312,7 @@ impl StreamSink for FfmpegSink {
     }
 
     fn pts(&self) -> Option<i64> {
-        presentation_pts(self.audio.as_deref(), &self.video_pts)
+        presentation_pts(self.heard(), &self.video_pts)
     }
 
     fn open_file(&mut self, path: &Path, start: Duration) -> Result<FileInfo, String> {
@@ -312,16 +333,43 @@ impl StreamSink for FfmpegSink {
     }
 
     fn clock(&self) -> Option<bloom_engine::PtsClock> {
-        let (audio, video_pts) = (self.audio.clone(), self.video_pts.clone());
+        let (audio, video_pts, control, rate) = (
+            self.audio.clone(),
+            self.video_pts.clone(),
+            self.control.clone(),
+            self.rate.clone(),
+        );
         Some(Arc::new(move || {
-            presentation_pts(audio.as_deref(), &video_pts)
+            let heard = Heard {
+                audio: audio.as_deref(),
+                control: &control,
+                rate: &rate,
+            };
+            presentation_pts(heard, &video_pts)
         }))
     }
 }
 
+/// The audio clock, and what turns it into the time to show.
+#[derive(Clone, Copy)]
+struct Heard<'a> {
+    audio: Option<&'a AudioQueue>,
+    control: &'a VideoControl,
+    rate: &'a Rate,
+}
+
+impl Heard<'_> {
+    /// The time whose picture belongs on screen at `now`: the time being
+    /// heard, moved by the audio delay. `None` while no audio plays.
+    fn picture_pts(self, now: Instant) -> Option<i64> {
+        let heard = self.audio?.clock(now)?;
+        Some(heard + self.control.audio_delay_ticks(self.rate.speed()))
+    }
+}
+
 /// What's being presented: the audio clock, else the last shown video frame.
-fn presentation_pts(audio: Option<&AudioQueue>, video_pts: &AtomicI64) -> Option<i64> {
-    if let Some(pts) = audio.and_then(|a| a.clock(Instant::now())) {
+fn presentation_pts(heard: Heard<'_>, video_pts: &AtomicI64) -> Option<i64> {
+    if let Some(pts) = heard.picture_pts(Instant::now()) {
         return Some(pts);
     }
     let p = video_pts.load(Ordering::Acquire);
@@ -346,10 +394,10 @@ fn present(
     latest: &Generation,
     video_pts: &AtomicI64,
     paused: &AtomicBool,
-    audio: Option<&AudioQueue>,
-    rate: &Rate,
+    heard: Heard<'_>,
     on_frame: impl Fn(VideoFrame),
 ) {
+    let rate = heard.rate;
     let mut clock = Clock::default();
     let mut feed = Feed::new(frames);
     let mut current = None;
@@ -371,8 +419,8 @@ fn present(
                 }
             }
             let now = Instant::now();
-            let audio_pts = audio
-                .and_then(|a| a.clock(now))
+            let audio_pts = heard
+                .picture_pts(now)
                 .filter(|a| (frame.pts - a).abs() < SYNC_RANGE);
             let wait = match audio_pts {
                 Some(a) => {
@@ -401,7 +449,7 @@ fn present(
         video_pts.store(frame.pts, Ordering::Release);
         last_shown = Instant::now();
         // Audio-paced frames go out `LEAD` early; report when they're due.
-        stats.shown(frame.pts - LEAD, audio.and_then(|a| a.clock(last_shown)));
+        stats.shown(frame.pts - LEAD, heard.picture_pts(last_shown));
         on_frame(frame);
     }
 }

@@ -87,7 +87,7 @@ use super::video_details::{
     self, DetailsEditor, Field as DetailsField, ItemMenu, Target as DetailsTarget,
 };
 use super::video_menu::ChapterChoice;
-use super::video_menu::{self, VideoMenuModel, VideoSub};
+use super::video_menu::{self, Delay, VideoMenuModel, VideoSub};
 use super::videos::{self, VideosModel, VideosTab};
 use super::*;
 use super::{insert_prompt, play_prompt};
@@ -136,6 +136,7 @@ mod cd_import;
 mod chapters;
 mod choices;
 mod choosing;
+mod delays;
 mod disc_drives;
 mod disc_menus;
 mod engine_events;
@@ -165,6 +166,7 @@ mod video_surface;
 mod windowing;
 use choices::*;
 pub(super) use choices::{PlayChoice, SongChoice, VideoChoice};
+pub(super) use delays::format_delay;
 
 /// Blu-ray graphics planes use 1920x1080 coordinates whatever the video's resolution.
 const FRAME_W: f32 = 1920.0;
@@ -454,8 +456,14 @@ pub struct PlayerView {
     previews: Option<SeekPreviews>,
     /// Refreshed whenever Settings opens.
     audio_devices: Vec<AudioDevice>,
-    /// Shared with the video pipeline: HDR, hardware decoding and the size frames are drawn at.
+    /// Shared with the video pipeline: HDR, hardware decoding, the size frames are drawn at and
+    /// the audio delay.
     video_control: Arc<VideoControl>,
+    /// The audio delay chosen from the menu (or its shortcuts) for what's playing, in ms; `None`
+    /// keeps Settings → Audio → "Audio delay".
+    audio_delay: Option<i64>,
+    /// How much later than their own times subtitles show, in ms (negative: earlier).
+    subtitle_delay_ms: i64,
     /// Used to restore the window after picture-in-picture. `None` while Bloom is in the tray.
     main_window: Option<AnyWindowHandle>,
     /// Only exists while "Minimise to tray on close" is on.
@@ -755,6 +763,7 @@ impl PlayerView {
         });
         let video_control = VideoControl::new(config.video.hdr(), config.video.hardware_decoding);
         video_control.set_upscaling(config.video.sd_upscaling.for_video());
+        video_control.set_audio_delay(config.audio.delay_ms);
         let _insert_watch = Self::watch_drives(cx);
         let recent_path = Recent::default_path();
         let recent = recent_path.as_deref().map(Recent::load).unwrap_or_default();
@@ -913,6 +922,8 @@ impl PlayerView {
             previews: None,
             audio_devices: Vec::new(),
             video_control,
+            audio_delay: None,
+            subtitle_delay_ms: 0,
             main_window: Some(window.window_handle()),
             tray,
             in_tray: false,
@@ -1376,6 +1387,9 @@ impl PlayerView {
         self.secondary = None;
         self.external_subs = None;
         self.external_active = false;
+        self.subtitle_delay_ms = 0;
+        self.audio_delay = None;
+        self.apply_audio_delay();
         self._file_subs = None;
         for image in self.file_subs.clear() {
             cx.drop_image(image, None);

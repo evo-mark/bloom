@@ -319,6 +319,18 @@ video_menu.track:
   en-GB: "Track"
 video_menu.mute:
   en-GB: "Mute"
+video_menu.audio_earlier:
+  en-GB: "Audio Earlier"
+video_menu.audio_later:
+  en-GB: "Audio Later"
+video_menu.subtitles_earlier:
+  en-GB: "Subtitles Earlier"
+video_menu.subtitles_later:
+  en-GB: "Subtitles Later"
+video_menu.reset_delay:
+  en-GB: "Reset Delay"
+media.delay_ms:
+  en-GB: "%{n} ms"
 video_menu.chapters:
   en-GB: "Chapters"
 video_menu.no_chapters:
@@ -1072,6 +1084,10 @@ settings.eq.reset:
   en-GB: "Reset to flat"
 settings.normalise:
   en-GB: "Normalise volume"
+settings.audio_delay:
+  en-GB: "Audio delay"
+settings.audio_delay_info:
+  en-GB: "Hear the sound of videos later than the picture, or earlier with a negative delay. Wireless headphones and speakers often need it a little earlier. Each video starts with this delay; the right-click menu changes it for what's playing (J and K)."
 settings.normalise_info:
   en-GB: "Play every song at the same loudness, so quiet and loud recordings sound alike and you don't need to reach for the volume between them."
 settings.system_default:
@@ -1445,6 +1461,14 @@ shortcut.compact_controls:
   en-GB: "Compact controls"
 shortcut.cycle_audio:
   en-GB: "Next audio track"
+shortcut.audio_earlier:
+  en-GB: "Audio earlier"
+shortcut.audio_later:
+  en-GB: "Audio later"
+shortcut.subtitles_earlier:
+  en-GB: "Subtitles earlier"
+shortcut.subtitles_later:
+  en-GB: "Subtitles later"
 shortcut.screenshot:
   en-GB: "Take screenshot"
 shortcut.quit:
@@ -1925,6 +1949,12 @@ toast.audio:
   en-GB: "Audio: %{name}"
 toast.no_other_audio:
   en-GB: "No other audio tracks"
+toast.audio_delay:
+  en-GB: "Audio delay: %{delay}"
+toast.subtitle_delay:
+  en-GB: "Subtitle delay: %{delay}"
+toast.no_subtitle_delay:
+  en-GB: "Only subtitles in files and subtitle files can be moved"
 toast.paused:
   en-GB: "Paused"
 toast.playing:

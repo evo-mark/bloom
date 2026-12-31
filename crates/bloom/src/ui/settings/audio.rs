@@ -72,6 +72,24 @@ pub(super) fn page(
                 cx,
             ),
         ))
+        .child(setting_row(
+            "audio-delay",
+            t!("settings.audio_delay"),
+            t!("settings.audio_delay_info"),
+            slider(
+                SliderDrag {
+                    id: "audio-delay",
+                    apply: |c, f| {
+                        let ms = (f * 2.0 - 1.0) * DEFAULT_DELAY_RANGE_MS as f32;
+                        c.audio.delay_ms = (ms / 10.0).round() as i64 * 10;
+                    },
+                },
+                (config.audio.delay_ms as f32 / DEFAULT_DELAY_RANGE_MS as f32 + 1.0) / 2.0,
+                crate::ui::player::format_delay(config.audio.delay_ms).into(),
+                slider_bounds,
+                cx,
+            ),
+        ))
         .child(section_heading(t!("settings.audio_cds")))
         .child(setting_row(
             "cd-import",
@@ -445,3 +463,7 @@ fn vertical_slider(
                 .group_hover(group, |s| s.border_2().border_color(colors().highlight)),
         )
 }
+
+/// The default audio delay's slider runs this far either way, in milliseconds
+/// (the menu goes further, for the odd file that's badly out).
+const DEFAULT_DELAY_RANGE_MS: i64 = 1_000;

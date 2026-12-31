@@ -94,6 +94,10 @@ pub(super) const SHORTCUTS: &[Shortcut] = &[
     shortcut!("previous_chapter", Playback, "pageup", PreviousChapter),
     shortcut!("cycle_subtitles", Playback, "s", CycleSubtitles),
     shortcut!("cycle_audio", Playback, "l", CycleAudio),
+    shortcut!("audio_earlier", Playback, "j", AudioEarlier),
+    shortcut!("audio_later", Playback, "k", AudioLater),
+    shortcut!("subtitles_earlier", Playback, "g", SubtitlesEarlier),
+    shortcut!("subtitles_later", Playback, "h", SubtitlesLater),
     shortcut!("compact_controls", Playback, "c", ToggleCompactControls),
     shortcut!("skip_back_micro", Playback, "shift-left", SkipBackMicro),
     shortcut!(
@@ -241,6 +245,16 @@ pub(super) fn from_keystroke(k: &Keystroke) -> Option<String> {
     }
     s.push_str(&k.key);
     Some(s)
+}
+
+/// The keys assigned to the shortcut `id`, as written in a menu: "Ctrl+S" (`""`: none).
+pub(super) fn menu_keys(id: &str, changed: &BTreeMap<String, String>) -> String {
+    SHORTCUTS
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.keys(changed))
+        .filter(|keys| !keys.is_empty())
+        .map_or_else(String::new, |keys| key_caps(keys).join("+"))
 }
 
 /// The keys of a shortcut as shown on key caps: `"ctrl-alt-left"` →

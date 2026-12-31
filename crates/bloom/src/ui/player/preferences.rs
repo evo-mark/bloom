@@ -211,6 +211,7 @@ impl PlayerView {
         };
         (drag.apply)(&mut self.config, fraction.clamp(0.0, 1.0));
         self.apply_equaliser();
+        self.apply_audio_delay();
         cx.notify();
     }
 
@@ -224,6 +225,7 @@ impl PlayerView {
     ) {
         (drag.apply)(&mut self.config, fraction.clamp(0.0, 1.0));
         self.apply_equaliser();
+        self.apply_audio_delay();
         self.save_settings();
         cx.notify();
     }

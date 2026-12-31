@@ -1,5 +1,6 @@
 //! The video's right-click menu: transport controls, Video (Aspect Ratio
-//! and Crop), Audio and Subtitles (each with a Track submenu), Chapters
+//! and Crop), Audio and Subtitles (each with a Track submenu and their
+//! delay), Chapters
 //! (with chapters added in Bloom), a disc's Titles and camera Angles,
 //! screenshot, Top Menu and fullscreen, opened where the pointer is.
 
@@ -19,6 +20,7 @@ use super::a11y::Accessible;
 use super::framing::{AspectRatio, CropMode};
 use super::media_menu::{AudioChoice, SubtitleChoice};
 use super::overlay::card;
+use super::player::format_delay;
 use super::theme::colors;
 
 /// State the menu reflects.
@@ -49,11 +51,24 @@ pub(super) struct VideoMenuModel {
     pub audio: Vec<AudioChoice>,
     pub subtitles: Vec<SubtitleChoice>,
     pub muted: bool,
+    pub audio_delay: Delay,
+    pub subtitle_delay: Delay,
     /// The playing title's chapters and the one playing.
     pub chapters: Vec<ChapterChoice>,
     pub current_chapter: Option<usize>,
     /// "Add New Chapter" can add one now.
     pub can_add_chapter: bool,
+}
+
+/// The sound's or the subtitles' delay, and its rows' state.
+pub(super) struct Delay {
+    pub ms: i64,
+    /// It can be moved now.
+    pub enabled: bool,
+    /// "Reset Delay" would change it.
+    pub can_reset: bool,
+    /// The Earlier and Later shortcuts' keys.
+    pub keys: [SharedString; 2],
 }
 
 /// One of the playing title's chapters, in the Chapters submenu.
@@ -504,6 +519,21 @@ fn audio_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
         tracks,
         cx,
     );
+    let mut rows = vec![mute, track, separator()];
+    rows.extend(delay_rows(
+        DelayRows {
+            id: "vm-audio-delay",
+            sub: VideoSub::Audio,
+            labels: [
+                t!("video_menu.audio_earlier").into(),
+                t!("video_menu.audio_later").into(),
+            ],
+            nudge: PlayerView::nudge_audio_delay,
+            reset: PlayerView::reset_audio_delay,
+        },
+        &model.audio_delay,
+        cx,
+    ));
     submenu(
         "vm-audio",
         t!("media.audio").into(),
@@ -511,7 +541,7 @@ fn audio_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyElement
         VideoSub::Audio,
         model.playing,
         model,
-        vec![mute, track],
+        rows,
         cx,
     )
 }
@@ -570,6 +600,21 @@ fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyEle
         tracks,
         cx,
     );
+    let mut rows: Vec<AnyElement> = off.into_iter().chain([track, separator()]).collect();
+    rows.extend(delay_rows(
+        DelayRows {
+            id: "vm-subtitle-delay",
+            sub: VideoSub::Subtitles,
+            labels: [
+                t!("video_menu.subtitles_earlier").into(),
+                t!("video_menu.subtitles_later").into(),
+            ],
+            nudge: PlayerView::nudge_subtitle_delay,
+            reset: PlayerView::reset_subtitle_delay,
+        },
+        &model.subtitle_delay,
+        cx,
+    ));
     submenu(
         "vm-subtitles",
         t!("media.subtitles").into(),
@@ -577,9 +622,72 @@ fn subtitles_row(model: &VideoMenuModel, cx: &mut Context<PlayerView>) -> AnyEle
         VideoSub::Subtitles,
         model.playing,
         model,
-        off.into_iter().chain([track]).collect(),
+        rows,
         cx,
     )
+}
+
+/// What [`delay_rows`] move, and how.
+struct DelayRows {
+    id: &'static str,
+    /// The submenu they're in.
+    sub: VideoSub,
+    /// Earlier and Later.
+    labels: [SharedString; 2],
+    /// Later if `true`, else earlier.
+    nudge: fn(&mut PlayerView, bool, &mut Context<PlayerView>),
+    reset: fn(&mut PlayerView, &mut Context<PlayerView>),
+}
+
+/// Earlier, Later and "Reset Delay" (showing the delay). The menu stays open
+/// while they're used, so the delay can be moved a step at a time.
+fn delay_rows(rows: DelayRows, delay: &Delay, cx: &mut Context<PlayerView>) -> Vec<AnyElement> {
+    let DelayRows {
+        id,
+        sub,
+        labels,
+        nudge,
+        reset,
+    } = rows;
+    let row = |n: usize, label: SharedString, detail: SharedString, enabled: bool| {
+        track_choice(
+            (id, n).into(),
+            label.clone(),
+            Some(detail.clone()),
+            false,
+            enabled,
+        )
+        .menu_item(format!("{label}, {detail}"))
+        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+            if *hovered {
+                view.set_video_sub(sub, cx);
+            }
+        }))
+    };
+    let [earlier, later] = labels;
+    let [earlier_keys, later_keys] = delay.keys.clone();
+    vec![
+        row(0, earlier, earlier_keys, delay.enabled)
+            .when(delay.enabled, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| nudge(view, false, cx)))
+            })
+            .into_any_element(),
+        row(1, later, later_keys, delay.enabled)
+            .when(delay.enabled, |d| {
+                d.on_click(cx.listener(move |view, _, _, cx| nudge(view, true, cx)))
+            })
+            .into_any_element(),
+        row(
+            2,
+            t!("video_menu.reset_delay").into(),
+            format_delay(delay.ms).into(),
+            delay.enabled && delay.can_reset,
+        )
+        .when(delay.enabled && delay.can_reset, |d| {
+            d.on_click(cx.listener(move |view, _, _, cx| reset(view, cx)))
+        })
+        .into_any_element(),
+    ]
 }
 
 /// "Chapters ›": the playing title's chapters (the one playing ticked;
