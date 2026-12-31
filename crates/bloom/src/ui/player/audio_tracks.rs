@@ -137,6 +137,7 @@ impl PlayerView {
     pub(in crate::ui) fn add_secondary_audio(&mut self, cx: &mut Context<Self>) {
         self.close_media_menu(cx);
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: false,

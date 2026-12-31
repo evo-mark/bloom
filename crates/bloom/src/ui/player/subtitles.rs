@@ -288,6 +288,7 @@ impl PlayerView {
     pub(in crate::ui) fn add_external_subtitles(&mut self, cx: &mut Context<Self>) {
         self.close_media_menu(cx);
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: false,
@@ -379,7 +380,10 @@ impl PlayerView {
         ev: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         let Some(state) = &mut self.os_search else {
             return;
         };

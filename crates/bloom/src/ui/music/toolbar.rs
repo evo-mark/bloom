@@ -222,7 +222,7 @@ pub(super) fn activity(status: Status) -> impl IntoElement {
                     .with_animation(
                         "music-activity",
                         Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                        |icon, t| icon.with_transformation(Transformation::rotate(percentage(t))),
+                        |icon, t| icon.with_transformation(Transformation::rotate(gpui::turns(t))),
                     ),
             )
             .child(label)

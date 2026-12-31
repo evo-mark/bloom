@@ -16,7 +16,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle,
     ScrollStrategy, SharedString, Transformation, UniformListScrollHandle, WeakEntity, canvas, div,
-    percentage, point, prelude::*, px, size, svg, uniform_list,
+    point, prelude::*, px, size, svg, uniform_list,
 };
 use rust_i18n::t;
 

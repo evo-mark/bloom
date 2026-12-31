@@ -346,7 +346,10 @@ fn key(
             true
         }
         _ => {
-            let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+            let clipboard = || {
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|c| c.text())
+            };
             let mut query = reach(view).query.clone().unwrap_or_default();
             if edit_query(&mut query, ev, clipboard).is_none() {
                 return false; // not ours (shortcuts)

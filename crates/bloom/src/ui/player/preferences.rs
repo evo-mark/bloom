@@ -108,6 +108,7 @@ impl PlayerView {
 
     pub(in crate::ui) fn choose_screenshot_dir(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: false,

@@ -22,6 +22,7 @@ impl PlayerView {
     /// Folders already listed are skipped.
     pub(in crate::ui) fn choose_audio_folders(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: true,
@@ -75,6 +76,7 @@ impl PlayerView {
 
     pub(in crate::ui) fn choose_video_folders(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: true,

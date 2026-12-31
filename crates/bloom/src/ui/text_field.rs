@@ -231,14 +231,18 @@ impl TextField {
 
     fn copy(&self, text: &str, cx: &mut App) {
         if !self.selection.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                text[self.selection.clone()].to_string(),
-            ));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text[self.selection.clone()].to_string()),
+            );
         }
     }
 
     fn paste(&mut self, text: &mut String, cx: &mut App) {
-        if let Some(pasted) = cx.read_from_clipboard().and_then(|c| c.text()) {
+        if let Some(pasted) = cx
+            .read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+        {
             self.replace(text, &pasted.replace(['\n', '\r'], " "));
         }
     }

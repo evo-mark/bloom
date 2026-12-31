@@ -318,7 +318,10 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         let Some(editor) = &mut self.details_editor else {
             return;
         };
@@ -350,6 +353,7 @@ impl PlayerView {
 
     pub(in crate::ui) fn choose_details_poster(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: false,

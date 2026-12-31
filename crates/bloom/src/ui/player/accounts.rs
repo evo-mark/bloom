@@ -5,7 +5,10 @@ use super::*;
 impl PlayerView {
     /// The token is usually pasted. It's saved on every change, with surrounding spaces trimmed.
     pub(in crate::ui) fn token_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         let lb = &mut self.config.integrations.listenbrainz;
         let mut token = lb.token.clone().unwrap_or_default();
         if edit_query(&mut token, ev, clipboard).is_none() {

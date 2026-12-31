@@ -4,7 +4,10 @@ use super::*;
 
 impl PlayerView {
     pub(in crate::ui) fn exclusion_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         match edit_query(&mut self.privacy.text, ev, clipboard) {
             Some(true) => self.add_exclusion(cx),
             Some(false) => self.privacy.error = None,

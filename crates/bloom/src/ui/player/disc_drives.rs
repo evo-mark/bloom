@@ -392,7 +392,10 @@ impl PlayerView {
 
     /// The button says "Copied" for a moment.
     pub(in crate::ui) fn copy_disc_id(&mut self, id: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_owned()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(id.to_owned()),
+        );
         let Some(picker) = self.disc_picker.as_mut() else {
             return;
         };
@@ -442,7 +445,10 @@ impl PlayerView {
     }
 
     pub(in crate::ui) fn add_key_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         let Some(state) = &mut self.add_key else {
             return;
         };

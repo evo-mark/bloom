@@ -206,7 +206,10 @@ impl PlayerView {
         ev: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+        let clipboard = || {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        };
         let Some(dialog) = &mut self.chapter_dialog else {
             return;
         };

@@ -171,6 +171,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: false,

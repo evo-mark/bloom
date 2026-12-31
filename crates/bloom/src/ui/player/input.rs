@@ -212,9 +212,10 @@ impl PlayerView {
             self.scroll_steps = (0.0, 0.0);
             return;
         }
-        // Mouse wheels report lines (one step each); touchpads report pixels.
+        // Mouse wheels report lines (one step each), or pages when set to scroll a page at a time
+        // (a step each too); touchpads report pixels.
         let (dx, dy) = match ev.delta {
-            ScrollDelta::Lines(p) => (p.x, p.y),
+            ScrollDelta::Lines(p) | ScrollDelta::Pages(p) => (p.x, p.y),
             ScrollDelta::Pixels(p) => (
                 f32::from(p.x) / SCROLL_STEP_PX,
                 f32::from(p.y) / SCROLL_STEP_PX,

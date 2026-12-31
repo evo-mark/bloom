@@ -138,7 +138,10 @@ impl PlayerView {
                 self.search_text(which).clear();
             }
         } else {
-            let clipboard = || cx.read_from_clipboard().and_then(|c| c.text());
+            let clipboard = || {
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|c| c.text())
+            };
             match edit_query(self.search_text(which), ev, clipboard) {
                 Some(true) => self.refocus_player = true,
                 Some(false) => {}

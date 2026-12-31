@@ -164,6 +164,7 @@ impl PlayerView {
     /// The first chosen file plays and any others are queued after it.
     pub(in crate::ui) fn prompt_open_file(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: true,
@@ -199,6 +200,7 @@ impl PlayerView {
 
     pub(in crate::ui) fn prompt_open(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: false,
