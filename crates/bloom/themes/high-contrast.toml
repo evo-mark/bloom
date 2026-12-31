@@ -29,6 +29,8 @@ logo = "#ffd60a"
 glow = "#ffd60a40"
 glow_alt = "#ffffff30"
 success = "#7dffb3"
+# Filled stars of a rating.
+rating = "#ffd23f"
 error = "#ff8080"
 error_bg = "#5c0000"
 # Destructive actions (e.g. Reset)

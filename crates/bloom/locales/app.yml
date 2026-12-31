@@ -206,6 +206,18 @@ videos.sort.oldest:
   en-GB: "Year: oldest first"
 videos.sort.recently_watched:
   en-GB: "Recently watched"
+videos.sort.rating:
+  en-GB: "Rating: highest first"
+rating.label:
+  en-GB: "Rating"
+rating.show:
+  en-GB: "Rate the show"
+rating.none:
+  en-GB: "Not rated"
+rating.stars:
+  en-GB: "%{n} of %{max} stars"
+rating.one_star:
+  en-GB: "1 of %{max} stars"
 details.edit:
   en-GB: "Edit details…"
 details.heading:

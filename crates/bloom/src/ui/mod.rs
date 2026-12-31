@@ -35,6 +35,7 @@ mod presence;
 mod previews;
 mod queue_panel;
 mod quick_menu;
+mod rating;
 mod recent;
 mod resume_prompt;
 mod scrollbar;

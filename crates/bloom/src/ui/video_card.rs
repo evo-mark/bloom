@@ -12,9 +12,11 @@ use gpui::{
     App, Context, IntoElement, ObjectFit, Render, SharedString, WeakEntity, Window, div,
     prelude::*, px, svg,
 };
+use rust_i18n::t;
 
 use super::PlayerView;
 use super::image_cache::cached_img;
+use super::rating::RatingInput;
 use super::theme::colors;
 use super::video_details::Target;
 
@@ -32,6 +34,8 @@ pub(super) struct VideoCard {
     pub genres: Vec<String>,
     pub overview: Option<String>,
     pub poster: Option<PathBuf>,
+    /// Your stars, if you've rated it.
+    pub rating: Option<u8>,
     /// Watching it: "Played" → "3 times", "Last watched" → "Yesterday, 21:10"…
     pub stats: Vec<(SharedString, String)>,
     /// Its file(s): "File" → "~/Videos/Brazil.mkv", "Size" → "2.3 GB"…
@@ -103,6 +107,11 @@ impl Render for CardView {
                             .child(card.subtitle.clone()),
                     )
                 })
+                .children(card.rating.map(|stars| {
+                    RatingInput::new("card-rating", stars, t!("rating.label"))
+                        .stars(crate::videos::ratings::MAX_STARS)
+                        .size(14.)
+                }))
                 .when(!card.genres.is_empty(), |d| {
                     d.child(div().flex().flex_wrap().gap_1().pt_1().children(
                         card.genres.iter().map(|g| {

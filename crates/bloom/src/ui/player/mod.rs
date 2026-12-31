@@ -127,6 +127,7 @@ use crate::tray::{Tray, TrayIcon, TrayState};
 use crate::user_chapters::{self, UserChapter, UserChapters};
 use crate::video_frames;
 use crate::videos::overrides::{Override, Overrides};
+use crate::videos::ratings::{Rated, Ratings};
 use crate::{bdplus, keys};
 
 mod accounts;
@@ -582,6 +583,8 @@ pub struct PlayerView {
     videos_inertia: Inertia,
     /// The user's corrections to the Videos page.
     video_overrides: Overrides,
+    /// Your star ratings of films, shows and episodes.
+    video_ratings: Arc<Ratings>,
     video_item_menu: Option<ItemMenu>,
     details_editor: Option<DetailsEditor>,
     /// Cached with the key it was built for, and rebuilt only when that key changes.
@@ -1002,6 +1005,7 @@ impl PlayerView {
             videos_show_scroll: gpui::ScrollHandle::new(),
             videos_inertia: Inertia::default(),
             video_overrides: Overrides::default(),
+            video_ratings: Arc::default(),
             video_item_menu: None,
             details_editor: None,
             music_order: None,

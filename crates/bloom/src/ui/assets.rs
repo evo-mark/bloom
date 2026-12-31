@@ -224,6 +224,14 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/skip-forward.svg"),
     ),
     (
+        "icons/star.svg",
+        include_bytes!("../../assets/icons/star.svg"),
+    ),
+    (
+        "icons/star-fill.svg",
+        include_bytes!("../../assets/icons/star-fill.svg"),
+    ),
+    (
         "icons/stop.svg",
         include_bytes!("../../assets/icons/stop.svg"),
     ),

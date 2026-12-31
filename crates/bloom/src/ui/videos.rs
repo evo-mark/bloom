@@ -20,12 +20,14 @@ use super::a11y::{Accessible, with_menu_key};
 use super::image_cache::cached_img;
 use super::music::{Search, SearchBox, layout_toggle, search_field};
 use super::overlay::text_button;
+use super::rating::{RatingInput, spoken};
 use super::scrollbar::{Bar, Scrollbar};
 use super::settings::select_sized;
 use super::theme::colors;
 use super::video_card;
 use super::video_details::Target;
 use crate::config::{MusicLayout, VideoSort};
+use crate::videos::ratings::{MAX_STARS, Rated, Ratings};
 use crate::videos::{Episode, Film, Library, Show};
 
 /// Identifies the sort select's option list.
@@ -82,6 +84,8 @@ pub(super) struct VideosModel {
     /// Frames from played files with no picture of their own
     /// ([`crate::video_frames`]).
     pub frames: HashMap<PathBuf, PathBuf>,
+    /// Your star ratings.
+    pub ratings: Arc<Ratings>,
     /// The tab's films or shows to show, in order (indexes into
     /// `library.films` or `library.shows`).
     pub order: Vec<usize>,
@@ -117,6 +121,7 @@ pub(super) fn film_order(
     sort: VideoSort,
     search: &Search,
     watched: &Watched,
+    ratings: &Ratings,
 ) -> Vec<usize> {
     let mut order: Vec<usize> = (0..films.len())
         .filter(|&i| search.matches(&films[i].title))
@@ -134,6 +139,10 @@ pub(super) fn film_order(
         }
         VideoSort::RecentlyWatched => {
             order.sort_by_key(|&i| std::cmp::Reverse(last_watched(&films[i])))
+        }
+        // Unrated last.
+        VideoSort::Rating => {
+            order.sort_by_key(|&i| std::cmp::Reverse(ratings.file(&films[i].path)))
         }
     }
     order
@@ -189,6 +198,7 @@ pub(super) fn show_order(
     sort: VideoSort,
     search: &Search,
     watched: &Watched,
+    ratings: &Ratings,
 ) -> (Vec<usize>, HashMap<usize, EpisodeHit>) {
     let hits: HashMap<usize, EpisodeHit> = (0..shows.len())
         .filter_map(|i| Some((i, episode_hit(&shows[i], search)?)))
@@ -213,6 +223,9 @@ pub(super) fn show_order(
         }
         VideoSort::RecentlyWatched => {
             order.sort_by_cached_key(|&i| std::cmp::Reverse(last_watched(&shows[i])))
+        }
+        VideoSort::Rating => {
+            order.sort_by_key(|&i| std::cmp::Reverse(ratings.show(&shows[i].override_key)))
         }
     }
     (order, hits)
@@ -271,6 +284,7 @@ fn sort_label(sort: VideoSort) -> SharedString {
         VideoSort::Year => t!("videos.sort.newest"),
         VideoSort::OldestFirst => t!("videos.sort.oldest"),
         VideoSort::RecentlyWatched => t!("videos.sort.recently_watched"),
+        VideoSort::Rating => t!("videos.sort.rating"),
     }
     .into()
 }
@@ -388,6 +402,7 @@ fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
         layout,
         progress,
         frames,
+        ratings,
         order,
         hits,
         scroll,
@@ -430,11 +445,13 @@ fn items(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyElement {
                             let film = library.films.get(i)?;
                             let progress = progress.get(&film.path).copied().unwrap_or_default();
                             let frame = frames.get(&film.path).cloned();
-                            Some(film_item(i, film, progress, frame, layout, &player))
+                            let stars = ratings.file(&film.path);
+                            Some(film_item(i, film, progress, frame, stars, layout, &player))
                         }
                         VideosTab::Tv => {
                             let show = library.shows.get(i)?;
-                            Some(show_item(i, show, hits.get(&i), layout, &player))
+                            let stars = ratings.show(&show.override_key);
+                            Some(show_item(i, show, hits.get(&i), stars, layout, &player))
                         }
                     });
                     row.children(row_items)
@@ -606,16 +623,36 @@ fn picture(
         }))
 }
 
-/// A poster tile: the picture, a title and a detail line under it.
+/// Small stars for `stars`, if it's rated, to show beside its details.
+fn rating_badge(id: (&'static str, usize), stars: Option<u8>) -> Option<RatingInput> {
+    stars.map(|stars| {
+        RatingInput::new(id, stars, t!("rating.label"))
+            .stars(MAX_STARS)
+            .size(11.)
+    })
+}
+
+/// What a tile or row is called to a screen reader: its title, and its
+/// rating if it has one.
+fn item_label(title: &str, stars: Option<u8>) -> String {
+    match stars {
+        Some(stars) => format!("{title}, {}", spoken(stars, MAX_STARS, false)),
+        None => title.to_string(),
+    }
+}
+
+/// A poster tile: the picture, a title and a detail line under it (with
+/// its stars, if rated).
 fn tile(
     id: (&'static str, usize),
     poster: impl IntoElement,
     title: String,
     detail: String,
+    stars: Option<u8>,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .list_item(title.clone())
+        .list_item(item_label(&title, stars))
         .w(px(POSTER_W))
         .flex()
         .flex_col()
@@ -631,25 +668,36 @@ fn tile(
                 .child(div().text_sm().truncate().child(title))
                 .child(
                     div()
-                        .text_xs()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(detail),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_xs()
+                                .truncate()
+                                .text_color(colors().muted)
+                                .child(detail),
+                        )
+                        .children(rating_badge((id.0, id.1), stars)),
                 ),
         )
 }
 
-/// A list row: the picture, two lines, and a count on the right.
+/// A list row: the picture, two lines, and its stars (if rated) and a
+/// count on the right.
 fn row(
     id: (&'static str, usize),
     picture: impl IntoElement,
     title: String,
     detail: String,
     count: String,
+    stars: Option<u8>,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .list_item(title.clone())
+        .list_item(item_label(&title, stars))
         .flex()
         .items_center()
         .gap_3()
@@ -674,6 +722,7 @@ fn row(
                         .child(detail),
                 ),
         )
+        .children(rating_badge((id.0, id.1), stars).map(|r| r.size(12.)))
         .child(
             div()
                 .flex_none()
@@ -688,6 +737,7 @@ fn film_item(
     film: &Film,
     progress: Progress,
     frame: Option<PathBuf>,
+    stars: Option<u8>,
     layout: MusicLayout,
     player: &WeakEntity<PlayerView>,
 ) -> AnyElement {
@@ -730,6 +780,7 @@ fn film_item(
                 Some(edition) => format!("{year} · {edition}"),
                 None => year,
             },
+            stars,
         )
         .on_click(open)
         .tooltip(card)
@@ -753,6 +804,7 @@ fn film_item(
                 name,
                 overview,
                 year,
+                stars,
             )
             .on_click(open)
             .tooltip(card)
@@ -805,6 +857,7 @@ fn show_item(
     i: usize,
     show: &Show,
     hit: Option<&EpisodeHit>,
+    stars: Option<u8>,
     layout: MusicLayout,
     player: &WeakEntity<PlayerView>,
 ) -> AnyElement {
@@ -835,6 +888,7 @@ fn show_item(
             picture(show.poster.clone(), POSTER_W, POSTER_H, 40., None),
             show.name.clone(),
             detail.clone(),
+            stars,
         )
         .on_click(open)
         .tooltip(card())
@@ -861,6 +915,7 @@ fn show_item(
                     .join(" · "),
             },
             show_detail(show),
+            stars,
         )
         .on_click(open)
         .tooltip(card())
@@ -894,6 +949,18 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
         facts.push(year.to_string());
     }
     facts.push(show_detail(show));
+    let rate = {
+        let player = cx.entity().downgrade();
+        let rated = Rated::Show(show.override_key.clone());
+        let stars = model.ratings.get(&rated).unwrap_or(0);
+        RatingInput::new("videos-show-rating", stars, t!("rating.show"))
+            .stars(MAX_STARS)
+            .size(18.)
+            .on_change(move |stars, _, cx| {
+                let rated = rated.clone();
+                let _ = player.update(cx, |view, cx| view.rate_video(rated, stars, cx));
+            })
+    };
     let hero =
         div()
             .flex()
@@ -919,6 +986,7 @@ fn show_page(show: &Show, model: &VideosModel, cx: &mut Context<PlayerView>) -> 
                             .text_color(colors().muted)
                             .child(facts.join(" · ")),
                     )
+                    .child(rate)
                     .when(!show.genres.is_empty(), |d| {
                         d.child(div().flex().flex_wrap().gap_1p5().children(
                             show.genres.iter().map(|g| {
@@ -1060,9 +1128,22 @@ fn episode_row(
     };
     let path = episode.path.clone();
     let resume = progress.resume;
+    let id = season as usize * 10_000 + i;
+    let stars = model.ratings.file(&episode.path);
+    let aired = episode.aired.as_deref().map(aired);
+    let facts = (aired.is_some() || stars.is_some()).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(colors().faint)
+            .children(aired)
+            .children(rating_badge(("videos-episode-rating", id), stars))
+    });
     div()
-        .id(("videos-episode", season as usize * 10_000 + i))
-        .list_item(heading.clone())
+        .id(("videos-episode", id))
+        .list_item(item_label(&heading, stars))
         .flex()
         .gap_4()
         .p_2()
@@ -1087,12 +1168,7 @@ fn episode_row(
                 .flex_col()
                 .gap_1()
                 .child(div().truncate().child(heading))
-                .children(
-                    episode
-                        .aired
-                        .as_deref()
-                        .map(|a| div().text_xs().text_color(colors().faint).child(aired(a))),
-                )
+                .children(facts)
                 .children(episode.overview.clone().map(|o| {
                     div()
                         .text_sm()
@@ -1155,8 +1231,11 @@ mod tests {
             film("Cunk on Life", 2024, 20),
         ];
         let watched: Watched = [(PathBuf::from("/films/Brazil.mkv"), 500)].into();
+        let mut ratings = Ratings::default();
+        ratings.set(&Rated::File("/films/Cunk on Life.mkv".into()), 5);
+        ratings.set(&Rated::File("/films/Brazil.mkv".into()), 3);
         let titles = |sort, search: &str| -> Vec<&str> {
-            film_order(&films, sort, &Search::new(search), &watched)
+            film_order(&films, sort, &Search::new(search), &watched, &ratings)
                 .into_iter()
                 .map(|i| films[i].title.as_str())
                 .collect()
@@ -1185,6 +1264,11 @@ mod tests {
             titles(VideoSort::RecentlyWatched, ""),
             ["Brazil", "Amélie", "Cunk on Life"],
             "never watched: A to Z after"
+        );
+        assert_eq!(
+            titles(VideoSort::Rating, ""),
+            ["Cunk on Life", "Brazil", "Amélie"],
+            "unrated last"
         );
         assert_eq!(titles(VideoSort::AToZ, "AMELIE"), ["Amélie"]);
         assert_eq!(titles(VideoSort::AToZ, "cunk on"), ["Cunk on Life"]);
@@ -1232,9 +1316,16 @@ mod tests {
             VideoSort::RecentlyWatched,
             &Search::new(""),
             &watched,
+            &Ratings::default(),
         );
         assert_eq!(order, [1, 0]);
-        let (order, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("black"), &watched);
+        let (order, hits) = show_order(
+            &shows,
+            VideoSort::AToZ,
+            &Search::new("black"),
+            &watched,
+            &Ratings::default(),
+        );
         assert_eq!(order, [1]);
         assert!(hits.is_empty(), "found by name: no episode shown");
     }
@@ -1271,7 +1362,13 @@ mod tests {
             ],
         }];
         let none = Watched::new();
-        let (order, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("harvest"), &none);
+        let (order, hits) = show_order(
+            &shows,
+            VideoSort::AToZ,
+            &Search::new("harvest"),
+            &none,
+            &Ratings::default(),
+        );
         assert_eq!(order, [0]);
         assert_eq!(
             hits.get(&0),
@@ -1280,19 +1377,37 @@ mod tests {
                 label: "S2 E3 · Harvest".into()
             })
         );
-        let (_, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("an"), &none);
+        let (_, hits) = show_order(
+            &shows,
+            VideoSort::AToZ,
+            &Search::new("an"),
+            &none,
+            &Ratings::default(),
+        );
         assert_eq!(
             hits.get(&0).map(|h| h.label.as_str()),
             None,
             "“an” is in the name"
         );
-        let (_, hits) = show_order(&shows, VideoSort::AToZ, &Search::new("ss"), &none);
+        let (_, hits) = show_order(
+            &shows,
+            VideoSort::AToZ,
+            &Search::new("ss"),
+            &none,
+            &Ratings::default(),
+        );
         assert_eq!(
             hits.get(&0).map(|h| h.label.as_str()),
             Some("S1 E1 · Kassa, and 1 more"),
             "Kassa and Messenger"
         );
-        let (order, _) = show_order(&shows, VideoSort::AToZ, &Search::new("zzz"), &none);
+        let (order, _) = show_order(
+            &shows,
+            VideoSort::AToZ,
+            &Search::new("zzz"),
+            &none,
+            &Ratings::default(),
+        );
         assert!(order.is_empty());
     }
 

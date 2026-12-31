@@ -17,10 +17,12 @@ use super::drop_prompt::Media;
 use super::image_cache::cached_img;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::playlists::NewItems;
+use super::rating::RatingInput;
 use super::theme::colors;
 use super::video_menu::item;
 use crate::playlists::PlaylistVideo;
 use crate::videos::overrides::Override;
+use crate::videos::ratings::{MAX_STARS, Rated};
 
 /// What's being corrected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub(super) enum Target {
 pub(super) struct ItemMenu {
     /// Its top left corner (window coordinates).
     pub at: Point<Pixels>,
+    /// What its stars rate.
+    pub rated: Rated,
     /// What "Edit details…" corrects (`None`: an episode, which has none).
     pub target: Option<Target>,
     /// What it's called now (for the dialog's heading).
@@ -165,10 +169,33 @@ impl DetailsEditor {
     }
 }
 
-/// The right-click menu at `menu.at`.
-pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoElement {
+/// The right-click menu at `menu.at`; `stars` is its rating now.
+pub(super) fn menu(menu: &ItemMenu, stars: u8, cx: &mut Context<PlayerView>) -> impl IntoElement {
     let name = menu.name.clone();
     let at = menu.at;
+    let rating = {
+        let player = cx.entity().downgrade();
+        let rated = menu.rated.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .pl(px(30.))
+            .py_1p5()
+            .text_sm()
+            .text_color(colors().text)
+            .child(t!("rating.label").to_string())
+            .child(
+                RatingInput::new("vim-rating", stars, t!("rating.label"))
+                    .stars(MAX_STARS)
+                    .on_change(move |stars, _, cx| {
+                        let rated = rated.clone();
+                        let _ = player.update(cx, |view, cx| view.rate_video(rated, stars, cx));
+                    }),
+            )
+    };
     let edit = menu.target.clone().map(|target| {
         item(
             "vim-edit-details",
@@ -236,6 +263,8 @@ pub(super) fn menu(menu: &ItemMenu, cx: &mut Context<PlayerView>) -> impl IntoEl
                 .w(px(220.))
                 .flex_col()
                 .p_1()
+                .child(rating)
+                .child(div().my_1().h(px(1.)).bg(colors().border))
                 .children(add)
                 .children(edit)
                 .children(file_items),

@@ -5,6 +5,7 @@
 pub mod info;
 pub mod names;
 pub mod overrides;
+pub mod ratings;
 pub mod tvdb;
 
 use std::collections::{BTreeMap, HashMap};

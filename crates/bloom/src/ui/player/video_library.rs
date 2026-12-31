@@ -21,6 +21,11 @@ impl PlayerView {
         self.video_overrides = Overrides::default_path()
             .map(|p| Overrides::load(&p))
             .unwrap_or_default();
+        self.video_ratings = Arc::new(
+            Ratings::default_path()
+                .map(|p| Ratings::load(&p))
+                .unwrap_or_default(),
+        );
         let updates = crate::videos::start(
             video.roots(),
             video.hidden_extensions.clone(),
@@ -76,10 +81,22 @@ impl PlayerView {
             .collect();
         let (mut order, hits) = match self.videos_tab {
             VideosTab::Films => (
-                videos::film_order(&self.videos.films, sort, &search, &watched),
+                videos::film_order(
+                    &self.videos.films,
+                    sort,
+                    &search,
+                    &watched,
+                    &self.video_ratings,
+                ),
                 HashMap::new(),
             ),
-            VideosTab::Tv => videos::show_order(&self.videos.shows, sort, &search, &watched),
+            VideosTab::Tv => videos::show_order(
+                &self.videos.shows,
+                sort,
+                &search,
+                &watched,
+                &self.video_ratings,
+            ),
         };
         let library = &self.videos;
         let genres_of = |i: usize| -> &[String] {
@@ -126,6 +143,7 @@ impl PlayerView {
             no_folders: self.config.video.roots().is_empty(),
             progress: self.video_progress(),
             frames: self.played_frames.clone(),
+            ratings: self.video_ratings.clone(),
         }
     }
 
@@ -184,12 +202,13 @@ impl PlayerView {
                 .map(playlist_ui::show_items)
                 .unwrap_or_default(),
         };
-        let file = match &target {
-            DetailsTarget::Film(path) => Some(path.clone()),
-            DetailsTarget::Show(_) => None,
+        let (file, rated) = match &target {
+            DetailsTarget::Film(path) => (Some(path.clone()), Rated::File(path.clone())),
+            DetailsTarget::Show(key) => (None, Rated::Show(key.clone())),
         };
         self.video_item_menu = Some(ItemMenu {
             at,
+            rated,
             target: Some(target),
             name,
             videos,
@@ -217,6 +236,7 @@ impl PlayerView {
         };
         self.video_item_menu = Some(ItemMenu {
             at,
+            rated: Rated::File(path.clone()),
             target: None,
             name: episode.title.clone(),
             videos: vec![episode],
@@ -224,6 +244,21 @@ impl PlayerView {
         });
         self.video_menu = None;
         self.quick_menu = None;
+        cx.notify();
+    }
+
+    /// Rate it `stars` (0: not rated). The file is read again first, so
+    /// hand edits made meanwhile are kept.
+    pub(in crate::ui) fn rate_video(&mut self, what: Rated, stars: u8, cx: &mut Context<Self>) {
+        let Some(path) = Ratings::default_path() else {
+            return;
+        };
+        let mut ratings = Ratings::load(&path);
+        ratings.set(&what, stars);
+        if let Err(e) = ratings.save(&path) {
+            tracing::warn!(error = %e, "can't save video rating");
+        }
+        self.video_ratings = Arc::new(ratings);
         cx.notify();
     }
 
@@ -526,6 +561,7 @@ impl PlayerView {
                     genres: film.genres.clone(),
                     overview: film.overview.clone(),
                     poster: film.poster.clone(),
+                    rating: self.video_ratings.file(&film.path),
                     stats,
                     file,
                 })
@@ -596,6 +632,7 @@ impl PlayerView {
                     genres: show.genres.clone(),
                     overview: show.overview.clone(),
                     poster: show.poster.clone(),
+                    rating: self.video_ratings.show(key),
                     stats,
                     file,
                 })

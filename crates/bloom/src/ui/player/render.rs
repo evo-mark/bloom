@@ -595,7 +595,11 @@ impl Render for PlayerView {
                         }),
                     ),
                 )
-                .child(video_details::menu(menu, cx))
+                .child(video_details::menu(
+                    menu,
+                    self.video_ratings.get(&menu.rated).unwrap_or(0),
+                    cx,
+                ))
             })
             .when_some(self.details_editor.as_ref(), |d, editor| {
                 let focused = editor.focus.iter().position(|f| f.is_focused(window));

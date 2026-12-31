@@ -56,6 +56,8 @@ pub(super) struct Palette {
     pub glow: Rgba,
     pub glow_alt: Rgba,
     pub success: Rgba,
+    /// Filled stars of a rating.
+    pub rating: Rgba,
     pub error: Rgba,
     /// Error banner.
     pub error_bg: Rgba,
