@@ -54,7 +54,7 @@ use super::media_menu::{
     SubtitleChoice, SubtitlePick, language_name,
 };
 use super::music::{self, SearchBox};
-use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus, edit_query};
+use super::opensubtitles_dialog::{self, SearchState, Status as SearchStatus};
 use super::overlay::{self, text_button};
 use super::pip::{self, MiniPlayer};
 use super::playlists::{
@@ -77,7 +77,7 @@ use super::sidebar::{self, SidebarItem};
 use super::song_menu::{self, SongMenu, SongMenuModel};
 use super::subtitle_text;
 use super::tag_editor::{self, Status as TagStatus, TagEditor};
-use super::text_field::Edit;
+use super::text_field::{Edit, TextField};
 use super::theme::{self, colors};
 use super::title_bar::{self, SidebarToggle};
 use super::unlock::{self, Unlock};
@@ -569,8 +569,10 @@ pub struct PlayerView {
     library_status: LibraryStatus,
     /// Artists are matched by name, albums by title.
     music_search: String,
+    music_search_field: TextField,
     music_search_focus: FocusHandle,
     videos_search: String,
+    videos_search_field: TextField,
     videos_search_focus: FocusHandle,
     videos_scroll: UniformListScrollHandle,
     videos_bar: super::scrollbar::Bar,
@@ -840,6 +842,7 @@ impl PlayerView {
             subtitle_font: AutocompleteState::new(cx.focus_handle()),
             integrations: IntegrationsState {
                 token_focus: cx.focus_handle(),
+                token_field: TextField::default(),
                 show_token: false,
                 librefm: LibreFmLink::Idle,
             },
@@ -994,8 +997,10 @@ impl PlayerView {
             music: Arc::default(),
             library_status: LibraryStatus::default(),
             music_search: String::new(),
+            music_search_field: TextField::default(),
             music_search_focus: cx.focus_handle(),
             videos_search: String::new(),
+            videos_search_field: TextField::default(),
             videos_search_focus: cx.focus_handle(),
             videos_scroll: UniformListScrollHandle::new(),
             videos_bar: Default::default(),

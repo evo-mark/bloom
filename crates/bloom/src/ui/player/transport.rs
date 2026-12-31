@@ -74,6 +74,7 @@ impl PlayerView {
             search: self.music_search.clone().into(),
             search_focus: self.music_search_focus.clone(),
             search_focused: self.music_search_focus.is_focused(window),
+            search_field: self.music_search_field.clone(),
             width: f32::from(window.viewport_size().width) - self.rail_space,
         });
         let page = div()

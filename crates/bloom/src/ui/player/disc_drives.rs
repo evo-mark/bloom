@@ -431,6 +431,7 @@ impl PlayerView {
             disc_id,
             title,
             input: String::new(),
+            field: TextField::default(),
             focus,
             error: None,
             busy: false,
@@ -444,18 +445,20 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(in crate::ui) fn add_key_parts(&mut self) -> Option<(&mut TextField, &str)> {
+        self.add_key
+            .as_mut()
+            .map(|s| (&mut s.field, s.input.as_str()))
+    }
+
     pub(in crate::ui) fn add_key_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let Some(state) = &mut self.add_key else {
             return;
         };
         if state.busy {
             return;
         }
-        match state.key(ev, clipboard) {
+        match state.key(ev, cx) {
             Some(true) => self.submit_add_key(cx),
             Some(false) => {}
             None => return, // not ours (e.g. Esc closes the dialog)

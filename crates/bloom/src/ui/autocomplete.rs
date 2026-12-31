@@ -8,14 +8,14 @@
 //! handled here.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, SharedString, anchored, deferred,
-    div, point, prelude::*, px,
+    AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    SharedString, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::PlayerView;
 use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea, Scrollers};
-use super::opensubtitles_dialog::edit_query;
+use super::text_field::{self, Edit, TextField};
 use super::theme::colors;
 
 /// The most suggestions listed at once (the rest are a few letters away).
@@ -28,6 +28,8 @@ pub(super) struct AutocompleteState {
     pub focus: FocusHandle,
     /// What's typed, while searching; `None` shows the chosen value.
     query: Option<String>,
+    /// Its cursor and selection.
+    field: TextField,
     /// The suggestion ↑ and ↓ have reached (into [`Self::matches`]).
     highlighted: usize,
     /// Everything that can be picked.
@@ -39,6 +41,7 @@ impl AutocompleteState {
         Self {
             focus,
             query: None,
+            field: TextField::default(),
             highlighted: 0,
             options: Vec::new(),
         }
@@ -87,6 +90,7 @@ impl AutocompleteState {
 
     fn begin(&mut self) {
         self.query = Some(String::new());
+        self.field = TextField::default();
         self.highlighted = 0;
     }
 
@@ -150,7 +154,6 @@ pub(super) fn autocomplete(
         on_pick,
     } = field;
     let searching = focused && state.searching();
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
     let query = state.query.clone().unwrap_or_default();
     let to_focus = state.focus.clone();
 
@@ -174,21 +177,18 @@ pub(super) fn autocomplete(
         })
         .hover(|s| s.border_color(colors().highlight))
         .cursor_text()
-        .child(div().flex_1().min_w(px(0.)).flex().items_center().map(|d| {
-            if !searching {
-                d.child(div().min_w(px(0.)).truncate().child(value))
-            } else if query.is_empty() {
-                d.child(caret()).child(
-                    div()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(placeholder),
-                )
+        .map(|d| {
+            if searching {
+                d.child(text_field::content(
+                    &state.field,
+                    &query,
+                    Some(placeholder),
+                    true,
+                ))
             } else {
-                d.child(div().min_w(px(0.)).truncate().child(query))
-                    .child(caret().ml(px(1.)))
+                d.child(div().flex_1().min_w(px(0.)).truncate().child(value))
             }
-        }))
+        })
         .child(div().flex_none().text_color(colors().muted).child("▾"))
         .on_click(cx.listener(move |view, _, window, cx| {
             window.focus(&to_focus, cx);
@@ -200,6 +200,33 @@ pub(super) fn autocomplete(
             }
             cx.notify();
         }))
+        // While searching, the mouse places the cursor and selects.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                let state = reach(view);
+                if let Some(query) = &state.query {
+                    state.field.mouse_down(query, ev);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(move |view, ev: &MouseMoveEvent, _, cx| {
+            let state = reach(view);
+            if let Some(query) = &state.query
+                && state.field.mouse_move(query, ev)
+            {
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, _| reach(view).field.mouse_up()),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, _| reach(view).field.mouse_up()),
+        )
         .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
             if key(view, reach, on_open, on_pick, ev, window, cx) {
                 cx.stop_propagation();
@@ -346,13 +373,14 @@ fn key(
             true
         }
         _ => {
-            let clipboard = || {
-                cx.read_clipboard(gpui::ClipboardKind::Standard)
-                    .and_then(|c| c.text())
-            };
-            let mut query = reach(view).query.clone().unwrap_or_default();
-            if edit_query(&mut query, ev, clipboard).is_none() {
-                return false; // not ours (shortcuts)
+            let state = reach(view);
+            let mut query = state.query.clone().unwrap_or_default();
+            match state.field.key(&mut query, ev, cx) {
+                Edit::Ignored => return false, // not ours (shortcuts)
+                // Moving the cursor only means something while searching.
+                Edit::Moved | Edit::Submit if !searching => return false,
+                Edit::Moved | Edit::Submit => return true,
+                Edit::Changed => {}
             }
             if !searching {
                 on_open(view, cx);

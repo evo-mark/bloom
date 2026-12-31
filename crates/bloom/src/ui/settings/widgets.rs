@@ -4,18 +4,20 @@
 use super::*;
 
 /// A one-line text field (as in "Never remember items matching"): `hint`
-/// shows while it's empty; key presses go to `on_key`.
+/// shows while it's empty; key presses go to `on_key`, and `reach` finds
+/// its cursor for the mouse.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn text_field(
     id: &'static str,
     focus: &FocusHandle,
     text: &str,
+    field: &TextField,
+    reach: text_field::Reach,
     hint: Cow<'static, str>,
     focused: bool,
     on_key: impl Fn(&mut PlayerView, &KeyDownEvent, &mut Context<PlayerView>) + 'static,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let to_focus = focus.clone();
     div()
         .id(id)
         .key_context("TextInput")
@@ -41,17 +43,9 @@ pub(super) fn text_field(
         })
         .hover(|s| s.border_color(colors().highlight))
         .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&to_focus, cx))
         .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, _, cx| on_key(view, ev, cx)))
-        .map(|d| {
-            if text.is_empty() {
-                d.when(focused, |d| d.child(caret()))
-                    .child(div().truncate().text_color(colors().muted).child(hint))
-            } else {
-                d.child(div().min_w(px(0.)).truncate().child(text.to_string()))
-                    .when(focused, |d| d.child(caret().ml(px(1.))))
-            }
-        })
+        .map(|d| text_field::mouse(d, focus, reach, cx))
+        .child(text_field::content(field, text, Some(hint.into()), focused))
 }
 
 /// The "Add" button beside a [`text_field`] (or `label` for another add).

@@ -4,21 +4,25 @@
 //! the cursor in view.
 //!
 //! The owner keeps the text and a [`TextField`] (the cursor, selection and
-//! where it was drawn); it passes the field's key and mouse events here and
-//! draws it with [`TextField::element`] (after gpui's `input` example).
+//! where it was drawn); it passes the field's key events to
+//! [`TextField::key`], wires its mouse events with [`mouse`] and draws it
+//! with [`TextField::element`] (after gpui's `input` example). Until it's
+//! clicked or selected, the cursor waits at the end of the text.
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun, Window, fill, point,
-    px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, Div, Element, ElementId, FocusHandle,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, KeyDownEvent, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rgba,
+    ShapedLine, SharedString, Stateful, Style, Styled, TextAlign, TextRun, Window, div, fill,
+    point, prelude::FluentBuilder, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::PlayerView;
 use super::theme::colors;
 
 /// What a key press did.
@@ -34,7 +38,9 @@ pub(super) enum Edit {
     Ignored,
 }
 
-#[derive(Default)]
+/// A clone shares where the field was drawn, so it can be handed to a
+/// page's model and drawn from there.
+#[derive(Default, Clone)]
 pub(super) struct TextField {
     /// Byte offsets into the text.
     selection: Range<usize>,
@@ -42,6 +48,8 @@ pub(super) struct TextField {
     reversed: bool,
     /// Selecting with the mouse held down.
     dragging: bool,
+    /// The cursor has been put somewhere (else it's at the end).
+    placed: bool,
     drawn: Rc<RefCell<Drawn>>,
 }
 
@@ -52,6 +60,21 @@ struct Drawn {
     bounds: Option<Bounds<Pixels>>,
     /// How far long text is scrolled left.
     scroll: Pixels,
+    /// It was drawn as dots ([`TextField::element_masked`]).
+    masked: bool,
+}
+
+/// What a masked field shows for each character.
+const MASK: char = '•';
+
+/// `text` as drawn: a line break as a space (one byte for one, so offsets
+/// still match), or every character as a dot.
+fn shown(text: &str, masked: bool) -> String {
+    if masked {
+        std::iter::repeat_n(MASK, text.chars().count()).collect()
+    } else {
+        text.replace(['\n', '\r'], " ")
+    }
 }
 
 impl TextField {
@@ -178,12 +201,34 @@ impl TextField {
     pub fn select_all(&mut self, text: &str) {
         self.selection = 0..text.len();
         self.reversed = false;
+        self.placed = true;
+    }
+
+    /// Put `with` where the cursor is, in place of any selection, as it is
+    /// (unlike pasting, which keeps to one line).
+    pub fn insert(&mut self, text: &mut String, with: &str) {
+        self.fit(text);
+        self.replace(text, with);
     }
 
     /// The text, cursor and selection, drawn; `focused` shows the cursor
     /// and selection.
     pub fn element(&self, text: &str, focused: bool) -> TextLine {
-        let mut selection = self.selection.clone();
+        self.line(text, focused, false)
+    }
+
+    /// As [`TextField::element`], every character shown as a dot (a
+    /// password).
+    pub fn element_masked(&self, text: &str, focused: bool) -> TextLine {
+        self.line(text, focused, true)
+    }
+
+    fn line(&self, text: &str, focused: bool, masked: bool) -> TextLine {
+        let mut selection = if self.placed {
+            self.selection.clone()
+        } else {
+            text.len()..text.len()
+        };
         selection.end = floor_char(text, selection.end);
         selection.start = floor_char(text, selection.start.min(selection.end));
         let cursor = if self.reversed {
@@ -191,11 +236,19 @@ impl TextField {
         } else {
             selection.end
         };
+        let to_shown = |at: usize| {
+            if masked {
+                text[..at].chars().count() * MASK.len_utf8()
+            } else {
+                at
+            }
+        };
         TextLine {
-            text: SharedString::from(text.to_string()),
-            selection,
-            cursor,
+            text: SharedString::from(shown(text, masked)),
+            selection: to_shown(selection.start)..to_shown(selection.end),
+            cursor: to_shown(cursor),
             focused,
+            masked,
             drawn: self.drawn.clone(),
         }
     }
@@ -249,6 +302,11 @@ impl TextField {
 
     /// Keep the selection inside `text` (which its owner may have changed).
     fn fit(&mut self, text: &str) {
+        if !self.placed {
+            self.placed = true;
+            self.selection = text.len()..text.len();
+            self.reversed = false;
+        }
         let end = floor_char(text, self.selection.end);
         let start = floor_char(text, self.selection.start.min(end));
         self.selection = start..end;
@@ -260,12 +318,90 @@ impl TextField {
         let (Some(line), Some(bounds)) = (&drawn.line, drawn.bounds) else {
             return text.len();
         };
-        if line.text.as_ref() != text {
+        if line.text.as_ref() != shown(text, drawn.masked) {
             return text.len();
         }
-        line.closest_index_for_x(position.x - bounds.left() + drawn.scroll)
-            .min(text.len())
+        let at = line.closest_index_for_x(position.x - bounds.left() + drawn.scroll);
+        if drawn.masked {
+            let n = line.text[..at.min(line.text.len())].chars().count();
+            text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
+        } else {
+            at.min(text.len())
+        }
     }
+}
+
+/// The field's text (`field` drawing it, with the cursor while `focused`),
+/// with `placeholder` faintly behind it while it's empty. Grows to fill
+/// what's left of its row.
+pub(super) fn content(
+    field: &TextField,
+    text: &str,
+    placeholder: Option<SharedString>,
+    focused: bool,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .items_center()
+        .when_some(placeholder.filter(|_| text.is_empty()), |d, p| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .truncate()
+                    .text_color(colors().muted)
+                    .child(p),
+            )
+        })
+        .child(field.element(text, focused))
+}
+
+/// Finds a field's cursor and text in the player, for its mouse events
+/// (`None` if it's gone).
+pub(super) type Reach = for<'a> fn(&'a mut PlayerView) -> Option<(&'a mut TextField, &'a str)>;
+
+/// A field's mouse events: pressing focuses it (`focus`) and places the
+/// cursor, dragging selects.
+pub(super) fn mouse(
+    field: Stateful<Div>,
+    focus: &FocusHandle,
+    reach: Reach,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let focus = focus.clone();
+    let up = move |view: &mut PlayerView,
+                   _: &MouseUpEvent,
+                   _: &mut Window,
+                   _: &mut Context<PlayerView>| {
+        if let Some((field, _)) = reach(view) {
+            field.mouse_up();
+        }
+    };
+    field
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
+                window.focus(&focus, cx);
+                if let Some((field, text)) = reach(view) {
+                    field.mouse_down(text, ev);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(move |view, ev: &MouseMoveEvent, _, cx| {
+            if let Some((field, text)) = reach(view)
+                && field.mouse_move(text, ev)
+            {
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(up))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(up))
 }
 
 /// `at`, or the start of the character it's inside.
@@ -326,6 +462,7 @@ pub(super) struct TextLine {
     selection: Range<usize>,
     cursor: usize,
     focused: bool,
+    masked: bool,
     drawn: Rc<RefCell<Drawn>>,
 }
 
@@ -447,12 +584,33 @@ impl Element for TextLine {
         drawn.line = Some(prepaint.line.clone());
         drawn.bounds = Some(bounds);
         drawn.scroll = scroll;
+        drawn.masked = self.masked;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_at_the_end_until_placed() {
+        let field = TextField::default();
+        assert_eq!(field.element("abc", true).cursor, 3);
+        let mut text = String::from("ab");
+        let mut field = TextField::default();
+        field.insert(&mut text, "c\nd");
+        assert_eq!(text, "abc\nd", "inserted as it is, at the end");
+        assert_eq!(field.element(&text, true).text.as_ref(), "abc d");
+    }
+
+    #[test]
+    fn masks_every_character() {
+        let mut field = TextField::default();
+        field.select_all("aé");
+        let line = field.element_masked("aé", true);
+        assert_eq!(line.text.as_ref(), "••");
+        assert_eq!(line.selection, 0..2 * MASK.len_utf8());
+    }
 
     #[test]
     fn words_and_characters() {

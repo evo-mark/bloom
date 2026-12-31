@@ -4,7 +4,7 @@
   "ignorePaths": [],
   "dictionaryDefinitions": [],
   "dictionaries": [],
-  "words": ["dialog", "evomark", "Jellyfin", "scrobble"],
+  "words": ["colors", "dialog", "evomark", "gpui", "Jellyfin", "scrobble"],
   "ignoreWords": [
     "BDMV",
     "KEYDB",

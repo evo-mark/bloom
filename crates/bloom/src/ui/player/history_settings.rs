@@ -4,17 +4,19 @@ use super::*;
 
 impl PlayerView {
     pub(in crate::ui) fn exclusion_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
-        match edit_query(&mut self.privacy.text, ev, clipboard) {
-            Some(true) => self.add_exclusion(cx),
-            Some(false) => self.privacy.error = None,
-            None => return, // not ours (e.g. Esc closes settings)
+        let privacy = &mut self.privacy;
+        match privacy.field.key(&mut privacy.text, ev, cx) {
+            Edit::Submit => self.add_exclusion(cx),
+            Edit::Changed => self.privacy.error = None,
+            Edit::Moved => {}
+            Edit::Ignored => return, // not ours (e.g. Esc closes settings)
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(in crate::ui) fn exclusion_parts(&mut self) -> (&mut TextField, &str) {
+        (&mut self.privacy.field, &self.privacy.text)
     }
 
     pub(in crate::ui) fn set_exclusion_regex(&mut self, regex: bool, cx: &mut Context<Self>) {

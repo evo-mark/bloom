@@ -22,6 +22,7 @@ use super::inertia::{Inertial, ScrollArea};
 use super::music::duration;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::queue_panel::length;
+use super::text_field::{self, Edit, TextField};
 use super::theme::colors;
 use crate::playlists::{PlaylistKind, PlaylistVideo, Playlists};
 use crate::queues::SavedSong;
@@ -153,6 +154,7 @@ pub(super) enum Naming {
 pub(super) struct NameDialog {
     pub naming: Naming,
     pub input: String,
+    pub field: TextField,
     pub focus: FocusHandle,
 }
 
@@ -160,43 +162,16 @@ impl NameDialog {
     /// Apply a key press. Returns `Some(true)` to save, `Some(false)` if
     /// the key was handled, `None` if it isn't an editing key (Esc
     /// closes).
-    pub fn key(
-        &mut self,
-        ev: &KeyDownEvent,
-        clipboard: impl FnOnce() -> Option<String>,
-    ) -> Option<bool> {
-        let k = &ev.keystroke;
-        let m = k.modifiers;
-        match k.key.as_str() {
-            "enter" => return Some(true),
-            "backspace" if m.control => {
-                let cut = self
-                    .input
-                    .trim_end()
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |i| i + 1);
-                self.input.truncate(cut);
+    pub fn key(&mut self, ev: &KeyDownEvent, cx: &mut gpui::App) -> Option<bool> {
+        match self.field.key(&mut self.input, ev, cx) {
+            Edit::Submit => Some(true),
+            Edit::Changed => {
+                cap(&mut self.input);
+                Some(false)
             }
-            "backspace" => {
-                self.input.pop();
-            }
-            "v" if m.control => {
-                // Its first line.
-                if let Some(text) = clipboard() {
-                    self.push(text.lines().next().unwrap_or_default());
-                }
-            }
-            _ if m.control || m.alt || m.platform => return None,
-            _ => match &k.key_char {
-                Some(ch) if !ch.chars().any(char::is_control) => self.push(ch),
-                _ => return None,
-            },
+            Edit::Moved => Some(false),
+            Edit::Ignored => None,
         }
-        Some(false)
-    }
-
-    fn push(&mut self, text: &str) {
-        push_capped(&mut self.input, text);
     }
 
     /// The name to save, if there is one.
@@ -205,10 +180,11 @@ impl NameDialog {
     }
 }
 
-/// Add `text` to `input`, up to [`MAX_NAME`] characters in all.
-fn push_capped(input: &mut String, text: &str) {
-    let room = MAX_NAME.saturating_sub(input.chars().count());
-    input.extend(text.chars().take(room));
+/// Cut `input` down to [`MAX_NAME`] characters.
+fn cap(input: &mut String) {
+    if let Some((at, _)) = input.char_indices().nth(MAX_NAME) {
+        input.truncate(at);
+    }
 }
 
 fn trimmed(input: &str) -> Option<String> {
@@ -1024,8 +1000,6 @@ pub(super) fn name_dialog(state: &NameDialog, cx: &mut Context<PlayerView>) -> i
         Naming::New { .. } => (t!("playlists.new_title"), t!("playlists.create")),
         Naming::Rename { .. } => (t!("playlists.rename_title"), t!("playlists.save")),
     };
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let to_focus = state.focus.clone();
     let field = div()
         .id("playlist-name-field")
         .key_context("TextInput")
@@ -1039,21 +1013,14 @@ pub(super) fn name_dialog(state: &NameDialog, cx: &mut Context<PlayerView>) -> i
         .border_1()
         .border_color(colors().highlight)
         .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&to_focus, cx))
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.playlist_name_key(ev, cx)))
-        .map(|d| {
-            if state.input.is_empty() {
-                d.child(caret()).child(
-                    div()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(t!("playlists.name_hint")),
-                )
-            } else {
-                d.child(div().min_w(px(0.)).truncate().child(state.input.clone()))
-                    .child(caret().ml(px(1.)))
-            }
-        });
+        .map(|d| text_field::mouse(d, &state.focus, |view| view.playlist_name_parts(), cx))
+        .child(text_field::content(
+            &state.field,
+            &state.input,
+            Some(t!("playlists.name_hint").into()),
+            true,
+        ));
     let can_save = state.name().is_some();
     let save = div()
         .id("playlist-name-save")
@@ -1127,7 +1094,8 @@ mod tests {
     fn names_are_trimmed_and_capped() {
         let mut input = String::from("  ");
         assert_eq!(trimmed(&input), None);
-        push_capped(&mut input, &"é".repeat(MAX_NAME * 2));
+        input.push_str(&"é".repeat(MAX_NAME * 2));
+        cap(&mut input);
         assert_eq!(input.chars().count(), MAX_NAME);
         assert_eq!(trimmed(&input).unwrap().chars().count(), MAX_NAME - 2);
     }

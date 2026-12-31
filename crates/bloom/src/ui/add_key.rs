@@ -10,6 +10,7 @@ use rust_i18n::t;
 use super::PlayerView;
 use super::a11y::Accessible;
 use super::overlay::{backdrop, card, close_button};
+use super::text_field::{self, Edit, TextField};
 use super::theme::colors;
 use crate::key_input::MAX_INPUT;
 
@@ -21,6 +22,7 @@ pub(super) struct AddKeyState {
     pub title: String,
     /// What's been typed or pasted, as is; trimmed and checked on Add.
     pub input: String,
+    pub field: TextField,
     pub focus: FocusHandle,
     pub error: Option<SharedString>,
     /// Saving.
@@ -30,66 +32,47 @@ pub(super) struct AddKeyState {
 impl AddKeyState {
     /// Apply a key press. Returns `Some(true)` to add, `Some(false)` if the
     /// key was handled, `None` if it isn't an editing key (Esc closes).
-    pub fn key(
-        &mut self,
-        ev: &KeyDownEvent,
-        clipboard: impl FnOnce() -> Option<String>,
-    ) -> Option<bool> {
+    pub fn key(&mut self, ev: &KeyDownEvent, cx: &mut gpui::App) -> Option<bool> {
         let k = &ev.keystroke;
         let m = k.modifiers;
-        match k.key.as_str() {
-            "enter" => return Some(true),
-            "backspace" if m.control => {
-                let cut = self
-                    .input
-                    .trim_end()
-                    .rfind(|c: char| c.is_whitespace() || c == '|')
-                    .map_or(0, |i| i + 1);
-                self.input.truncate(cut);
-            }
-            "backspace" => {
-                self.input.pop();
-            }
+        let paste = (k.key == "v" && (m.control || m.platform)) || (k.key == "insert" && m.shift);
+        if paste {
             // A pasted KEYDB.cfg excerpt keeps its lines: the one for this
             // disc is picked out on Add.
-            "v" if m.control => {
-                if let Some(text) = clipboard() {
-                    push_capped(&mut self.input, &text);
-                }
+            if let Some(text) = cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+            {
+                let room = (MAX_INPUT + 1).saturating_sub(self.input.len());
+                self.field.insert(&mut self.input, cut(&text, room));
             }
-            _ if m.control || m.alt || m.platform => return None,
-            _ => match &k.key_char {
-                Some(ch) if !ch.chars().any(char::is_control) => push_capped(&mut self.input, ch),
-                _ => return None,
-            },
+        } else {
+            match self.field.key(&mut self.input, ev, cx) {
+                Edit::Submit => return Some(true),
+                Edit::Changed => {}
+                Edit::Moved => return Some(false),
+                Edit::Ignored => return None,
+            }
         }
+        let keep = cut(&self.input, MAX_INPUT + 1).len();
+        self.input.truncate(keep);
         self.error = None;
         Some(false)
     }
 }
 
-/// Add `text` to `input`, keeping at most one byte over the limit, so a
-/// huge paste is refused as too long on Add without being held in full.
-fn push_capped(input: &mut String, text: &str) {
-    let room = (MAX_INPUT + 1).saturating_sub(input.len());
+/// As much of `text` as fits in `room` bytes, without splitting a
+/// character: kept at most one byte over the limit, a huge paste is
+/// refused as too long on Add without being held in full.
+fn cut(text: &str, room: usize) -> &str {
     let mut end = text.len().min(room);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    input.push_str(&text[..end]);
-}
-
-/// The input on one line, for the field: line breaks shown as ⏎.
-fn shown(input: &str) -> String {
-    input
-        .trim_end()
-        .replace("\r\n", "\n")
-        .replace(['\n', '\r'], " ⏎ ")
+    &text[..end]
 }
 
 pub(super) fn dialog(state: &AddKeyState, cx: &mut Context<PlayerView>) -> impl IntoElement {
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let to_focus = state.focus.clone();
     let field = div()
         .id("add-key-field")
         .key_context("TextInput")
@@ -107,21 +90,14 @@ pub(super) fn dialog(state: &AddKeyState, cx: &mut Context<PlayerView>) -> impl 
             colors().highlight
         })
         .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&to_focus, cx))
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.add_key_key(ev, cx)))
-        .map(|d| {
-            if state.input.is_empty() {
-                d.child(caret()).child(
-                    div()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(t!("add_key.hint")),
-                )
-            } else {
-                d.child(div().min_w(px(0.)).truncate().child(shown(&state.input)))
-                    .child(caret().ml(px(1.)))
-            }
-        });
+        .map(|d| text_field::mouse(d, &state.focus, |view| view.add_key_parts(), cx))
+        .child(text_field::content(
+            &state.field,
+            &state.input,
+            Some(t!("add_key.hint").into()),
+            true,
+        ));
 
     let can_add = !state.busy && !state.input.trim().is_empty();
     let add = div()
@@ -237,20 +213,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caps_pastes() {
-        let mut input = String::new();
-        push_capped(&mut input, &"a".repeat(MAX_INPUT * 3));
-        assert_eq!(input.len(), MAX_INPUT + 1);
-        push_capped(&mut input, "more");
-        assert_eq!(input.len(), MAX_INPUT + 1);
+    fn cuts_to_fit() {
+        assert_eq!(
+            cut(&"a".repeat(MAX_INPUT * 3), MAX_INPUT + 1).len(),
+            MAX_INPUT + 1
+        );
+        assert_eq!(cut("more", 0), "");
         // Never splits a character.
-        let mut input = "a".repeat(MAX_INPUT);
-        push_capped(&mut input, "é");
-        assert_eq!(input.len(), MAX_INPUT);
-    }
-
-    #[test]
-    fn shows_lines_on_one_line() {
-        assert_eq!(shown("a\r\nb\nc\n\n"), "a ⏎ b ⏎ c");
+        assert_eq!(cut("aé", 2), "a");
     }
 }

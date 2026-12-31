@@ -23,6 +23,7 @@ use super::inertia::{Inertial, ScrollArea};
 use super::overlay::{
     backdrop, card, close_button, danger_button, info_icon, secondary_button, text_button, tooltip,
 };
+use super::text_field::{self, TextField};
 use super::theme::colors;
 use super::update_prompt::UpdateState;
 use crate::bdplus::{self, BdplusInfo};
@@ -260,6 +261,7 @@ pub(super) struct SkipEdit {
 pub(super) struct IntegrationsState {
     /// The ListenBrainz user token field.
     pub token_focus: FocusHandle,
+    pub token_field: TextField,
     /// Show the token as typed rather than as dots.
     pub show_token: bool,
     /// Signing in to Libre.fm.
@@ -283,6 +285,7 @@ pub(super) enum LibreFmLink {
 pub(super) struct PrivacyState {
     /// The "Never remember items matching" field's text.
     pub text: String,
+    pub field: TextField,
     /// The field's text is a regular expression (else plain text).
     pub regex: bool,
     pub focus: FocusHandle,
@@ -296,6 +299,7 @@ impl PrivacyState {
     pub fn new(focus: FocusHandle) -> Self {
         Self {
             text: String::new(),
+            field: TextField::default(),
             regex: false,
             focus,
             error: None,

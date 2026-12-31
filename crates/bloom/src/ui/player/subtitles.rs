@@ -344,8 +344,12 @@ impl PlayerView {
         } else {
             String::new()
         };
+        // The guess from the file name is selected, so typing replaces it.
+        let mut field = TextField::default();
+        field.select_all(&query);
         self.os_search = Some(SearchState {
             query,
+            field,
             focus,
             language_only: language.is_some(),
             language,
@@ -380,20 +384,22 @@ impl PlayerView {
         ev: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let Some(state) = &mut self.os_search else {
             return;
         };
-        match state.key(ev, clipboard) {
-            Some(true) => self.opensubtitles_search(cx),
-            Some(false) => {}
-            None => return, // not ours (e.g. Esc closes the dialog)
+        match state.field.key(&mut state.query, ev, cx) {
+            Edit::Submit => self.opensubtitles_search(cx),
+            Edit::Changed | Edit::Moved => {}
+            Edit::Ignored => return, // not ours (e.g. Esc closes the dialog)
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(in crate::ui) fn opensubtitles_parts(&mut self) -> Option<(&mut TextField, &str)> {
+        self.os_search
+            .as_mut()
+            .map(|s| (&mut s.field, s.query.as_str()))
     }
 
     pub(in crate::ui) fn opensubtitles_toggle_language(&mut self, cx: &mut Context<Self>) {

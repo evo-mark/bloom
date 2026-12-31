@@ -200,6 +200,7 @@ impl PlayerView {
         self.playlist_name = Some(NameDialog {
             naming: Naming::New { kind, items },
             input: String::new(),
+            field: TextField::default(),
             focus,
         });
         cx.notify();
@@ -218,12 +219,22 @@ impl PlayerView {
         let input = name.to_string();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // Selected, so typing replaces it.
+        let mut field = TextField::default();
+        field.select_all(&input);
         self.playlist_name = Some(NameDialog {
             naming: Naming::Rename { kind, id },
+            field,
             input,
             focus,
         });
         cx.notify();
+    }
+
+    pub(in crate::ui) fn playlist_name_parts(&mut self) -> Option<(&mut TextField, &str)> {
+        self.playlist_name
+            .as_mut()
+            .map(|d| (&mut d.field, d.input.as_str()))
     }
 
     pub(in crate::ui) fn close_playlist_name(&mut self, cx: &mut Context<Self>) {
@@ -237,14 +248,10 @@ impl PlayerView {
         ev: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let Some(dialog) = &mut self.playlist_name else {
             return;
         };
-        match dialog.key(ev, clipboard) {
+        match dialog.key(ev, cx) {
             Some(true) => self.submit_playlist_name(cx),
             Some(false) => {}
             None => return, // not ours (e.g. Esc closes the dialog)

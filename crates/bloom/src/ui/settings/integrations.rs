@@ -219,12 +219,10 @@ fn token_field(
     focused: bool,
     cx: &mut Context<PlayerView>,
 ) -> impl IntoElement {
-    let focus = state.token_focus.clone();
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let shown: SharedString = if state.show_token {
-        token.to_string().into()
+    let line = if state.show_token {
+        state.token_field.element(token, focused)
     } else {
-        "•".repeat(token.chars().count()).into()
+        state.token_field.element_masked(token, focused)
     };
     let toggle = div()
         .id("listenbrainz-token-toggle")
@@ -273,28 +271,27 @@ fn token_field(
         })
         .hover(|s| s.border_color(colors().highlight))
         .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&focus, cx))
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.token_key(ev, cx)))
+        .map(|d| text_field::mouse(d, &state.token_focus, |view| Some(view.token_parts()), cx))
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_w(px(0.))
                 .flex()
                 .items_center()
-                .overflow_hidden()
-                .map(|d| {
-                    if token.is_empty() {
-                        d.when(focused, |d| d.child(caret())).child(
-                            div()
-                                .truncate()
-                                .text_color(colors().muted)
-                                .child(t!("settings.user_token_hint")),
-                        )
-                    } else {
-                        d.child(div().min_w(px(0.)).truncate().child(shown))
-                            .when(focused, |d| d.child(caret().ml(px(1.))))
-                    }
-                }),
+                .when(token.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .truncate()
+                            .text_color(colors().muted)
+                            .child(t!("settings.user_token_hint")),
+                    )
+                })
+                .child(line),
         )
         .child(toggle)
 }

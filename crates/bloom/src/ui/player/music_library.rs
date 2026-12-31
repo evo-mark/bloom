@@ -115,6 +115,14 @@ impl PlayerView {
         }
     }
 
+    /// A search box's cursor and text.
+    pub(in crate::ui) fn search_parts(&mut self, which: SearchBox) -> (&mut TextField, &str) {
+        match which {
+            SearchBox::Music => (&mut self.music_search_field, &self.music_search),
+            SearchBox::Videos => (&mut self.videos_search_field, &self.videos_search),
+        }
+    }
+
     /// Scrolls back to the top of the results.
     pub(super) fn search_changed(&mut self, which: SearchBox) {
         match which {
@@ -138,34 +146,20 @@ impl PlayerView {
                 self.search_text(which).clear();
             }
         } else {
-            let clipboard = || {
-                cx.read_clipboard(gpui::ClipboardKind::Standard)
-                    .and_then(|c| c.text())
+            let (field, text) = match which {
+                SearchBox::Music => (&mut self.music_search_field, &mut self.music_search),
+                SearchBox::Videos => (&mut self.videos_search_field, &mut self.videos_search),
             };
-            match edit_query(self.search_text(which), ev, clipboard) {
-                Some(true) => self.refocus_player = true,
-                Some(false) => {}
-                None => return,
+            match field.key(text, ev, cx) {
+                Edit::Submit => self.refocus_player = true,
+                Edit::Changed | Edit::Moved => {}
+                Edit::Ignored => return,
             }
         }
         if *self.search_text(which) != before {
             self.search_changed(which);
         }
         cx.stop_propagation();
-        cx.notify();
-    }
-
-    pub(in crate::ui) fn focus_search(
-        &mut self,
-        which: SearchBox,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focus = match which {
-            SearchBox::Music => &self.music_search_focus,
-            SearchBox::Videos => &self.videos_search_focus,
-        };
-        window.focus(focus, cx);
         cx.notify();
     }
 

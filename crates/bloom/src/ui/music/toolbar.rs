@@ -1,6 +1,7 @@
 //! The bar above the library: search, view and layout switches, play buttons, sorting and indexing progress.
 
 use super::*;
+use crate::ui::text_field;
 
 pub(super) const SEARCH_W: f32 = 240.;
 
@@ -9,6 +10,7 @@ pub(in crate::ui) fn search_field(
     which: SearchBox,
     placeholder: SharedString,
     text: &SharedString,
+    field: &TextField,
     focus: &FocusHandle,
     focused: bool,
     cx: &mut Context<PlayerView>,
@@ -17,29 +19,10 @@ pub(in crate::ui) fn search_field(
         SearchBox::Music => ("music-search", "music-search-clear"),
         SearchBox::Videos => ("videos-search", "videos-search-clear"),
     };
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let content = if text.is_empty() {
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .items_center()
-            .when(focused, |d| d.child(caret()))
-            .child(
-                div()
-                    .truncate()
-                    .text_color(colors().muted)
-                    .child(placeholder.clone()),
-            )
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .child(div().truncate().child(text.clone()))
-            .when(focused, |d| d.child(caret().ml(px(1.))))
+    let content = text_field::content(field, text, Some(placeholder.clone()), focused);
+    let reach: text_field::Reach = match which {
+        SearchBox::Music => |view| Some(view.search_parts(SearchBox::Music)),
+        SearchBox::Videos => |view| Some(view.search_parts(SearchBox::Videos)),
     };
     div()
         .id(id)
@@ -64,7 +47,7 @@ pub(in crate::ui) fn search_field(
         .hover(|s| s.border_color(colors().highlight))
         .cursor_text()
         .text_sm()
-        .on_click(cx.listener(move |view, _, window, cx| view.focus_search(which, window, cx)))
+        .map(|d| text_field::mouse(d, focus, reach, cx))
         .on_key_down(
             cx.listener(move |view, ev: &KeyDownEvent, _, cx| view.search_key(which, ev, cx)),
         )

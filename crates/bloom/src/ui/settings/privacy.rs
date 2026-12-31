@@ -74,6 +74,8 @@ fn never_remember(
         "never-remember-field",
         &state.focus,
         &state.text,
+        &state.field,
+        |view| Some(view.exclusion_parts()),
         if state.regex {
             t!("settings.never_remember_regex_hint")
         } else {

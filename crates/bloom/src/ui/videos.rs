@@ -102,6 +102,7 @@ pub(super) struct VideosModel {
     pub search: SharedString,
     pub search_focus: gpui::FocusHandle,
     pub search_focused: bool,
+    pub search_field: super::text_field::TextField,
     pub scroll: UniformListScrollHandle,
     pub bar: Bar,
     /// The page's width (for how many posters fit across).
@@ -325,6 +326,7 @@ pub(super) fn page(model: VideosModel, cx: &mut Context<PlayerView>) -> AnyEleme
                 SearchBox::Videos,
                 placeholder.into(),
                 &model.search,
+                &model.search_field,
                 &model.search_focus,
                 model.search_focused,
                 cx,

@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, ObjectFit, Pixels, Point, SharedString, anchored, deferred,
-    div, prelude::*, px,
+    Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
+    Pixels, Point, SharedString, anchored, deferred, div, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -18,6 +18,7 @@ use super::image_cache::cached_img;
 use super::overlay::{backdrop, card, close_button, text_button};
 use super::playlists::NewItems;
 use super::rating::RatingInput;
+use super::text_field::TextField;
 use super::theme::colors;
 use super::video_menu::item;
 use crate::playlists::PlaylistVideo;
@@ -82,6 +83,8 @@ pub(super) struct DetailsEditor {
     pub fields: Vec<Field>,
     /// As typed, in `fields` order.
     pub values: Vec<String>,
+    /// Each field's cursor and selection.
+    pub text: Vec<TextField>,
     /// What Bloom found, shown while a field's empty.
     pub found: Vec<String>,
     pub focus: Vec<FocusHandle>,
@@ -122,6 +125,7 @@ impl DetailsEditor {
         Self {
             found: fields.iter().map(|&f| found(f)).collect(),
             focus: fields.iter().map(|_| cx.focus_handle()).collect(),
+            text: fields.iter().map(|_| TextField::default()).collect(),
             fields,
             values,
             target,
@@ -282,19 +286,21 @@ pub(super) fn dialog(
     let field = |i: usize, cx: &mut Context<PlayerView>| {
         let on = focused == Some(i);
         let value = editor.values[i].clone();
-        let shown = if value.is_empty() {
+        // What Bloom found, faintly, behind an empty field.
+        let found = value.is_empty().then(|| {
             div()
+                .absolute()
+                .left_2()
+                .right_2()
                 .truncate()
                 .text_color(colors().faint)
                 .child(editor.found[i].clone())
-        } else {
-            div().truncate().child(value)
-        };
-        let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
+        });
         let input = div()
             .id(("details-field", i))
             .key_context("TextInput")
             .field_stop(&editor.focus[i], editor.fields[i].label())
+            .relative()
             .h(px(32.))
             .px_2()
             .flex()
@@ -311,18 +317,28 @@ pub(super) fn dialog(
             .cursor_text()
             .hover(|s| s.border_color(colors().highlight))
             .text_sm()
-            .on_click(
-                cx.listener(move |view, _, window, cx| view.focus_details_field(i, window, cx)),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
+                    view.details_field_mouse_down(i, ev, window, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(move |view, ev: &MouseMoveEvent, _, cx| {
+                view.details_field_mouse_move(i, ev, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, _| view.details_field_mouse_up(i)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, _| view.details_field_mouse_up(i)),
             )
             .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, window, cx| {
                 view.details_key(i, ev, window, cx)
             }))
-            // The caret before the faint suggestion, after typed text.
-            .when(on && editor.values[i].is_empty(), |d| d.child(caret()))
-            .child(shown)
-            .when(on && !editor.values[i].is_empty(), |d| {
-                d.child(caret().ml(px(1.)))
-            });
+            .children(found)
+            .child(editor.text[i].element(&value, on));
         div()
             .flex()
             .flex_col()
@@ -506,6 +522,7 @@ mod tests {
             values: values.iter().map(|v| v.to_string()).collect(),
             found: vec![String::new(); fields.len()],
             focus: Vec::new(),
+            text: Vec::new(),
             fields,
             saved: false,
             error: None,

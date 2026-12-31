@@ -9,6 +9,7 @@ use super::a11y::Accessible;
 use super::inertia::{Inertial, ScrollArea};
 use super::media_menu::language_name;
 use super::overlay::{backdrop, card, close_button};
+use super::text_field::{self, TextField};
 use super::theme::colors;
 use crate::opensubtitles::SubtitleResult;
 
@@ -24,6 +25,7 @@ pub(super) enum Status {
 
 pub(super) struct SearchState {
     pub query: String,
+    pub field: TextField,
     pub focus: FocusHandle,
     /// Preferred subtitle language as (ISO 639-1 code, display name).
     pub language: Option<(&'static str, String)>,
@@ -35,54 +37,6 @@ pub(super) struct SearchState {
     pub searched: bool,
     /// The running request (dropping it cancels the UI update).
     pub task: Option<Task<()>>,
-}
-
-impl SearchState {
-    /// Edit the query from a key press; see [`edit_query`].
-    pub fn key(
-        &mut self,
-        ev: &KeyDownEvent,
-        clipboard: impl FnOnce() -> Option<String>,
-    ) -> Option<bool> {
-        edit_query(&mut self.query, ev, clipboard)
-    }
-}
-
-/// Apply a key press to a single-line text query. Returns `Some(true)` to
-/// submit, `Some(false)` if the key was handled, `None` if it isn't a
-/// text-editing key (so it can do something else).
-pub(super) fn edit_query(
-    query: &mut String,
-    ev: &KeyDownEvent,
-    clipboard: impl FnOnce() -> Option<String>,
-) -> Option<bool> {
-    let k = &ev.keystroke;
-    let m = k.modifiers;
-    match k.key.as_str() {
-        "enter" => return Some(true),
-        "backspace" if m.control => {
-            // Delete the last word.
-            let cut = query
-                .trim_end()
-                .rfind(char::is_whitespace)
-                .map_or(0, |i| i + 1);
-            query.truncate(cut);
-        }
-        "backspace" => {
-            query.pop();
-        }
-        "v" if m.control => {
-            if let Some(text) = clipboard() {
-                query.push_str(&text.replace(['\n', '\r'], " "));
-            }
-        }
-        _ if m.control || m.alt || m.platform => return None,
-        _ => match &k.key_char {
-            Some(ch) if !ch.chars().any(char::is_control) => query.push_str(ch),
-            _ => return None,
-        },
-    }
-    Some(false)
 }
 
 pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl IntoElement {
@@ -103,9 +57,8 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
         .border_color(colors().highlight)
         .cursor_text()
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.opensubtitles_key(ev, cx)))
-        .child(div().truncate().child(state.query.clone()))
-        // Caret.
-        .child(div().ml(px(1.)).w(px(2.)).h(px(18.)).bg(colors().text));
+        .map(|d| text_field::mouse(d, &state.focus, |view| view.opensubtitles_parts(), cx))
+        .child(text_field::content(&state.field, &state.query, None, true));
 
     let search_button = div()
         .id("os-search")
@@ -275,63 +228,4 @@ pub(super) fn dialog(state: &SearchState, cx: &mut Context<PlayerView>) -> impl 
                     .child(t!("opensubtitles.footer")),
             ),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Keystroke, Modifiers};
-
-    fn key(key: &str, ch: Option<&str>, control: bool) -> KeyDownEvent {
-        KeyDownEvent {
-            keystroke: Keystroke {
-                modifiers: Modifiers {
-                    control,
-                    ..Default::default()
-                },
-                key: key.into(),
-                key_char: ch.map(Into::into),
-            },
-            is_held: false,
-            prefer_character_input: false,
-        }
-    }
-
-    #[test]
-    fn edits_query() {
-        let mut q = String::from("Inter stellar");
-        let no_clip = || None;
-        assert_eq!(
-            edit_query(&mut q, &key("a", Some("a"), false), no_clip),
-            Some(false)
-        );
-        assert_eq!(q, "Inter stellara");
-        assert_eq!(
-            edit_query(&mut q, &key("backspace", None, true), no_clip),
-            Some(false)
-        );
-        assert_eq!(q, "Inter ");
-        let clip = || Some("lar\n2014".to_string());
-        assert_eq!(edit_query(&mut q, &key("v", None, true), clip), Some(false));
-        assert_eq!(q, "Inter lar 2014");
-        assert_eq!(
-            edit_query(&mut q, &key("backspace", None, false), no_clip),
-            Some(false)
-        );
-        assert_eq!(q, "Inter lar 201");
-        assert_eq!(
-            edit_query(&mut q, &key("enter", None, false), no_clip),
-            Some(true)
-        );
-        assert_eq!(
-            edit_query(&mut q, &key("s", Some("s"), true), no_clip),
-            None,
-            "ctrl-s isn't text"
-        );
-        assert_eq!(
-            edit_query(&mut q, &key("é", Some("é"), false), no_clip),
-            Some(false)
-        );
-        assert_eq!(q, "Inter lar 201é");
-    }
 }

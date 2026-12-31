@@ -9,8 +9,8 @@ use rust_i18n::t;
 
 use super::PlayerView;
 use super::a11y::Accessible;
-use super::opensubtitles_dialog::edit_query;
 use super::overlay::{backdrop, card, close_button};
+use super::text_field::{self, Edit, TextField};
 use super::theme::colors;
 
 /// What the dialog's for.
@@ -27,6 +27,7 @@ pub(super) struct ChapterDialog {
     /// Where the chapter starts.
     pub at: Duration,
     pub input: String,
+    pub field: TextField,
     /// What it's called if no name's given ("Chapter 3"): the hint.
     pub numbered: SharedString,
     pub focus: FocusHandle,
@@ -47,18 +48,14 @@ impl ChapterDialog {
         Some(self.input.trim().to_string()).filter(|n| !n.is_empty())
     }
 
-    pub fn key(
-        &mut self,
-        ev: &KeyDownEvent,
-        clipboard: impl FnOnce() -> Option<String>,
-    ) -> DialogKey {
+    pub fn key(&mut self, ev: &KeyDownEvent, cx: &mut gpui::App) -> DialogKey {
         if ev.keystroke.key == "escape" {
             return DialogKey::Close;
         }
-        match edit_query(&mut self.input, ev, clipboard) {
-            Some(true) => DialogKey::Submit,
-            Some(false) => DialogKey::Edited,
-            None => DialogKey::Ignored,
+        match self.field.key(&mut self.input, ev, cx) {
+            Edit::Submit => DialogKey::Submit,
+            Edit::Changed | Edit::Moved => DialogKey::Edited,
+            Edit::Ignored => DialogKey::Ignored,
         }
     }
 }
@@ -68,8 +65,6 @@ pub(super) fn dialog(state: &ChapterDialog, cx: &mut Context<PlayerView>) -> imp
         ChapterNaming::Add => (t!("chapters.add_title"), t!("chapters.add")),
         ChapterNaming::Rename => (t!("chapters.rename_title"), t!("chapters.save")),
     };
-    let caret = || div().flex_none().w(px(2.)).h(px(16.)).bg(colors().text);
-    let to_focus = state.focus.clone();
     let field = div()
         .id("chapter-name-field")
         .key_context("TextInput")
@@ -83,21 +78,14 @@ pub(super) fn dialog(state: &ChapterDialog, cx: &mut Context<PlayerView>) -> imp
         .border_1()
         .border_color(colors().highlight)
         .cursor_text()
-        .on_click(move |_, window, cx| window.focus(&to_focus, cx))
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.chapter_dialog_key(ev, cx)))
-        .map(|d| {
-            if state.input.is_empty() {
-                d.child(caret()).child(
-                    div()
-                        .truncate()
-                        .text_color(colors().muted)
-                        .child(state.numbered.clone()),
-                )
-            } else {
-                d.child(div().min_w(px(0.)).truncate().child(state.input.clone()))
-                    .child(caret().ml(px(1.)))
-            }
-        });
+        .map(|d| text_field::mouse(d, &state.focus, |view| view.chapter_name_parts(), cx))
+        .child(text_field::content(
+            &state.field,
+            &state.input,
+            Some(state.numbered.clone()),
+            true,
+        ));
     let button = |id: &'static str, label: SharedString| {
         div()
             .id(id)

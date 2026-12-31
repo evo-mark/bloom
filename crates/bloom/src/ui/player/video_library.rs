@@ -129,6 +129,7 @@ impl PlayerView {
             search: self.videos_search.clone().into(),
             search_focus: self.videos_search_focus.clone(),
             search_focused: self.videos_search_focus.is_focused(window),
+            search_field: self.videos_search_field.clone(),
             scroll: self.videos_scroll.clone(),
             bar: self.videos_bar.clone(),
             width: f32::from(window.viewport_size().width) - self.rail_space,
@@ -318,9 +319,11 @@ impl PlayerView {
                 .find(|s| &s.override_key == key)
                 .and_then(|s| s.poster.clone()),
         };
-        let editor = DetailsEditor::new(target, name, current.as_ref(), found, found_poster, cx);
+        let mut editor =
+            DetailsEditor::new(target, name, current.as_ref(), found, found_poster, cx);
         if let Some(first) = editor.focus.first() {
             window.focus(first, cx);
+            editor.text[0].select_all(&editor.values[0]);
         }
         self.details_editor = Some(editor);
         cx.notify();
@@ -332,15 +335,37 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(in crate::ui) fn focus_details_field(
+    pub(in crate::ui) fn details_field_mouse_down(
         &mut self,
         i: usize,
+        ev: &gpui::MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = &self.details_editor {
+        if let Some(editor) = &mut self.details_editor {
             window.focus(&editor.focus[i], cx);
+            editor.text[i].mouse_down(&editor.values[i], ev);
+            cx.stop_propagation();
             cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn details_field_mouse_move(
+        &mut self,
+        i: usize,
+        ev: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &mut self.details_editor
+            && editor.text[i].mouse_move(&editor.values[i], ev)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn details_field_mouse_up(&mut self, i: usize) {
+        if let Some(editor) = &mut self.details_editor {
+            editor.text[i].mouse_up();
         }
     }
 
@@ -353,10 +378,6 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let Some(editor) = &mut self.details_editor else {
             return;
         };
@@ -368,18 +389,20 @@ impl PlayerView {
                 (i + 1) % n
             };
             window.focus(&editor.focus[next], cx);
+            editor.text[next].select_all(&editor.values[next]);
         } else {
-            match edit_query(&mut editor.values[i], ev, clipboard) {
-                Some(true) => {
+            match editor.text[i].key(&mut editor.values[i], ev, cx) {
+                Edit::Submit => {
                     self.save_details(cx);
                     cx.stop_propagation();
                     return;
                 }
-                Some(false) => {
+                Edit::Changed => {
                     editor.tidy(i);
                     editor.error = None;
                 }
-                None => return,
+                Edit::Moved => {}
+                Edit::Ignored => return,
             }
         }
         cx.stop_propagation();

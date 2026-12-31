@@ -185,14 +185,24 @@ impl PlayerView {
     ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // A name being changed is selected, so typing replaces it.
+        let mut field = TextField::default();
+        field.select_all(&input);
         self.chapter_dialog = Some(ChapterDialog {
             naming,
             at,
+            field,
             input,
             numbered: t!("controls.chapter", chapter = number).into(),
             focus,
         });
         cx.notify();
+    }
+
+    pub(in crate::ui) fn chapter_name_parts(&mut self) -> Option<(&mut TextField, &str)> {
+        self.chapter_dialog
+            .as_mut()
+            .map(|d| (&mut d.field, d.input.as_str()))
     }
 
     pub(in crate::ui) fn close_chapter_dialog(&mut self, cx: &mut Context<Self>) {
@@ -206,14 +216,10 @@ impl PlayerView {
         ev: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let Some(dialog) = &mut self.chapter_dialog else {
             return;
         };
-        match dialog.key(ev, clipboard) {
+        match dialog.key(ev, cx) {
             DialogKey::Submit => self.submit_chapter_dialog(cx),
             DialogKey::Close => self.close_chapter_dialog(cx),
             DialogKey::Edited => {}

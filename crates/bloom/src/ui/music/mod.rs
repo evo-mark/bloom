@@ -27,6 +27,7 @@ use super::inertia::{Inertia, clamp_offset};
 use super::player::SongChoice;
 use super::scrollbar::{Bar, Scrollbar};
 use super::settings::select_sized;
+use super::text_field::TextField;
 use super::theme::colors;
 use crate::config::{AlbumSort, ArtistSort, MusicConfig, MusicLayout, MusicView, SongSort};
 use crate::library::ArtOwner;
@@ -252,6 +253,7 @@ pub(super) struct MusicModel {
     pub search: SharedString,
     pub search_focus: FocusHandle,
     pub search_focused: bool,
+    pub search_field: TextField,
     /// Decides how many grid columns fit.
     pub width: f32,
 }
@@ -302,6 +304,7 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
         search,
         search_focus,
         search_focused,
+        search_field: search_text_field,
         width,
     } = model;
 
@@ -324,6 +327,7 @@ pub(super) fn view(model: MusicModel, nav: ItemsNav, cx: &mut Context<PlayerView
                 SearchBox::Music,
                 placeholder.into(),
                 &search,
+                &search_text_field,
                 &search_focus,
                 search_focused,
                 cx,

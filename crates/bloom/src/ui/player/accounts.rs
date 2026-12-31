@@ -5,13 +5,9 @@ use super::*;
 impl PlayerView {
     /// The token is usually pasted. It's saved on every change, with surrounding spaces trimmed.
     pub(in crate::ui) fn token_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let clipboard = || {
-            cx.read_clipboard(gpui::ClipboardKind::Standard)
-                .and_then(|c| c.text())
-        };
         let lb = &mut self.config.integrations.listenbrainz;
         let mut token = lb.token.clone().unwrap_or_default();
-        if edit_query(&mut token, ev, clipboard).is_none() {
+        if self.integrations.token_field.key(&mut token, ev, cx) == Edit::Ignored {
             return; // not ours (e.g. Esc closes settings)
         }
         let token = Some(token.trim().to_string()).filter(|t| !t.is_empty());
@@ -22,6 +18,18 @@ impl PlayerView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(in crate::ui) fn token_parts(&mut self) -> (&mut TextField, &str) {
+        (
+            &mut self.integrations.token_field,
+            self.config
+                .integrations
+                .listenbrainz
+                .token
+                .as_deref()
+                .unwrap_or_default(),
+        )
     }
 
     /// Gets a token from Libre.fm and opens the page where the user approves Bloom, then polls
