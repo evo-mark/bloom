@@ -179,7 +179,7 @@ fn video_size(stream: &ffmpeg::format::stream::Stream<'_>) -> (u32, u32) {
 /// The stream time (90 kHz) of the file's start. A little before 0 (an
 /// audio codec's priming samples) counts as 0; transport streams start
 /// anywhere.
-fn start_pts(input: &Input) -> i64 {
+pub(crate) fn start_pts(input: &Input) -> i64 {
     // SAFETY: a valid, open format context.
     let start = unsafe { (*input.as_ptr()).start_time };
     if start == ffmpeg::ffi::AV_NOPTS_VALUE {
@@ -189,7 +189,7 @@ fn start_pts(input: &Input) -> i64 {
     }
 }
 
-fn ticks(t: i64) -> Duration {
+pub(crate) fn ticks(t: i64) -> Duration {
     Duration::from_micros(u64::try_from(t).unwrap_or(0) * 1_000 / 90)
 }
 

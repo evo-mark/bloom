@@ -176,6 +176,7 @@ impl Render for PlayerView {
             )
             .on_action(cx.listener(|this, _: &NextChapter, _, cx| this.next_chapter(cx)))
             .on_action(cx.listener(|this, _: &PreviousChapter, _, cx| this.previous_chapter(cx)))
+            .on_action(cx.listener(|this, _: &SkipIntro, _, cx| this.skip_intro(cx)))
             .on_action(cx.listener(|this, _: &StopPlayback, window, cx| {
                 // Esc closes popovers and dialogs, then leaves fullscreen, and only then stops
                 // playback.

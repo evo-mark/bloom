@@ -707,6 +707,25 @@ pub struct VideoConfig {
     /// Look the films and shows up on TheTVDB, for posters, titles and
     /// episode names (Settings → Library). Needs `[thetvdb] api_key`.
     pub download_info: bool,
+    /// What happens at a TV episode's intro (Settings → Playback).
+    pub skip_intros: SkipIntros,
+}
+
+/// What happens when a TV episode's intro starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkipIntros {
+    /// Nothing: intros aren't looked for.
+    Off,
+    /// A "Skip Intro" button shows while it plays.
+    #[default]
+    Button,
+    /// It's skipped straight away.
+    Auto,
+}
+
+impl SkipIntros {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Button, Self::Auto];
 }
 
 impl Default for VideoConfig {
@@ -727,6 +746,7 @@ impl Default for VideoConfig {
             added: Vec::new(),
             hidden_files: Vec::new(),
             download_info: true,
+            skip_intros: SkipIntros::default(),
         }
     }
 }

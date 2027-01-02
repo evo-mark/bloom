@@ -303,6 +303,7 @@ impl PlayerView {
             // Spans the bottom of the window beside the rail, not the letterboxed picture, and
             // clips while sliding.
             .overflow_hidden()
+            .children(self.skip_intro_button(raised, cx))
             .children(self.controller(window, cx))
             .into_any_element()
     }

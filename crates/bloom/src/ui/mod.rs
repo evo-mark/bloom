@@ -90,6 +90,7 @@ actions!(
         ToggleCompactControls,
         NextChapter,
         PreviousChapter,
+        SkipIntro,
         Quit,
         StopPlayback,
         MenuUp,

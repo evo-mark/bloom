@@ -130,7 +130,8 @@ impl PlayerView {
                 if self.session_saved.elapsed() >= SESSION_SAVE_INTERVAL {
                     self.save_session();
                 }
-                if self.controls.visibility_at(Instant::now()) <= 0.0 {
+                let intro_changed = self.watch_intro(cx);
+                if !intro_changed && self.controls.visibility_at(Instant::now()) <= 0.0 {
                     return; // nothing visible changed
                 }
             }

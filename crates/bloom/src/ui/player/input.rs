@@ -27,6 +27,10 @@ impl PlayerView {
                 }
                 _ => return,
             },
+            "skip_intro" => match self.intro_skipped {
+                Some(at) if at.elapsed() < Duration::from_secs(1) => t!("player.intro_skipped"),
+                _ => return,
+            },
             "cycle_audio" => match &self.cycled_audio {
                 Some((name, at)) if at.elapsed() < Duration::from_secs(1) => {
                     Cow::Owned(name.to_string())

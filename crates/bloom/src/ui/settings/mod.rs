@@ -32,7 +32,8 @@ use crate::config::{
     ContrastRecovery, ControlsConfig, Decryption, DoubleClickAction, EqPreset, FitToVideo,
     GamutMapping, HdrProcessing, HorizontalScrollAction, Language, MAX_HIDE_AFTER_SECS, Outline,
     PlayOnInsert, ReduceMotion, RestartPlayback, SUBTITLE_POSITION, SUBTITLE_SIZE, ScrollAction,
-    SdUpscaling, SubtitleEncoding, TextSize, Theme, ToneMapping, UnlockDrive, WhilePlaying,
+    SdUpscaling, SkipIntros, SubtitleEncoding, TextSize, Theme, ToneMapping, UnlockDrive,
+    WhilePlaying,
 };
 use crate::keys::{self, KeyFileInfo};
 use crate::mmbd;
@@ -157,6 +158,7 @@ pub(super) const CD_FORMAT: &str = "cd-format";
 pub(super) const CD_SILENT_TRACKS: &str = "cd-silent-tracks";
 pub(super) const UNLOCK_DRIVE: &str = "unlock-drive";
 pub(super) const REGION: &str = "region";
+pub(super) const SKIP_INTROS: &str = "skip-intros";
 pub(super) const LANGUAGE: &str = "language";
 pub(super) const THEME: &str = "theme";
 pub(super) const TEXT_SIZE: &str = "text-size";

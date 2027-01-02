@@ -95,8 +95,8 @@ use crate::audio_cd::{self, AudioCd, TrackCheck};
 use crate::config::{
     AlbumSort, ArtistSort, AutoHide, ClickAction, Config, Decryption, DoubleClickAction,
     HistoryExclusion, HorizontalScrollAction, Language, MusicLayout, MusicView, PlayOnInsert,
-    ReduceMotion, RestartPlayback, SKIP_SECS, ScrollAction, SongSort, TextSize, Theme, UnlockDrive,
-    VideoSort, WhilePlaying,
+    ReduceMotion, RestartPlayback, SKIP_SECS, ScrollAction, SkipIntros, SongSort, TextSize, Theme,
+    UnlockDrive, VideoSort, WhilePlaying,
 };
 use crate::desktop::{self, Desktop, MediaCommand, MediaState};
 use crate::disc_probe;
@@ -129,6 +129,8 @@ use crate::video_frames;
 use crate::videos::overrides::{Override, Overrides};
 use crate::videos::ratings::{Rated, Ratings};
 use crate::{bdplus, keys};
+use bloom_media::intro::Span as IntroSpan;
+use intros::EpisodeIntro;
 
 mod accounts;
 mod audio_tracks;
@@ -145,6 +147,7 @@ mod file_drops;
 mod hide_trash;
 mod history_settings;
 mod input;
+mod intros;
 mod keys_devices;
 mod library_settings;
 mod music_library;
@@ -607,6 +610,13 @@ pub struct PlayerView {
     queue_scroll: QueueScroll,
     /// See [`Self::watch_for_film_end`].
     film_ending: Option<u32>,
+    /// The playing episode's intro, once found.
+    intro: Option<EpisodeIntro>,
+    /// "Skip Intro" is showing.
+    intro_button: bool,
+    /// When the intro was last skipped (for the shortcut's toast).
+    intro_skipped: Option<Instant>,
+    _intro_search: Option<Task<()>>,
     _song_ticker: Option<Task<()>>,
     /// Bumped with each track request; a track whose request has been overtaken by the time it
     /// opens is dropped.
@@ -1024,6 +1034,10 @@ impl PlayerView {
             queue_open: false,
             queue_scroll: QueueScroll::default(),
             film_ending: None,
+            intro: None,
+            intro_button: false,
+            intro_skipped: None,
+            _intro_search: None,
             _song_ticker: None,
             song_request: 0,
             _library_events,
@@ -1224,6 +1238,7 @@ impl PlayerView {
         if is_media_file(&source) {
             self.fingerprint_file(&source, cx);
         }
+        self.find_intro(&source, cx);
         self.restore_framing(&source);
         self.drive = drive;
         self.removed = None;

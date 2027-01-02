@@ -1108,6 +1108,24 @@ settings.not_connected:
   en-GB: "%{name} (not connected)"
 settings.restart_playback:
   en-GB: "Restart playback"
+settings.tv_shows:
+  en-GB: "TV shows"
+settings.skip_intros:
+  en-GB: "Intros"
+settings.skip_intros_info:
+  en-GB: "An episode's intro is found from its chapters, or by comparing it with other episodes of the show the first time it plays."
+settings.skip_intros.off:
+  en-GB: "Play them"
+settings.skip_intros.button:
+  en-GB: "Show “Skip Intro”"
+settings.skip_intros.auto:
+  en-GB: "Skip automatically"
+player.skip_intro:
+  en-GB: "Skip Intro"
+player.intro_skipped:
+  en-GB: "Intro skipped"
+shortcut.skip_intro:
+  en-GB: "Skip intro"
 settings.restart_playback_info:
   en-GB: "Pick up where you left off when you open Bloom. \"Ask\" lets you choose each time."
 settings.unlock_drive:

@@ -66,6 +66,20 @@ pub(super) fn page(
                 cx,
             ),
         ))
+        .child(section_heading(t!("settings.tv_shows")))
+        .child(setting_row(
+            "skip-intros",
+            t!("settings.skip_intros"),
+            t!("settings.skip_intros_info"),
+            select(
+                SKIP_INTROS,
+                &SkipIntros::ALL.map(|v| (skip_intros_label(v), v)),
+                config.video.skip_intros,
+                open_select == Some(SKIP_INTROS),
+                |view, value, cx| view.update_config(|c| c.video.skip_intros = value, cx),
+                cx,
+            ),
+        ))
         .child(section_heading(t!("settings.bluray_discs")))
         .child(setting_row(
             "region",
@@ -157,6 +171,14 @@ fn while_playing_label(value: WhilePlaying) -> Cow<'static, str> {
         WhilePlaying::Queue => t!("settings.while_playing.queue"),
         WhilePlaying::Ask => t!("settings.while_playing.ask"),
         WhilePlaying::Ignore => t!("settings.while_playing.ignore"),
+    }
+}
+
+fn skip_intros_label(value: SkipIntros) -> Cow<'static, str> {
+    match value {
+        SkipIntros::Off => t!("settings.skip_intros.off"),
+        SkipIntros::Button => t!("settings.skip_intros.button"),
+        SkipIntros::Auto => t!("settings.skip_intros.auto"),
     }
 }
 

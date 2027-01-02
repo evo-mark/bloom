@@ -29,6 +29,7 @@ mod frame;
 mod hdr;
 mod hw;
 mod input;
+pub mod intro;
 mod music;
 mod rate;
 mod secondary;

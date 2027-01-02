@@ -92,6 +92,7 @@ pub(super) const SHORTCUTS: &[Shortcut] = &[
     shortcut!("stop", Playback, "escape", StopPlayback, true),
     shortcut!("next_chapter", Playback, "pagedown", NextChapter),
     shortcut!("previous_chapter", Playback, "pageup", PreviousChapter),
+    shortcut!("skip_intro", Playback, "i", SkipIntro),
     shortcut!("cycle_subtitles", Playback, "s", CycleSubtitles),
     shortcut!("cycle_audio", Playback, "l", CycleAudio),
     shortcut!("audio_earlier", Playback, "j", AudioEarlier),

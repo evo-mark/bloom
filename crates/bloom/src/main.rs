@@ -13,6 +13,7 @@ mod file_trash;
 mod flatpak;
 mod gnudb;
 mod history;
+mod intros;
 mod key_input;
 mod keys;
 mod library;
